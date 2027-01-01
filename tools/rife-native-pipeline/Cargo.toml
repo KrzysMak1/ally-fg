@@ -1,0 +1,10 @@
+[package]
+name="rife-native-pipeline"
+version="0.1.0"
+edition="2021"
+publish=false
+[dependencies]
+ally-vulkan-native={path="../vulkan-native"}
+ash="0.38"
+libc="0.2"
+[workspace]
