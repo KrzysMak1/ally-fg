@@ -21,6 +21,9 @@ on:
       - 'tools/gamescope-integration/diagnostic_downscale.comp'
       - 'tools/gamescope-integration/rife_capture_profile.hpp'
       - 'tools/gamescope-integration/rife_reduced_pair.hpp'
+      - 'tools/gamescope-integration/stock_rife_full_source.hpp'
+      - 'tools/gamescope-integration/rife_stage4_adapter.hpp'
+      - 'tools/gamescope-integration/rife_full_diagnostic.hpp'
       - 'tools/rife-vulkan-input/rife_input.comp'
 
 permissions:

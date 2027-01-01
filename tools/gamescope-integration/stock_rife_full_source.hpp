@@ -17,9 +17,9 @@ struct RifeFullStamp {
     SnapshotSlots::Ticket ticket{};
     uint64_t generation=0,stock_sequence=0;
     RealCommit real{};
-    uint64_t revocation=0;
+    uint64_t revocation=0,observed_serial=0;
     friend bool operator==(const RifeFullStamp& a,const RifeFullStamp& b) noexcept {
-        return a.ticket==b.ticket&&a.generation==b.generation&&a.stock_sequence==b.stock_sequence&&a.revocation==b.revocation&&a.real.domain==b.real.domain&&
+        return a.ticket==b.ticket&&a.generation==b.generation&&a.stock_sequence==b.stock_sequence&&a.revocation==b.revocation&&a.observed_serial==b.observed_serial&&a.real.domain==b.real.domain&&
             a.real.commit_id==b.real.commit_id&&a.real.ready_ns==b.real.ready_ns&&a.real.from_real_surface==b.real.from_real_surface&&
             a.real.done==b.real.done&&a.real.abandoned==b.real.abandoned&&a.real.base_plane==b.real.base_plane;
     }
@@ -56,7 +56,7 @@ public:
     // The normal composite must still bind that exact texture, submit once,
     // and later reset before publishing either reduced or full buffers.
     bool record_prepared(const SnapshotSlots& states,SnapshotSlots::Ticket t,CVulkanCmdBuffer& cmd,
-            const FrameInfo_t::AllyFgBase& tag,const FrameInfo_t::Layer_t& layer,uint64_t generation,uint64_t revocation,const RealCommit& real) noexcept {
+            const FrameInfo_t::AllyFgBase& tag,const FrameInfo_t::Layer_t& layer,uint64_t generation,uint64_t revocation,const RealCommit& real,uint64_t observed_serial=0) noexcept {
         if(!initialized_||closed_||fault_.load(std::memory_order_acquire)||!generation||!revocation||!t.serial||t.serial<=last_serial_||
            t.index>=slots_.size()||states.state(t.index)!=SnapshotSlots::State::Recording||!cmd.allyFgTransferWait||
            !tag.app_id||!tag.window_seq||!tag.commit_id||!tag.surface||!layer.tex||tag.texture!=layer.tex.get()||
@@ -91,7 +91,7 @@ public:
         barrier.buffer=slot.buffer;barrier.size=VkDeviceSize(w)*h*4;
         g_device.vk.CmdPipelineBarrier(cmd.rawBuffer(),VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
             0,0,nullptr,1,&barrier,0,nullptr);
-        slot.stamp=RifeFullStamp{t,generation,0,real,revocation};slot.sealed=false;slot.discarded=false;
+        slot.stamp=RifeFullStamp{t,generation,0,real,revocation,observed_serial};slot.sealed=false;slot.discarded=false;
         last_serial_=t.serial;last_commit_=real.commit_id;last_generation_=generation;last_revocation_=revocation;
         return true;
     }
@@ -102,6 +102,7 @@ public:
            !slots_[t.index].stamp||slots_[t.index].stamp->ticket!=t||slots_[t.index].stamp->stock_sequence){fault_.store(true,std::memory_order_release);return false;}
         slots_[t.index].stamp->stock_sequence=seq;last_sequence_=seq;return true;
     }
+    bool faulted() const noexcept {return fault_.load(std::memory_order_acquire);}
     // Called only after real stock completion and command reset, same queue.
     bool note_completed_after_reset(uint64_t seq) noexcept {
         if(seq<completed_){fault_.store(true,std::memory_order_release);return false;}

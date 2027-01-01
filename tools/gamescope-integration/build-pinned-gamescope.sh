@@ -113,6 +113,19 @@ sha256sum "$integration/$patch"
 git -C "$source_tree" apply --check "$integration/$patch"
 git -C "$source_tree" apply "$integration/$patch"
 cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
+# Stage9 adds an opt-in same-command full native copy and private pair
+# diagnostic only. Check the exact embedded headers before real compile.
+patch=gamescope-stage9-rife-full-source.patch
+sha256sum "$integration/$patch"
+git -C "$source_tree" apply --check "$integration/$patch"
+git -C "$source_tree" apply "$integration/$patch"
+for header in stock_rife_full_source.hpp rife_stage4_adapter.hpp rife_full_diagnostic.hpp; do
+    cmp "$integration/$header" "$source_tree/src/AllyFG/$header"
+done
+# Earlier Stage8 stamp and both compiled shaders stay byte-identical.
+cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
+cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
+cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
 git -C "$source_tree" diff --check
 git -C "$source_tree" diff --stat
 

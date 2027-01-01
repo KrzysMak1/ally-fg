@@ -8,3 +8,4 @@ gamescope-stage5-raw-sdr-admission.patch whitespace=-blank-at-eol,-space-before-
 gamescope-stage6-composite-feedback-identity.patch whitespace=-blank-at-eol,-space-before-tab
 gamescope-stage7-rife-input.patch whitespace=-blank-at-eol,-space-before-tab
 gamescope-stage8-rife-reduced-pair.patch whitespace=-blank-at-eol,-space-before-tab
+gamescope-stage9-rife-full-source.patch whitespace=-blank-at-eol,-space-before-tab
