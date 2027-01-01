@@ -26,7 +26,7 @@ model fallback is provided.
 ## Explicit local inputs
 
 Build the exact repository [API25 probe](../npu-model-port/ORT-RUN-PROFILE-PROBE.md)
-and [native stream diagnostic host](../npu-model-port/NATIVE-STREAM.md)
+and [native stream diagnostic host](../npu-model-port/native_rife_stream.py)
 against the reviewed ORT C headers. These are separate binaries with different
 entry points; the following check runs **only** the API probe. The stream
 binary is pinned for the future owner and never launched. Obtain trusted
@@ -75,7 +75,7 @@ On an Arch-native installed XRT stack, the appropriate root might instead
 be /usr, with the exact installed XRT version JSON and shared objects
 under that tree. Use the actual package files rather than substituting
 Ubuntu's /lib/x86_64-linux-gnu path. Ordered directories are explicit:
-there is no inherited LD_LIBRARY_PATH, LT loader injection, PYTHONPATH,
+there is no inherited LD_LIBRARY_PATH, LD loader injection, PYTHONPATH,
 arbitrary provider environment, or ambient PATH passed to subprocesses.
 The fresh environment contains only the specified search paths, SDK/XRT/venv
 roots, real user's HOME, C locale and ORT_LOAD_CONFIG_FROM_MODEL=0. Python
