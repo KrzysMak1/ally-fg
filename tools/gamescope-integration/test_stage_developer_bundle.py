@@ -17,6 +17,12 @@ HOSTS=[Path(p) for p in ("/usr/lib/x86_64-linux-gnu","/usr/lib") if (Path(p)/"li
 HOSTS=list(dict.fromkeys(p.resolve() for p in HOSTS))
 
 
+def synthetic_patch_map(profile):
+    patches={name:"a"*64 for name in bundle.patch_sequence(profile)}
+    if profile=="0-9":patches[bundle.STAGE9]=bundle.STAGE9_SHA
+    return patches
+
+
 class Pure(unittest.TestCase):
     def test_existing_neutral_elf_readonly(self):
         # /usr/bin/true can itself be a distro-managed symlink. The neutral
@@ -42,6 +48,19 @@ class Pure(unittest.TestCase):
         bundle.check_stage_patch(bundle.STAGE9,bundle.STAGE9_SHA)
         with self.assertRaises(ValueError):bundle.check_stage_patch(bundle.STAGE9,"0"*64)
         with self.assertRaises(ValueError):bundle.patch_sequence("0-10")
+    def test_manifest_patch_set_profile_binding(self):
+        for profile in bundle.PROFILES:
+            good=synthetic_patch_map(profile)
+            # JSON sort order is not the ordered compile log.
+            bundle.verify_patch_manifest(profile,dict(reversed(list(good.items()))))
+            missing=good.copy();missing.pop(bundle.PATCHES[0])
+            extra={**good,"gamescope-stage10-unqualified.patch":"b"*64}
+            bad={**good,bundle.PATCHES[0]:"NOT_SHA"}
+            for invalid in (missing,extra,bad,[*good]):
+                with self.assertRaises(ValueError):bundle.verify_patch_manifest(profile,invalid)
+        for profile in ("0-7","0-8"):
+            with self.assertRaises(ValueError):bundle.verify_patch_manifest(profile,synthetic_patch_map("0-9"))
+        with self.assertRaises(ValueError):bundle.verify_patch_manifest("0-9",synthetic_patch_map("0-8"))
     def test_relative_path_and_rpath_guard(self):
         for p in ("","/usr/bin/gamescope","../etc","a/../b","a//b","a\\b"):
             with self.assertRaises(ValueError):bundle.safe_rel(p)
@@ -145,7 +164,7 @@ class Local(unittest.TestCase):
         stage=bundle.Stage(staging)
         stage.add("runtime/src/gamescope-allyfg",source=Path("/usr/bin/true"),executable=True)
         stage.add("share/gamescope/scripts/synthetic.lua",data=b"neutral\n")
-        record={"format":"allyfg.gamescope.developer-bundle.v1","stage_profile":"0-7","files":stage.files}
+        record={"format":"allyfg.gamescope.developer-bundle.v1","stage_profile":"0-7","files":stage.files,"patches":synthetic_patch_map("0-7")}
         record.update({x:False for x in ("binary_source_attestation","loader_resolution_verified","runtime_verified","model_inference_verified","hardware_verified","installed","activated")})
         write(staging/"manifest.json",json.dumps(record).encode()).chmod(0o600)
         bundle.verify(staging)
@@ -163,7 +182,7 @@ class Local(unittest.TestCase):
         root=self.root/"bundle";root.mkdir(mode=0o700);root.chmod(0o700)
         stage=bundle.Stage(root)
         stage.add("runtime/src/neutral",data=b"synthetic\n")
-        record={"format":"allyfg.gamescope.developer-bundle.v1","stage_profile":"0-7","files":stage.files}
+        record={"format":"allyfg.gamescope.developer-bundle.v1","stage_profile":"0-7","files":stage.files,"patches":synthetic_patch_map("0-7")}
         record.update({x:False for x in ("binary_source_attestation","loader_resolution_verified","runtime_verified","model_inference_verified","hardware_verified","installed","activated")})
         manifest=write(root/"manifest.json",json.dumps(record).encode());manifest.chmod(0o600)
         # Set known-valid fixture baseline even against the previous stager,
@@ -214,7 +233,7 @@ class Local(unittest.TestCase):
         evidence=[binary,*[build/"src"/(name+".h") for name in bundle.SHADERS]]
         log=write(self.root/"compile.log",(f"{binary}: neutral ELF BuildID[sha1]={bid}\n"+"\n".join(f"{bundle.digest(p)[0]}  {p}" for p in evidence)+"\n").encode())
         output=self.root/"output"
-        with patch.object(bundle,"check_patched_source",return_value=({bundle.STAGE9:bundle.STAGE9_SHA},{"source.c":"0"*64})):
+        with patch.object(bundle,"check_patched_source",return_value=(synthetic_patch_map("0-9"),{"source.c":"0"*64})):
             info=bundle.stage_bundle(work,ally,"a"*40,log,output,HOSTS,"0-9")
             self.assertEqual(info["stage_profile"],"0-9")
             self.assertFalse(info["runtime_verified"])
@@ -223,9 +242,15 @@ class Local(unittest.TestCase):
             self.assertTrue((output/"runtime/src/gamescopereaper").is_file())
             self.assertEqual(bundle.verify(output)["main_elf_sha256"],bundle.digest(binary)[0])
             manifest=output/"manifest.json";original=manifest.read_bytes()
-            wrong=json.loads(original);wrong["patches"][bundle.STAGE9]="0"*64
-            manifest.write_text(json.dumps(wrong))
-            with self.assertRaises(ValueError):bundle.verify(output)
+            for mutation in ("wrong-stage9","missing-predecessor","extra-stage10","relabel-stage8","relabel-stage7"):
+                wrong=json.loads(original)
+                if mutation=="wrong-stage9":wrong["patches"][bundle.STAGE9]="0"*64
+                elif mutation=="missing-predecessor":wrong["patches"].pop(bundle.PATCHES[0])
+                elif mutation=="extra-stage10":wrong["patches"]["gamescope-stage10-unqualified.patch"]="b"*64
+                elif mutation=="relabel-stage8":wrong["stage_profile"]="0-8"
+                else:wrong["stage_profile"]="0-7"
+                manifest.write_text(json.dumps(wrong))
+                with self.assertRaises(ValueError):bundle.verify(output)
             manifest.write_bytes(original);bundle.verify(output)
             self.assertFalse(any("libc.so.6" in path for path in info["files"]))
             with self.assertRaises(ValueError):bundle.stage_bundle(work,ally,"a"*40,log,output,HOSTS,"0-9")
