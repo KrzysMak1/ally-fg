@@ -478,6 +478,8 @@ jobs:
           timeout 12 "$RUNNER_TEMP/allyfg-early-private-copy"
           g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_early_rife_private_allocator.cpp -o "$RUNNER_TEMP/allyfg-early-rife-private-allocator"
           timeout 12 "$RUNNER_TEMP/allyfg-early-rife-private-allocator"
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_early_rife_combined.cpp -o "$RUNNER_TEMP/allyfg-early-rife-combined"
+          timeout 12 "$RUNNER_TEMP/allyfg-early-rife-combined"
       - name: Test inactive per-commit viewport metadata fixture
         shell: bash
         run: |

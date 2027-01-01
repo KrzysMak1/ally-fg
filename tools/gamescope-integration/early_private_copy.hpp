@@ -2,6 +2,8 @@
 #include "early_acquire_readiness.hpp"
 #include "raw_image_capability.hpp"
 #include "raw_sdr_admission.hpp"
+#include "rife_capture_profile.hpp"
+#include <utility>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -74,7 +76,8 @@ struct EarlyCopyDispatch {
 };
 enum class EarlyCopyState {Fresh,Idle,Pending,Ready,Closed,Quarantined};
 enum class EarlyCopySubmit {Accepted,Busy,Held,Fault};
-class EarlyPrivateCopy {
+struct EarlyNoReduced { static constexpr bool enabled=false; EarlyNoReduced(EarlyCopyDispatch,EarlyCopyDevice) noexcept {} };
+template<class Reduced=EarlyNoReduced> class EarlyCopyOwner {
 public:
     static constexpr VkDeviceSize max_bytes=1920ull*1080ull*4ull;
     static constexpr VkDeviceSize max_allocation=16ull*1024ull*1024ull;
@@ -85,17 +88,17 @@ public:
     using LeaseCurrent=bool(*)(void*,const EarlyCopyLease&) noexcept;
     using TicketCurrent=bool(*)(void*,const EarlyCopyTicket&) noexcept;
     using Clock=uint64_t(*)(void*) noexcept;
-    EarlyPrivateCopy(const EarlyCopyDispatch& dispatch,EarlyCopyDevice device,
+    template<class... Args> EarlyCopyOwner(const EarlyCopyDispatch& dispatch,EarlyCopyDevice device,
                      const RifeCaptureEpochTracker& tracker,LeaseCurrent lease_current,
-                     TicketCurrent ticket_current,Clock clock,void* context) noexcept:
-        d_(dispatch),dev_(device),tracker_(tracker),lease_current_(lease_current),ticket_current_(ticket_current),clock_(clock),context_(context),owner_(std::this_thread::get_id()){}
-    EarlyPrivateCopy(const EarlyPrivateCopy&)=delete;
-    EarlyPrivateCopy& operator=(const EarlyPrivateCopy&)=delete;
-    ~EarlyPrivateCopy(){
+                     TicketCurrent ticket_current,Clock clock,void* context,Args&&... args) noexcept:
+        d_(dispatch),dev_(device),tracker_(tracker),lease_current_(lease_current),ticket_current_(ticket_current),clock_(clock),context_(context),owner_(std::this_thread::get_id()),reduced_(dispatch,device,std::forward<Args>(args)... ){}
+    EarlyCopyOwner(const EarlyCopyOwner&)=delete;
+    EarlyCopyOwner& operator=(const EarlyCopyOwner&)=delete;
+    ~EarlyCopyOwner(){
         // Cannot release an unresolved source lease or destroy in-flight
         // Vulkan resources. Actual device/lease owner must resolve teardown;
         // defensive process-lifetime quarantine is deliberately a leak.
-        if(state_==EarlyCopyState::Pending||state_==EarlyCopyState::Quarantined){(void)pending_.release();return;}
+        if(state_==EarlyCopyState::Pending||state_==EarlyCopyState::Quarantined){if constexpr(Reduced::enabled)reduced_.quarantine();(void)pending_.release();return;}
         if(on_owner())cleanup();
     }
     EarlyCopyState state() const noexcept {return state_;} // owner only
@@ -138,6 +141,7 @@ public:
         VkMemoryAllocateInfo alloc{};alloc.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;alloc.allocationSize=req.size;alloc.memoryTypeIndex=type;
         if(d_.allocate(dev_.device,&alloc,nullptr,&memory_)!=VK_SUCCESS||!memory_||
            d_.bind(dev_.device,buffer_,memory_,0)!=VK_SUCCESS||d_.map(dev_.device,memory_,0,max_bytes,0,&mapped_)!=VK_SUCCESS||!mapped_)return fail();
+        if constexpr(Reduced::enabled)if(!reduced_.init())return fail();
         state_=EarlyCopyState::Idle;return true;
     }
     // Sole synchronized Vulkan/stock queue owner, never a worker or render
@@ -163,19 +167,26 @@ public:
         if(d_.reset_fence(dev_.device,1,&fence_)!=VK_SUCCESS||d_.begin(cmd_,&begin)!=VK_SUCCESS){state_=EarlyCopyState::Quarantined;return EarlyCopySubmit::Fault;}
         const auto& p=*pending_;const auto& domain=p.ticket.frame.real.domain;
         VkImageMemoryBarrier acquire{};acquire.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        acquire.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;acquire.oldLayout=acquire.newLayout=VK_IMAGE_LAYOUT_GENERAL;
+        acquire.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+        if constexpr(Reduced::enabled)acquire.dstAccessMask|=VK_ACCESS_SHADER_READ_BIT;
+        acquire.oldLayout=acquire.newLayout=VK_IMAGE_LAYOUT_GENERAL;
         acquire.srcQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT;acquire.dstQueueFamilyIndex=dev_.family;
         acquire.image=p.image;acquire.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
-        d_.barrier(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&acquire);
+        const VkPipelineStageFlags read_stages=VK_PIPELINE_STAGE_TRANSFER_BIT|(Reduced::enabled?VkPipelineStageFlags(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT):0u);
+        d_.barrier(cmd_,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,read_stages,0,0,nullptr,0,nullptr,1,&acquire);
         VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={domain.width,domain.height,1};
         d_.copy(cmd_,p.image,VK_IMAGE_LAYOUT_GENERAL,buffer_,1,&copy);
-        VkImageMemoryBarrier release=acquire;release.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT;release.dstAccessMask=0;
+        if constexpr(Reduced::enabled)reduced_.record(cmd_,p.raw.view);
+        VkImageMemoryBarrier release=acquire;release.srcAccessMask=acquire.dstAccessMask;release.dstAccessMask=0;
         release.srcQueueFamilyIndex=dev_.family;release.dstQueueFamilyIndex=VK_QUEUE_FAMILY_FOREIGN_EXT;
-        d_.barrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&release);
+        d_.barrier(cmd_,read_stages,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&release);
         VkBufferMemoryBarrier host{};host.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;host.buffer=buffer_;host.size=VkDeviceSize(domain.width)*domain.height*4;
-        d_.barrier(cmd_,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
+        if constexpr(Reduced::enabled){
+            std::array<VkBufferMemoryBarrier,2> both{host,reduced_.host_barrier()};
+            d_.barrier(cmd_,read_stages,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,2,both.data(),0,nullptr);
+        }else d_.barrier(cmd_,read_stages,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
         if(d_.end(cmd_)!=VK_SUCCESS){state_=EarlyCopyState::Quarantined;return EarlyCopySubmit::Fault;}
         if(!current(p.ticket)||!lease_current_(context_,p)||!current(p.ticket))return abandon();
         // Counter was already signalled, but still include the exact same
@@ -200,6 +211,7 @@ public:
         if(result!=VK_SUCCESS||d_.reset_cmd(cmd_,0)!=VK_SUCCESS){state_=EarlyCopyState::Quarantined;return state_;}
         auto ticket=pending_->ticket;
         if(!current(ticket))discarded_=true;
+        if constexpr(Reduced::enabled)if(!discarded_&&!reduced_.valid_words())discarded_=true;
         *pending_={}; // confirmed queue release and command reset, drop source hold
         if(discarded_||!current(ticket)){state_=EarlyCopyState::Idle;return state_;}
         ready_=ticket;state_=EarlyCopyState::Ready;return state_;
@@ -207,12 +219,22 @@ public:
     // OFF timing-critical thread, serialized owner only. Explicit caller
     // buffer; no borrowed mapped pointer escapes, no raw stdout or NPU.
     bool copy_completed(const EarlyCopyTicket& ticket,std::span<uint8_t> dst) noexcept {
+        if constexpr(Reduced::enabled)return false; // never publish partial compound data
         if(!on_owner()||state_!=EarlyCopyState::Ready||ready_!=ticket)return false;
         const auto& domain=ticket.frame.real.domain;const size_t bytes=size_t(domain.width)*domain.height*4;
         if(!current(ticket)||!dst.data()||dst.size()!=bytes){cancel();return false;}
         std::memcpy(dst.data(),mapped_,bytes);const bool valid=current(ticket);
         if(!valid)std::memset(dst.data(),0,bytes);
         cancel();return valid;
+    }
+    bool copy_completed(const EarlyCopyTicket& ticket,std::span<uint8_t> dst,std::span<uint8_t> fp32) noexcept requires(Reduced::enabled) {
+        if(!on_owner()||state_!=EarlyCopyState::Ready||ready_!=ticket)return false;
+        const auto& domain=ticket.frame.real.domain;const size_t bytes=size_t(domain.width)*domain.height*4;
+        const auto a=reinterpret_cast<uintptr_t>(dst.data()),b=reinterpret_cast<uintptr_t>(fp32.data());
+        if(!current(ticket)||!a||!b||dst.size()!=bytes||fp32.size()!=rife_capture_bytes||
+           dst.size()>UINTPTR_MAX-a||fp32.size()>UINTPTR_MAX-b||(a<b+fp32.size()&&b<a+dst.size())){cancel();return false;}
+        std::memcpy(dst.data(),mapped_,bytes);reduced_.copy(fp32);
+        const bool ok=current(ticket);if(!ok){std::memset(dst.data(),0,bytes);std::memset(fp32.data(),0,fp32.size());}cancel();return ok;
     }
     bool shutdown() noexcept {
         if(!on_owner()||state_==EarlyCopyState::Pending||state_==EarlyCopyState::Quarantined)return false;
@@ -241,6 +263,7 @@ private:
     }
     bool functions() const noexcept {return d_.get_queue&&d_.families&&d_.memory_properties&&d_.create_pool&&d_.destroy_pool&&d_.alloc_cmd&&d_.reset_cmd&&d_.begin&&d_.end&&d_.create_fence&&d_.destroy_fence&&d_.reset_fence&&d_.fence_status&&d_.counter&&d_.create_buffer&&d_.destroy_buffer&&d_.requirements&&d_.allocate&&d_.free_memory&&d_.bind&&d_.map&&d_.unmap&&d_.barrier&&d_.copy&&d_.submit;}
     void cleanup() noexcept {
+        if constexpr(Reduced::enabled)reduced_.cleanup();
         if(pool_)d_.destroy_pool(dev_.device,pool_,nullptr);
         if(fence_)d_.destroy_fence(dev_.device,fence_,nullptr);
         if(mapped_)d_.unmap(dev_.device,memory_);
@@ -253,5 +276,7 @@ private:
     EarlyCopyState state_=EarlyCopyState::Fresh;bool discarded_=false;uint64_t last_lease_=0,last_commit_=0;
     VkCommandPool pool_=VK_NULL_HANDLE;VkCommandBuffer cmd_=VK_NULL_HANDLE;VkFence fence_=VK_NULL_HANDLE;VkBuffer buffer_=VK_NULL_HANDLE;VkDeviceMemory memory_=VK_NULL_HANDLE;void* mapped_=nullptr;
     std::unique_ptr<EarlyCopyLease> pending_;EarlyCopyTicket ready_{};
+    Reduced reduced_;
 };
+using EarlyPrivateCopy=EarlyCopyOwner<>;
 }

@@ -65,6 +65,7 @@ public:
     std::optional<EarlyRifeResources> quarantine_for_recording() noexcept {if(owner_!=std::this_thread::get_id()||!ready())return {};handed_=true;return r_;}
     bool destroy_unsubmitted() noexcept{if(owner_!=std::this_thread::get_id()||handed_)return false;clean();return true;}
 private:
+    friend class EarlyRifeCompoundResources;
     bool functions() const noexcept{return c_.get_queue&&c_.families&&c_.memory_properties&&c_.create_buffer&&c_.destroy_buffer&&c_.requirements&&c_.allocate&&c_.free_memory&&c_.bind&&c_.map&&c_.unmap&&d_.properties&&d_.sampler&&d_.destroy_sampler&&d_.set_layout&&d_.destroy_set_layout&&d_.layout&&d_.destroy_layout&&d_.shader&&d_.destroy_shader&&d_.pipeline&&d_.destroy_pipeline&&d_.pool&&d_.destroy_pool&&d_.set&&d_.update;}
     void clean() noexcept{auto dev=dev_.device;if(r_.pool)d_.destroy_pool(dev,r_.pool,nullptr);if(r_.pipeline)d_.destroy_pipeline(dev,r_.pipeline,nullptr);if(r_.layout)d_.destroy_layout(dev,r_.layout,nullptr);if(r_.set_layout)d_.destroy_set_layout(dev,r_.set_layout,nullptr);if(r_.sampler)d_.destroy_sampler(dev,r_.sampler,nullptr);if(r_.mapped)c_.unmap(dev,r_.memory);if(r_.tensor)c_.destroy_buffer(dev,r_.tensor,nullptr);if(r_.memory)c_.free_memory(dev,r_.memory,nullptr);r_={};ready_=false;}
     const EarlyCopyDispatch c_;const EarlyRifeDispatch d_;const EarlyCopyDevice dev_;const std::thread::id owner_;EarlyRifeResources r_{};bool attempted_=false,ready_=false,handed_=false;
