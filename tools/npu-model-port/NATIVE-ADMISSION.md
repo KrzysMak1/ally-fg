@@ -75,10 +75,20 @@ The native child performs the following steps:
    exact report digest, sends STOP and EOF, waits for session teardown,
    requires success and unchanged report. Temporary cache is deleted.
 
-Model input is capped at 64 MiB, report at 16 MiB, cache traversal at
-4096 entries/depth 8; duplicate JSON keys are rejected. Pipe operations
+Model input is capped at 64 MiB, report at 16 MiB. Cache traversal counts
+entries incrementally (4096 entries/depth 8), opens directories relative
+to already-open descriptors with O_NOFOLLOW, rejects symbolic links and
+special objects, and checks/reads the regular report through one bounded
+nonblocking descriptor. Duplicate JSON keys are rejected. Pipe operations
 and startup/cleanup have bounded deadlines; compile timeout is explicitly
-1..3600 seconds. A timeout ends this diagnostic's private process group.
+1..3600 seconds. The parent requires protocol EOF before waiting for
+leader exit and observes exit with WNOWAIT, retaining ownership of the
+original process-group ID. On success or failure it signals the private
+session group (bounded SIGTERM grace, then SIGKILL) before reaping the
+leader; it never relies on poll() or signals a potentially reused ID
+after reaping. A descendant holding stdout after the leader exits is
+therefore still terminated. This supervises the private group, not a
+malicious trusted library that escapes into a new session.
 Non-protocol output, missing evidence or interrupted admission is HOLD.
 Vendor logs can still appear separately in the terminal and may include
 local details; do not share raw logs indiscriminately.
@@ -100,8 +110,12 @@ python3 -B -m unittest -v test_native_rife_admit
 
 These tests mock the child and use neutral synthetic compiler report data;
 they cover failure before model read, mixed/missing evidence, wrong model
-hash, successful handshake and report-change refusal. No model or vendor
-execution is involved.
+hash, successful handshake, report-change refusal, incremental cache bounds,
+and symbolic-link/special-object refusal. A disposable subprocess regression
+creates a short-lived leader and a sleeping descendant holding stdout; the
+supervisor must time out, kill its own group before reaping, and verify
+that exact descendant is terminated/reaped by the test subreaper. No model
+or vendor execution is involved.
 
 A developer with a known trusted generic CPU-only ORT library can explicitly
 exercise fail-closed native refusal using a nonexistent model path:
