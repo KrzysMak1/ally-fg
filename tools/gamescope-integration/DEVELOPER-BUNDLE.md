@@ -78,7 +78,8 @@ patch digests, the original gitlink and wrap pins, and replays the patches
 in a private temporary Git index/object directory using the upstream
 objects read-only. Expected patched source postimages must match the
 retained built tree, with no unexpected tracked/nonignored untracked
-source changes. It checks the Meson no-VR options and the exact binary and
+source changes, including each initialized submodule and wrap (only the
+exact checked wrap Meson overlay is admitted). It checks the Meson no-VR options and the exact binary and
 generated shader headers against the successful compile log. ELF64
 x86-64 PIE main executable and actual GNU Build ID are verified; all
 other selected binaries are checked as their appropriate dynamic ELF type.
@@ -97,7 +98,8 @@ local build and log trusted and unchanged.
 - `runtime/layer/libVkLayer_FROG_gamescope_wsi_x86_64.so` and only the
   build-local shared libraries required by the direct local ELF dependency
   closure. Build-relative directories preserve admitted ORIGIN search
-  paths; absolute/unknown/escaping search paths are rejected rather than
+  paths; absolute/unknown/escaping or symlink-aliased directories and
+  symlinked initial ELF artifacts are rejected rather than
   rewriting binary bytes. No OS, runtime SDK, model weights, context cache,
   GPU driver or vendor library is copied.
 - `inactive-wsi/`: relocated copy of the exact pinned x86-64 WSI JSON
@@ -131,11 +133,15 @@ a separate comprehensive dependency/licensing review.
 
 ## Integrity and rollback
 
-Output is a new private directory with non-setuid file modes. It is staged
-in a unique sibling directory, verified and published using Linux atomic
+Output is a new private directory with non-setuid file modes. The real
+canonical parent must be current-user-owned and not group/world writable.
+The root and every expected subdirectory are current-user mode 0700;
+manifest and data mode 0600, binaries mode 0700. No aliased directory paths.
+It is staged in a unique sibling directory, verified and published using Linux atomic
 no-overwrite rename. Any failure removes only that private partial staging
 directory. Existing output is refused and left untouched. Re-run
-`verify` to detect altered/missing/extra files, symlinks or mode changes.
+`verify` to detect altered/missing/extra files or directories (even empty), symlinks,
+foreign ownership or mode changes.
 This local manifest is not a publisher signature. Rollback is simply to
 discard the newly created isolated bundle when no process is using it;
 there are no global system changes to undo. Never move it over an existing
