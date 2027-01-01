@@ -154,6 +154,26 @@ class TestPrivateAdmission(unittest.TestCase):
             self.assertEqual(os.read(status_r,1),b"")
         finally:os.close(native_r);os.close(status_r)
 
+    def test_actual_endpoint_refuses_non_vendor_python_before_model(self):
+        # The neutral child substitutes SDK metadata only. The actual
+        # endpoint still requires isolated CPython 3.12, even with an
+        # otherwise valid snapshot and native READY.
+        from types import SimpleNamespace
+        f=self.fixture
+        native_r,native_w=os.pipe();response_r,response_w=os.pipe();status_r,status_w=os.pipe()
+        os.write(response_w,b"READY\n");os.close(response_w)
+        try:
+            wrong=SimpleNamespace(flags=SimpleNamespace(isolated=1),version_info=(3,14))
+            with patch.object(p,"sys",wrong),patch.object(p,"_revalidate_digest",return_value=f.snapshot), \
+                 patch.object(p,"_verify_current_python") as python, \
+                 patch.dict(os.environ,f.snapshot.env(),clear=True),patch.object(p.admission,"pinned_model") as model:
+                with self.assertRaisesRegex(ValueError,"Pinned isolated CPython 3.12"):
+                    p._endpoint(f.path,Path("/nonexistent-model"),f.root,BDF,f.snapshot.digest(),30,deadline(),native_w,response_r,status_w)
+                model.assert_not_called();python.assert_not_called()
+            self.assertEqual(os.read(native_r,1),b"")
+            self.assertEqual(os.read(status_r,1),b"")
+        finally:os.close(native_r);os.close(status_r)
+
     def test_private_status_alias_refusal(self):
         native_r,native_w=os.pipe();response_r,response_w=os.pipe()
         try:

@@ -53,6 +53,7 @@ def native(root,mode):
 
 def supervisor(root,mode,digest,bdf,deadline,deps,native_in,native_out,status_fd):
     from unittest.mock import patch
+    from types import SimpleNamespace
     for entry in os.listdir("/proc/self/fd"):
         fd=int(entry)
         if fd<3 or fd in (native_in,native_out,status_fd):continue
@@ -72,9 +73,14 @@ def supervisor(root,mode,digest,bdf,deadline,deps,native_in,native_out,status_fd
     import private_native_admission as p
     class MockSnapshot:
         def env(self):return dict(os.environ)
-    # No fake production provider/session: only tests substitute snapshot
-    # and model bytes. Actual private endpoint/control/report code runs.
-    with patch.object(p,"_revalidate_digest",return_value=MockSnapshot()), \
+    # Neutral CI dependency interpreters may be newer than the explicitly
+    # required vendor CPython 3.12. Substitute only endpoint-local SDK
+    # version metadata, preserve the real isolated flag and never mutate
+    # the process-wide sys.version_info used by NumPy/ORT imports.
+    # Actual private endpoint/control/report code runs, no SDK/session.
+    neutral_sys=SimpleNamespace(flags=sys.flags,version_info=(3,12))
+    with patch.object(p,"sys",neutral_sys), \
+         patch.object(p,"_revalidate_digest",return_value=MockSnapshot()), \
          patch.object(p,"_revalidate"),patch.object(p,"_verify_current_python"), \
          patch.object(p.admission,"pinned_model",return_value=MODEL):
         if mode=="status_mismatch":
