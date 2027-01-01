@@ -1,6 +1,5 @@
 """Inactive single control-owner bridge: live launch + locked preference + external source."""
 from dataclasses import dataclass
-import threading
 import select
 from launch_owner import LaunchOwner, Candidate
 from owner_preferences import CurrentLaunch, OwnerPreferenceReader
@@ -56,17 +55,23 @@ class SelectionBoundary:
     a verified source lease or sets launch_ownership_verified.
     """
     def __init__(self, launcher, preferences, port):
-        if type(launcher) is not LaunchOwner or type(preferences) is not OwnerPreferenceReader:
+        if (type(launcher) is not LaunchOwner or type(preferences) is not OwnerPreferenceReader
+                or not launcher.owns_current_thread()):
             raise ValueError('exact owner interfaces required')
         self.launcher, self.reader, self.port = launcher, preferences, port
-        self.owner = threading.get_ident()
+        self._owner = launcher._owner
         self.launch = None
         self.applied = None
         self.preference_event = self.event_watermark = 0
         self.issued = None
         self.busy = self.poisoned = self.closed = False
 
+    def owns_current_thread(self):
+        # Join the exact original launch owner; no new token or transfer.
+        return self.launcher._owner is self._owner and self._owner.current()
+
     def _revoke(self, reason):
+        if not self.owns_current_thread(): return False
         # Clear local authority before any external cancellation, even if it
         # fails. A failed cancellation never allows replacement work.
         self.issued = self.applied = None
@@ -78,6 +83,7 @@ class SelectionBoundary:
         return ok
 
     def _bind(self, launch):
+        if not self.owns_current_thread(): return False
         if launch == self.launch: return True
         if not self._revoke('launch_change'): return False
         self.reader.clear_launch()
@@ -91,6 +97,7 @@ class SelectionBoundary:
             self._revoke('launch_bind_refused'); self.poisoned = True; return False
 
     def _registration_pending(self):
+        if not self.owns_current_thread(): return True
         # The owner loop must explicitly dispatch/accept candidates before
         # granting further work. A queued connection is a possible switch;
         # do not use old authority until that bounded registration is resolved.
@@ -110,6 +117,7 @@ class SelectionBoundary:
                 snapshot.multiplier == 2 and snapshot.model == 'rife')
 
     def _refresh(self, lease):
+        if not self.owns_current_thread(): return False
         snapshot = lease.snapshot
         if snapshot.launch != self.launch or self._launch_now() != self.launch:
             self._bind(self._launch_now()); return False
@@ -131,6 +139,7 @@ class SelectionBoundary:
         return False
 
     def _selection(self):
+        if not self.owns_current_thread(): return None
         candidate = self.launcher.current_candidate()
         if candidate is None or self.applied is None or not self._eligible_preference(self.applied):
             return None
@@ -141,7 +150,7 @@ class SelectionBoundary:
         return BoundaryStamp(candidate,self.applied.revision,token)
 
     def _boundary(self, expected, action):
-        if (self.closed or self.poisoned or self.busy or threading.get_ident() != self.owner): return None
+        if (self.closed or self.poisoned or self.busy or not self.owns_current_thread()): return None
         self.busy = True
         try:
             if self._registration_pending():
@@ -168,6 +177,7 @@ class SelectionBoundary:
                         not self.launcher.is_current(now.candidate)):
                     self._revoke('launch_lost_before_use'); return None
                 ok = action() is True
+                if not self.owns_current_thread(): return None
                 # Lock remains held here. No callback result is accepted if
                 # exact launch/source was lost during the callback. This is
                 # not an undo guarantee, so action must not actually present.
@@ -176,9 +186,11 @@ class SelectionBoundary:
                     self._revoke('boundary_use_invalidated'); return None
                 return True
         except Exception:
-            self._revoke('boundary_failed'); self.poisoned = True; return None
+            if self.owns_current_thread():
+                self._revoke('boundary_failed'); self.poisoned = True
+            return None
         finally:
-            self.busy = False
+            if self.owns_current_thread(): self.busy = False
 
     def snapshot(self):
         return self._boundary(None,None)
@@ -188,7 +200,7 @@ class SelectionBoundary:
         return self._boundary(stamp,action) is True
 
     def close(self):
-        if self.closed or self.busy or threading.get_ident() != self.owner: return False
+        if self.closed or self.busy or not self.owns_current_thread(): return False
         self.closed = True
         ok = self._revoke('owner_close')
         self.reader.clear_launch()
