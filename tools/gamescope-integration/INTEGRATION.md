@@ -15,7 +15,7 @@ the same prepared stock command. No model handoff. The actual full no-VR
 Arch build/link passed **718/718** steps at exact ally-fg revision
 `3b3fc1e174478beb06abf558cc15f7acf3e5ef3e`, [run 53208312578/job 164771067928](https://github.com/KrzysMak1/ally-fg/actions/runs/53208312578/job/164771067928);
 see [compile CI evidence](COMPILE-CI.md) for executable and generated
-header fingerprints. Strict Stage9 source checks (47/47), actual RIFE software
+header fingerprints. At `460d8b6aa774eafec209db1407a58b38231de589`, the standard Stage9 and independent DRM-passive-macro-only and viewport-metadata-only builds each also linked 718/718 steps; see the [exact compile matrix](COMPILE-CI.md#actual-hosted-full-compile-matrix-exact-revision). Neither experimental overlay is combined with the other or an active runtime. Strict Stage9 source checks (47/47), actual RIFE software
 Vulkan shader tests (6/6), [software graphics parity](DOWNSCALE-DIAGNOSTIC.md) and
 private protocol fixtures are distinct from physical runtime evidence.
 The source references below describe the remaining actual integration,

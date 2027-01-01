@@ -48,5 +48,10 @@ WLR_SOURCE_DIR=/path/to/exact-pinned-wlroots GAMESCOPE_VIEWPORT_BASE=/path/to/pi
 ```
 The helper fixture is API-shaped, not a wlroots runtime. The verifier
 checks actual pinned API blobs and applies the source patch to the five
-actual base files. No full C++ Gamescope build, actual Wayland global,
-real surface, GPU, Steam game or physical NPU is qualified.
+actual base files. Separately, the hosted full Arch viewport-metadata-only
+build completed 718/718 steps and linked at ally-fg
+`460d8b6aa774eafec209db1407a58b38231de589`, [run 53216233160/job 164796199028](https://github.com/KrzysMak1/ally-fg/actions/runs/53216233160/job/164796199028). Actual Meson DRM macro count was zero;
+ELF SHA-256 `76c2b9ef4bf54451cd527e0f347d3f86fc2adcf47bd4ea40f28f6e19337d9fd3`,
+Build ID `fdae690f2722cbffbf335447bb921679ac5a22ab`. The metadata-only
+compile is not runtime admission; no actual Wayland global, real surface,
+GPU, Steam game or physical NPU is qualified.

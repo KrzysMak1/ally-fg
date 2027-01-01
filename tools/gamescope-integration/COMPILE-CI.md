@@ -194,7 +194,31 @@ are never combined and neither changes the default Stage9 build.
 
 Both recheck the Stage8 stamp and exact shaders; an unknown profile,
 wrong overlay digest/header or actual compiler macro mismatch is HOLD.
-The workflow does not claim either compile has succeeded until hosted
-Meson actually links the real executable and prints its hash. Source
-application/static tests are distinct from hosted full compile and actual
-driver/Steam/NPU/presentation qualification.
+
+### Actual hosted full compile matrix, exact revision
+
+At ally-fg `460d8b6aa774eafec209db1407a58b38231de589`, all three separate
+Arch no-VR builds actually completed **718/718** steps and linked the real
+Gamescope executable. The two experimental jobs logged the actual Meson
+`DRMBackend.cpp` compiler argv macro occurrences **1** (DRM) and **0**
+(viewport); these are compile flags, not runtime activation.
+
+| Profile | Hosted job (success) | ELF SHA-256 | GNU Build ID |
+|---|---|---|---|
+| Standard Stage0–9 | [run 53216233121/job 164796198396](https://github.com/KrzysMak1/ally-fg/actions/runs/53216233121/job/164796198396) | `16a729deb50a3b0834e149e091299a55f65dba4c51041b4c03f7472a7b6755b3` | `98557f60adf6904ac691487e20227cba657c00b4` |
+| DRM passive macro only | [run 53216233160/job 164796199021](https://github.com/KrzysMak1/ally-fg/actions/runs/53216233160/job/164796199021) | `ac641989fd88c6690f58d192d3c55b2314de367e04d9cb1d87fc7ddffe42f126` | `a510bbabe8c045c3e02efd2f1d543e1336c2076d` |
+| Viewport metadata only | [run 53216233160/job 164796199028](https://github.com/KrzysMak1/ally-fg/actions/runs/53216233160/job/164796199028) | `76c2b9ef4bf54451cd527e0f347d3f86fc2adcf47bd4ea40f28f6e19337d9fd3` | `fdae690f2722cbffbf335447bb921679ac5a22ab` |
+
+All three job logs independently record the same embedded shader source
+SHA-256 fingerprints: DualPyr `a1b30741354c82f992191c427afa57d27f2e38106b3b016dfca1cffd768d79e6`,
+RIFE `558e4dd2184882758637ea75f1e4b272899ca7ea40d7039b79aacccb683f47fa`.
+All three also generated the identical Meson shader headers:
+DualPyr `048cda7aa76e7a533337637c1b0fbd026d8358df438b0a693ad6b3ebc327c9e6`,
+RIFE `5f3c05446ea79ac8b24eac6d408aba7061613d9ef633836b99df0f81c6d506ee`.
+
+Source application/static tests and these full compile/link results are
+distinct from actual driver/Steam/NPU/presentation qualification. No
+binary was installed or run, no generated-frame or viewport-global
+activation, no device or model execution, and no combined overlay build.
+The standard Stage9 local bundle contract stays unchanged; the
+experimental overlays are not accepted as that standard profile.
