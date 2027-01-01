@@ -100,7 +100,7 @@ class VerifiedRecord:
     mask: bytes
 
 
-def decode_record(header,payload,expected,expected_report,expected_profile,expected_field,is_current):
+def _decode_record(header,payload,expected,expected_report,expected_profile,expected_field,is_current):
     """Reference receiver: only complete records for the exact retained pair.
 
     Digests are integrity/correlation evidence from trusted local supervisor,
@@ -141,7 +141,21 @@ def decode_record(header,payload,expected,expected_report,expected_profile,expec
                           flow,mask)
 
 
-def private_writer(fd,child):
+def decode_with_receipt(header,payload,receipt,expected,expected_report,is_current):
+    """Reference actual RA01 gate; complete tentative RS01 is not accepted."""
+    if type(header) is not bytes or type(receipt) is not bytes:
+        raise ValueError("Immutable RS01 and RA01 snapshots required")
+    if len(header)!=HEADER.size or len(receipt)!=HEADER.size:
+        raise ValueError("Missing or incomplete RA01 receipt")
+    if (receipt[:4]!=b"RA01" or receipt[4:8]!=header[4:8]
+            or receipt[8:12]!=bytes(4) or receipt[12:]!=header[12:]):
+        raise ValueError("RA01 receipt identity or digests mismatch")
+    values=HEADER.unpack(receipt)
+    return _decode_record(header,payload,expected,expected_report,
+                         values[-2].hex(),values[-1].hex(),is_current)
+
+
+def _writer_identity(fd,child):
     # Caller transfers an already-inherited anonymous write-only descriptor.
     # Refuse stdout/stderr/stdin aliases even if duplicated to fd >= 3.
     if type(fd) is not int or fd<3:
@@ -170,19 +184,47 @@ def private_writer(fd,child):
             raise ValueError("Native child control pipe required")
         if (info.st_dev,info.st_ino)==(native.st_dev,native.st_ino):
             raise ValueError("Native control pipe alias forbidden")
+    return info.st_dev,info.st_ino
+
+
+def private_writer(fd,child):
+    _writer_identity(fd,child)
     os.set_inheritable(fd,False)
     os.set_blocking(fd,False)
     return fd
 
 
+def private_writers(result_fd,receipt_fd,child):
+    # All alias/type/atomicity checks precede any descriptor mutation.
+    if _writer_identity(result_fd,child)==_writer_identity(receipt_fd,child):
+        raise ValueError("Result and receipt pipe aliases forbidden")
+    if os.fpathconf(receipt_fd,"PC_PIPE_BUF")<HEADER.size:
+        raise ValueError("Receipt must fit an atomic pipe write")
+    saved=[(fd,os.get_inheritable(fd),os.get_blocking(fd))
+           for fd in (result_fd,receipt_fd)]
+    try:
+        for fd,_,_ in saved:
+            os.set_inheritable(fd,False)
+            os.set_blocking(fd,False)
+    except BaseException:
+        for fd,inherit,blocking in saved:
+            try:
+                os.set_inheritable(fd,inherit)
+                os.set_blocking(fd,blocking)
+            except OSError:
+                pass
+        raise
+    return result_fd,receipt_fd
+
+
 class PrivateResultStream:
     """One trusted admitted session, one outstanding pair, no result queue.
 
-    This owns the result fd, but the caller owns the native process group.
+    This owns the result and receipt fds, but caller owns the native process group.
     Cancellation poisons the seam; caller must terminate that group exactly
     once using admission.terminate_owned_group, not independently poll/wait.
     """
-    def __init__(self,token,child,root,report,generation,fd):
+    def __init__(self,token,child,root,report,generation,fd,receipt_fd):
         # Internal factory only; no accidental direct unadmitted construction.
         if token is not _OPEN_TOKEN:
             raise ValueError("Use admitted private stream factory")
@@ -191,6 +233,7 @@ class PrivateResultStream:
         self.report=dict(report_sha256=report["report_sha256"],counts=dict(report["counts"]))
         self.generation=generation
         self.fd=fd
+        self.receipt_fd=receipt_fd
         self.lock=threading.Lock()
         self.active=None
         self.poisoned=False
@@ -201,34 +244,46 @@ class PrivateResultStream:
         self.count=0
 
     @classmethod
-    def open(cls,child,root,model,compile_timeout,generation,fd):
+    def open(cls,child,root,model,compile_timeout,generation,fd,receipt_fd):
         if type(generation) is not int or not 0<generation<U64:
             raise ValueError("Invalid source generation")
         if type(compile_timeout) is not int or not 1<=compile_timeout<=3600:
             raise ValueError("Invalid compile timeout")
-        fd=private_writer(fd,child)
+        fd,receipt_fd=private_writers(fd,receipt_fd,child)
         try:
             report=stream.open_admitted(child,root,model,compile_timeout)
             digest(report["report_sha256"])
-            return cls(_OPEN_TOKEN,child,root,report,generation,fd)
+            return cls(_OPEN_TOKEN,child,root,report,generation,fd,receipt_fd)
         except BaseException:
-            os.close(fd)
+            try:
+                os.close(fd)
+            finally:
+                os.close(receipt_fd)
             raise
 
     def _live(self,key):
         with self.lock:
-            if self.poisoned or self.active!=key or self.fd is None:
+            if self.poisoned or self.active!=key or self.fd is None or self.receipt_fd is None:
                 raise RuntimeError("Canceled or stale pair")
         key.validate()
+
+    def _close_locked(self):
+        result,receipt=self.fd,self.receipt_fd
+        self.fd=self.receipt_fd=None
+        try:
+            if result is not None:
+                os.close(result)
+        finally:
+            if receipt is not None:
+                os.close(receipt)
 
     def cancel(self):
         # No close concurrent with a writer: numeric fd could be reused.
         # Mark canceled now; active publisher closes on unwind.
         with self.lock:
             self.poisoned=True
-            if self.active is None and self.fd is not None:
-                os.close(self.fd)
-                self.fd=None
+            if self.active is None:
+                self._close_locked()
 
     def _write(self,key,parts):
         # Bounded nonblocking writes, cancellation observed at least every
@@ -249,6 +304,43 @@ class PrivateResultStream:
                 view=view[written:]
         self._live(key)
 
+    def _commit_receipt(self,key,header,profile):
+        # No public receipt mint: called only inside publish after the full
+        # tentative RS01 write and validated profile/report.
+        receipt=b"RA01"+header[4:8]+bytes(4)+header[12:]
+        if len(receipt)!=HEADER.size:
+            raise ValueError("Invalid internal receipt")
+        while True:
+            self._live(key)
+            wait=min(0.05,stream.remaining(key.deadline))
+            if not select.select([],[self.receipt_fd],[],wait)[1]:
+                continue
+            # Recheck after a potentially delayed writable notification.
+            if (stream.profile_record(self.root,key.generation,key.pair)!=profile
+                    or admission.report_summary(self.root)!=self.report):
+                raise ValueError("Evidence changed before receipt commit")
+            with self.lock:
+                if self.poisoned or self.active!=key or self.receipt_fd is None:
+                    raise RuntimeError("Canceled private receipt")
+                key.validate()
+                try:
+                    written=os.write(self.receipt_fd,receipt)
+                except BlockingIOError:
+                    continue
+                # A nonblocking pipe write <= PIPE_BUF is atomic on Linux.
+                # Any impossible short write still poisons the channel.
+                if written!=len(receipt):
+                    raise OSError("Private receipt short write")
+                # The atomic write is the commit point. Cancellation cannot
+                # race this lock; later cancellation invalidates consumption.
+                self.last_pair=key.pair
+                self.last_second=key.second
+                self.last_b_pts=key.b_pts
+                self.geometry=(key.width,key.height)
+                self.count+=1
+                self.active=None
+                return
+
     def publish(self,key,a,b):
         try:
             key.validate()
@@ -256,7 +348,7 @@ class PrivateResultStream:
             self.cancel()
             raise
         with self.lock:
-            if (self.poisoned or self.fd is None or self.active is not None
+            if (self.poisoned or self.fd is None or self.receipt_fd is None or self.active is not None
                     or self.count>=stream.MAX_PAIRS or key.generation!=self.generation
                     or key.pair<=self.last_pair or key.first<self.last_second
                     or (self.geometry is not None and (key.width,key.height)!=self.geometry)
@@ -282,24 +374,13 @@ class PrivateResultStream:
             if (stream.profile_record(self.root,key.generation,key.pair)!=profile
                     or admission.report_summary(self.root)!=self.report):
                 raise ValueError("Evidence changed during private result write")
-            self._live(key)
-            with self.lock:
-                if self.poisoned or self.active!=key:
-                    raise RuntimeError("Canceled private result")
-                self.last_pair=key.pair
-                self.last_second=key.second
-                self.last_b_pts=key.b_pts
-                self.geometry=(key.width,key.height)
-                self.count+=1
-                self.active=None
+            self._commit_receipt(key,header,profile)
             return receipt
         except BaseException:
             with self.lock:
                 self.poisoned=True
                 self.active=None
-                if self.fd is not None:
-                    os.close(self.fd)
-                    self.fd=None
+                self._close_locked()
             raise
 
     def close(self):
@@ -309,6 +390,4 @@ class PrivateResultStream:
             if self.active is not None:
                 raise RuntimeError("Close only after active pair completes; cancel instead")
             self.poisoned=True
-            if self.fd is not None:
-                os.close(self.fd)
-                self.fd=None
+            self._close_locked()
