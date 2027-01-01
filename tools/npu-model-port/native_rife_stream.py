@@ -96,12 +96,32 @@ def validate_candidate(data):
     validate(flow,mask)
 
 
-def run_pair(child,root,report,generation,pair,first,second,a,b,timeout_ms):
+def pair_ids(generation,pair,first,second):
     if (any(type(x) is not int or not 0<x<2**64 for x in (generation,pair,first,second))
-            or second<=first or type(timeout_ms) is not int or not 1<=timeout_ms<=30000):
-        raise ValueError("Invalid pair identity/deadline")
+            or second<=first):
+        raise ValueError("Invalid pair identity")
+
+
+def run_pair(child,root,report,generation,pair,first,second,a,b,timeout_ms):
+    pair_ids(generation,pair,first,second)
+    if type(timeout_ms) is not int or not 1<=timeout_ms<=30000:
+        raise ValueError("Invalid pair timeout")
     data=input_bytes(a,b)
     deadline=time.monotonic_ns()+timeout_ms*1_000_000
+    return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline)
+
+
+def run_pair_until(child,root,report,generation,pair,first,second,a,b,deadline):
+    """Same strict per-run gate, with an exact caller-owned absolute deadline."""
+    pair_ids(generation,pair,first,second)
+    if type(deadline) is not int or not 0<deadline<2**64 or remaining(deadline)>30:
+        raise ValueError("Invalid absolute pair deadline")
+    data=input_bytes(a,b)
+    remaining(deadline)
+    return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline)
+
+
+def _run_pair_data(child,root,report,generation,pair,first,second,data,deadline):
     token=(generation,pair,first,second,deadline)
     write_until(child.stdin,HEADER.pack(b"RFS1",INPUT_BYTES,*token),deadline)
     write_until(child.stdin,data,deadline)
@@ -120,9 +140,9 @@ def run_pair(child,root,report,generation,pair,first,second,a,b,timeout_ms):
     return candidate,profile
 
 
-def supervise(child,root,model,compile_timeout,pairs,timeout_ms):
+def open_admitted(child,root,model,compile_timeout):
     # Preserve admission ordering: generic provider refusal precedes all
-    # model access or synthetic frame creation.
+    # model access or reduced frame input.
     admission.marker(child.stdout,b"READY\n",30)
     data=admission.pinned_model(model)
     admission.write_all(child.stdin,struct.pack("<Q",len(data)),60)
@@ -131,6 +151,11 @@ def supervise(child,root,model,compile_timeout,pairs,timeout_ms):
     admission.marker(child.stdout,b"ADMITTED\n",compile_timeout)
     report=admission.report_summary(root)
     admission.write_all(child.stdin,b"GO\n",15)
+    return report
+
+
+def supervise(child,root,model,compile_timeout,pairs,timeout_ms):
+    report=open_admitted(child,root,model,compile_timeout)
     import numpy as np
     rng=np.random.default_rng(422)
     a=rng.random((1,3,H,W),dtype=np.float32)
