@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,8 @@ UUID_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 SCHEMAS = {"JSON", "JSON-2020.2", "default", "2020.2"}
 FIELDS = ("command_submissions", "command_completions", "errors")
 SCHEMA = "ally-fg-xdna-context-snapshot-v1"
+MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_HELP_BYTES = 1024 * 1024
 
 
 def integer(value, name):
@@ -40,7 +43,17 @@ def unique_object(pairs):
     return result
 
 
+def read_json_bytes(path):
+    with path.open("rb") as file:
+        raw = file.read(MAX_JSON_BYTES + 1)
+    if len(raw) > MAX_JSON_BYTES:
+        raise ValueError("JSON report exceeds size limit")
+    return raw
+
+
 def decode(raw):
+    if len(raw) > MAX_JSON_BYTES:
+        raise ValueError("JSON report exceeds size limit")
     return json.loads(raw, object_pairs_hook=unique_object)
 
 
@@ -114,6 +127,36 @@ def device_identity(bdf, sysfs=Path("/sys/bus/pci/devices")):
     return {"bdf": bdf, "vendor": vendor, "device": device, "driver": driver}
 
 
+def examine_help(tool):
+    """Bound combined help stdout/stderr without accumulating unbounded output."""
+    deadline = time.monotonic() + 10
+    data = bytearray()
+    args = [tool, "examine", "--help"]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(args, 10)
+                    chunk = os.read(proc.stdout.fileno(), min(65536, MAX_HELP_BYTES + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > MAX_HELP_BYTES:
+                        raise ValueError("xrt-smi help exceeds size limit")
+            remaining = max(0, deadline - time.monotonic())
+            code = proc.wait(timeout=remaining)
+            if code:
+                raise subprocess.CalledProcessError(code, args)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    return data.decode("utf-8", errors="replace")
+
+
 def collect(bdf, pid, abi, tool=None):
     if not re.fullmatch(BDF_RE, bdf):
         raise ValueError("invalid PCI BDF")
@@ -124,9 +167,7 @@ def collect(bdf, pid, abi, tool=None):
         raise ValueError("xrt-smi unavailable")
     # Both options exist in documented source families; select the one that
     # the installed version actually advertises rather than guessing.
-    help_result = subprocess.run([tool, "examine", "--help"], check=True,
-                                 timeout=10, capture_output=True, text=True)
-    help_text = help_result.stdout + help_result.stderr
+    help_text = examine_help(tool)
     flag = "--format" if abi == "format" else "--json"
     value = "JSON" if abi == "format" else "default"
     if not re.search(r"(?<![\w-])" + flag + r"(?![\w-])", help_text):
@@ -136,9 +177,10 @@ def collect(bdf, pid, abi, tool=None):
         args = [tool, "examine", "--device", bdf, "--report", "aie-partitions",
                 flag, value, "--output", str(raw_path)]
         begin = time.monotonic_ns()
-        subprocess.run(args, check=True, timeout=30, capture_output=True, text=True)
+        subprocess.run(args, check=True, timeout=30, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
         end = time.monotonic_ns()
-        raw = raw_path.read_bytes()
+        raw = read_json_bytes(raw_path)
         rows = contexts(decode(raw), bdf, pid)
         # Raw XRT may report other users' process names. Save only target
         # context counters plus hash of ephemeral full report; no upload.
@@ -154,11 +196,15 @@ def verify_snapshot(snap):
     if snap["schema"] != SCHEMA or snap["origin"] not in ("local_xrt_snapshot", "synthetic_fixture"):
         raise ValueError("unknown snapshot format or origin")
     process = snap["process"]
+    if not isinstance(process, dict) or set(process) != {"pid", "start_ticks", "boot_id"}:
+        raise ValueError("unexpected process identity fields")
     pid = integer(process["pid"], "pid")
     if not pid or not re.fullmatch(UUID_RE, process["boot_id"]):
         raise ValueError("invalid process identity")
     integer(process["start_ticks"], "start_ticks")
     device = snap["device"]
+    if not isinstance(device, dict) or set(device) != {"bdf", "vendor", "device", "driver"}:
+        raise ValueError("unexpected device identity fields")
     if not re.fullmatch(BDF_RE, device["bdf"]) or device["vendor"] != "0x1022" or device["driver"] != "amdxdna":
         raise ValueError("invalid XDNA device identity")
     if not re.fullmatch(r"0x[0-9a-f]{4}", device["device"]):
@@ -247,7 +293,7 @@ def main():
                 file.write("\n")
             print("Saved target-only context counters; no hardware attestation.")
         else:
-            report = compare(decode(args.before.read_bytes()), decode(args.after.read_bytes()),
+            report = compare(decode(read_json_bytes(args.before)), decode(read_json_bytes(args.after)),
                              args.workload_start_ns, args.workload_end_ns)
             print(json.dumps(report, indent=2))
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, subprocess.SubprocessError) as error:
