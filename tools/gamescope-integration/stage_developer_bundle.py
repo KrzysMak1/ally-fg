@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage a trusted retained Stage 0–7/8 Gamescope build, never install or run it."""
+"""Stage a trusted retained Stage 0–7/8/9 Gamescope build, never install or run it."""
 import argparse
 import ctypes
 import hashlib
@@ -23,6 +23,9 @@ PATCHES=("gamescope-stage0-observer.patch","gamescope-stage1-stock-snapshot.patc
          "gamescope-stage4-stock-downscale.patch","gamescope-stage5-raw-sdr-admission.patch",
          "gamescope-stage6-composite-feedback-identity.patch","gamescope-stage7-rife-input.patch")
 STAGE8="gamescope-stage8-rife-reduced-pair.patch"
+STAGE9="gamescope-stage9-rife-full-source.patch"
+STAGE9_SHA="20367c52a7d47bcaf5d8933ba9459dd10d66c3d7d59eeb8efa057d145327cc4b"
+PROFILES=("0-7","0-8","0-9")
 SUBMODULES={"src/reshade":"696b14cd6006ae9ca174e6164450619ace043283",
             "thirdparty/SPIRV-Headers":"d790ced752b5bfc06b6988baadef6eb2d16bdf96",
             "subprojects/wlroots":"d783533489e1f75d6886c2ab5c5960090ef268f8",
@@ -132,6 +135,19 @@ def checked_subtree(path,pin,allowed=()):
     return True
 
 
+def patch_sequence(profile):
+    if profile not in PROFILES:
+        raise ValueError("unsupported patch profile")
+    return PATCHES+((STAGE8,STAGE9) if profile=="0-9" else (STAGE8,) if profile=="0-8" else ())
+
+
+def check_stage_patch(patch,sha):
+    # Stage9 is admitted only as the exact independently source/build
+    # qualified overlay, not a similarly named later modification.
+    if patch==STAGE9 and sha!=STAGE9_SHA:
+        raise ValueError("Stage9 patch differs from qualified exact source")
+
+
 def check_patched_source(source,ally,private,expected,log,profile):
     if revision(source)!=UPSTREAM or revision(ally)!=expected:
         raise ValueError("source revision mismatch")
@@ -152,9 +168,7 @@ def check_patched_source(source,ally,private,expected,log,profile):
          "GIT_CONFIG_GLOBAL":"/dev/null","GIT_OPTIONAL_LOCKS":"0"}
     git(source,"read-tree","HEAD",env=env)
     manifest={}
-    selected=PATCHES+((STAGE8,) if profile=="0-8" else ())
-    if profile not in ("0-7","0-8"):
-        raise ValueError("unsupported patch profile")
+    selected=patch_sequence(profile)
     logged=re.findall(r"^[0-9a-f]{64}  "+re.escape(str(integration))+r"/(gamescope-stage[^/\n]+\.patch)$",log,re.M)
     if tuple(logged)!=selected:
         raise ValueError("compile log patch sequence differs from selected profile")
@@ -164,6 +178,7 @@ def check_patched_source(source,ally,private,expected,log,profile):
         if git(ally,"hash-object","--no-filters",str(path)).strip()!=git(ally,"rev-parse",expected+":"+rel).strip():
             raise ValueError("patch differs from exact Ally-FG revision")
         manifest[patch]=log_digest(log,path)[0]
+        check_stage_patch(patch,manifest[patch])
         git(source,"apply","--cached","--check",str(path),env=env)
         git(source,"apply","--cached",str(path),env=env)
     def paths(raw):
@@ -548,7 +563,11 @@ def verify(path):
     if type(data) is not dict or data.get("format")!="allyfg.gamescope.developer-bundle.v1" or type(data.get("files")) is not dict or not 1<=len(data["files"])<=MAX_FILES:raise ValueError("invalid bundle manifest")
     for flag in ("binary_source_attestation","loader_resolution_verified","runtime_verified","model_inference_verified","hardware_verified","installed","activated"):
         if data.get(flag) is not False:raise ValueError("invalid bundle qualification flag")
-    if data.get("stage_profile") not in ("0-7","0-8"):raise ValueError("invalid bundle profile")
+    if data.get("stage_profile") not in PROFILES:raise ValueError("invalid bundle profile")
+    if data["stage_profile"]=="0-9":
+        patches=data.get("patches")
+        if type(patches) is not dict or patches.get(STAGE9)!=STAGE9_SHA:
+            raise ValueError("missing exact Stage9 patch identity in manifest")
     if "manifest.json" in data["files"]:raise ValueError("manifest self-entry")
     expected=set(data["files"])|{"manifest.json"};found=set()
     expected_dirs=set()
@@ -592,7 +611,7 @@ def main():
     stage=commands.add_parser("stage")
     for name in ("work-root","ally-root","compile-log","output"):stage.add_argument("--"+name,type=Path,required=True)
     stage.add_argument("--ally-commit",required=True)
-    stage.add_argument("--stage-profile",choices=("0-7","0-8"),required=True)
+    stage.add_argument("--stage-profile",choices=PROFILES,required=True)
     stage.add_argument("--host-lib-dir",type=Path,action="append",required=True)
     check=commands.add_parser("verify");check.add_argument("bundle",type=Path)
     args=parser.parse_args()
