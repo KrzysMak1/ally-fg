@@ -64,6 +64,15 @@ python3 tools/linux-capture/frame_stream.py fixture --count 3 | cargo run --lock
 
 The NPU inventory exits nonzero when evidence is missing. Fixture mode does not request desktop access. See the linked component guides for additional dependencies, shader compilation, and optional explicitly authorized live capture.
 
+### NPU backend development
+
+Two NPU-only paths are being developed. The original DualPyr model remains the primary target; the alternative is not automatically selected.
+
+- **DualPyr:** [strict VitisAI admission and device smoke](tools/npu-preflight/DEVICE_SMOKE.md) and [host pipeline](tools/npu-preflight/dualpyr_pipeline.py) for the three original contexts. Context ABI, history, feature warping and texture packing have been tested with synthetic/mocked inputs. The Linux probe refuses to run without VitisAI and accessible XDNA. The original Windows contexts have not yet been qualified on a Linux device.
+- **Practical-RIFE 4.22 lite:** [portable exporter and NPU gate](tools/npu-model-port/README.md) using the official trained MIT model. An actual FP32 ONNX graph (opset 17, 305 operators) has been exported and checked against the upstream network; maximum reconstructed RGB error was 0.000299 in the offline reference tests. Its midpoint flow/mask contract is distinct from DualPyr. AMD BF16 compilation and attributable XDNA execution are still required; no models are redistributed.
+
+The [native Rust Vulkan compositor](tools/vulkan-native/README.md) accepts external motion/logit data and executes the original shader passes. Controlled software Vulkan tests matched 4,423,680 pixels exactly across 12 draw/readback cases. This validates rendering, **not motion inference**.
+
 ### NPU and model compatibility
 
 AMD provides a [Linux Ryzen AI runtime](https://ryzenai.docs.amd.com/en/latest/linux.html) and an [XDNA driver/XRT stack](https://github.com/amd/xdna-driver). AMD's documented runtime installation targets Ubuntu 24.04; support for the exact CachyOS handheld environment, driver, runtime and model combination still needs verification.
