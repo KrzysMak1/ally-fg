@@ -134,3 +134,9 @@ Until these conditions are proved, the actual backend must not set
 in the bounded policy. No synthetic generated-frame presentation, no
 extra waiting for inference and no CPU/GPU model fallback. Real XDNA NPU
 execution remains a separate mandatory hardware qualification.
+
+The later Stage9 diagnostic also has a specific causal constraint:
+its owned B input becomes available only after B's own stock handoff
+attempt. See [early capture causality and the precise missing owner](EARLY-CAPTURE-CAUSALITY.md)
+for the pinned source-order regression and the required separate
+pre-handoff image-acquisition boundary.
