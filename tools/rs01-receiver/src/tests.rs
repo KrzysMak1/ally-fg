@@ -521,3 +521,76 @@ fn independent_python_fixture_over_two_private_inherited_pipes() {
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn ready_evidence_only_same_current_pair_and_terminal_eof_after_consumption() {
+    let (mut receiver, pair, evidence, ra_tx) = stage_fixture(key(3000));
+    assert!(matches!(
+        receiver.diagnostic_receipt_evidence(&pair, current(&pair)),
+        Err(Error::MissingReceipt)
+    ));
+    send_receipt(ra_tx, &receipt_header(pair.key(), evidence));
+    receiver.accept_receipt(&pair, current(&pair)).unwrap();
+    assert_eq!(
+        receiver
+            .diagnostic_receipt_evidence(&pair, current(&pair))
+            .unwrap(),
+        evidence
+    );
+    receiver
+        .with_diagnostic_renderer_input(&pair, current(&pair), |_, _| ())
+        .unwrap();
+    assert!(matches!(
+        receiver.diagnostic_receipt_evidence(&pair, current(&pair)),
+        Err(Error::NoRecord)
+    ));
+    receiver
+        .diagnostic_finish_eof(now() + 1_000_000_000, || true)
+        .unwrap();
+    assert!(!receiver.is_poisoned());
+    assert!(receiver.stage(pair.clone(), current(&pair)).is_err());
+}
+#[test]
+fn terminal_trailing_data_or_unconsumed_pair_poison() {
+    for trailing in [true, false] {
+        let k = key(3000);
+        let pair = retained(k);
+        let bytes = payload();
+        let evidence = evidence(&bytes);
+        let (rx, tx) = pipe();
+        let (ra_rx, ra_tx) = pipe();
+        let child = thread::spawn(move || {
+            let mut writer = std::fs::File::from(tx);
+            writer.write_all(&header(k, evidence)).unwrap();
+            writer.write_all(&bytes).unwrap();
+            if trailing {
+                writer.write_all(b"x").unwrap();
+            }
+            send_receipt(ra_tx, &receipt_header(k, evidence));
+        });
+        let mut r = Receiver::new(rx, ra_rx, &[], 1, evidence.report).unwrap();
+        r.stage(pair.clone(), current(&pair)).unwrap();
+        r.accept_receipt(&pair, current(&pair)).unwrap();
+        if trailing {
+            r.with_diagnostic_renderer_input(&pair, current(&pair), |_, _| ())
+                .unwrap();
+        }
+        assert!(r
+            .diagnostic_finish_eof(now() + 1_000_000_000, || true)
+            .is_err());
+        assert!(r.is_poisoned());
+        child.join().unwrap();
+    }
+}
+#[test]
+fn evidence_accessor_stale_arc_poison() {
+    let (mut receiver, pair, evidence, ra_tx) = stage_fixture(key(3000));
+    send_receipt(ra_tx, &receipt_header(pair.key(), evidence));
+    receiver.accept_receipt(&pair, current(&pair)).unwrap();
+    let impostor = retained(pair.key());
+    assert!(matches!(
+        receiver.diagnostic_receipt_evidence(&impostor, current(&impostor)),
+        Err(Error::StalePair)
+    ));
+    assert!(receiver.is_poisoned());
+}

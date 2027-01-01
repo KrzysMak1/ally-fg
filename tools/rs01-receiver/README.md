@@ -67,3 +67,13 @@ execution. Other tests exercise fragmented writes, wrong headers/digests
 and numeric bounds, partial/late/missing receipts, cancellation, stale
 pairs, alias rejection and one-shot diagnostic consumption. No shader
 dispatch, device access or production fallback is implemented.
+
+## Control correlation / terminal transport
+
+The Ready-only `diagnostic_receipt_evidence` accessor copies the already
+accepted digests only for the exact retained Arc and live deadline/current
+predicate; it cannot mint a receipt or expose staged fields.
+`diagnostic_finish_eof` requires Idle after at least one consumed pair,
+rejects trailing data on either private read end, and closes both only
+after actual EOF. Finished transport is distinct from a poisoned receiver,
+but does not prove process exit, presentation or hardware authority.

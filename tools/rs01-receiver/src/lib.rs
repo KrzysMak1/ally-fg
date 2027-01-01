@@ -144,6 +144,7 @@ enum Phase {
     Idle,
     Staged(Staged),
     Ready(Staged),
+    Finished,
     Poisoned,
 }
 
@@ -265,7 +266,7 @@ impl Receiver {
         current: impl Fn(&RetainedPair) -> bool,
     ) -> Result<()> {
         match self.phase {
-            Phase::Poisoned => return Err(Error::Poisoned),
+            Phase::Poisoned | Phase::Finished => return Err(Error::Poisoned),
             Phase::Idle => (),
             _ => return Err(Error::Busy),
         }
@@ -385,6 +386,10 @@ impl Receiver {
                 self.phase = Phase::Poisoned;
                 return Err(Error::Poisoned);
             }
+            Phase::Finished => {
+                self.phase = Phase::Finished;
+                return Err(Error::NoRecord);
+            }
             _ => {
                 self.poison();
                 return Err(Error::NoRecord);
@@ -434,6 +439,140 @@ impl Receiver {
         }
     }
 
+    /// Correlation evidence from the exact already-admitted RA01 receipt.
+    /// No public receipt construction, no authority before Ready, and no
+    /// field access. Preserve the one-shot consumer state on success.
+    pub fn diagnostic_receipt_evidence(
+        &mut self,
+        retained: &Arc<RetainedPair>,
+        current: impl Fn(&RetainedPair) -> bool,
+    ) -> Result<EvidenceDigests> {
+        let evidence = match &self.phase {
+            Phase::Ready(ready) if Arc::ptr_eq(retained, &ready.retained) => ready.evidence,
+            Phase::Ready(_) => {
+                self.poison();
+                return Err(Error::StalePair);
+            }
+            Phase::Staged(_) => return Err(Error::MissingReceipt),
+            Phase::Poisoned => return Err(Error::Poisoned),
+            _ => return Err(Error::NoRecord),
+        };
+        match catch_unwind(AssertUnwindSafe(|| self.check_live(retained, &current))) {
+            Ok(Ok(_)) => Ok(evidence),
+            Ok(Err(e)) => {
+                self.poison();
+                Err(e)
+            }
+            Err(panic) => {
+                self.poison();
+                resume_unwind(panic)
+            }
+        }
+    }
+
+    /// Terminal diagnostic EOF on both exact privately owned channels.
+    /// Only after at least one pair was accepted AND consumed (Idle).
+    /// Does not represent process exit or hardware/presentation authority.
+    pub fn diagnostic_finish_eof(
+        &mut self,
+        deadline: u64,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
+        if matches!(self.phase, Phase::Finished) {
+            return Err(Error::NoRecord);
+        }
+        if !matches!(self.phase, Phase::Idle) || self.count == 0 {
+            self.poison();
+            return Err(Error::NoRecord);
+        }
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            for fd in [
+                self.fd.as_ref().ok_or(Error::Poisoned)?.as_raw_fd(),
+                self.receipt_fd.as_ref().ok_or(Error::Poisoned)?.as_raw_fd(),
+            ] {
+                loop {
+                    let now = self.check_terminal(deadline, &current)?;
+                    let mut p = libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    let ms = (deadline - now).min(50_000_000).div_ceil(1_000_000) as i32;
+                    let result = unsafe { libc::poll(&mut p, 1, ms) };
+                    if result < 0 {
+                        let error = io::Error::last_os_error();
+                        if error.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(error.into());
+                    }
+                    if result == 0 {
+                        continue;
+                    }
+                    self.check_terminal(deadline, &current)?;
+                    if p.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                        return Err(Error::Incomplete);
+                    }
+                    if p.revents & (libc::POLLIN | libc::POLLHUP) == 0 {
+                        continue;
+                    }
+                    let mut byte = 0u8;
+                    let n = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
+                    if n < 0 {
+                        let error = io::Error::last_os_error();
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                        ) {
+                            continue;
+                        }
+                        return Err(error.into());
+                    }
+                    if n != 0 {
+                        return Err(Error::InvalidHeader);
+                    }
+                    break;
+                }
+            }
+            self.check_terminal(deadline, &current)?;
+            Ok(())
+        }));
+        match outcome {
+            Ok(Ok(())) => {
+                self.phase = Phase::Finished;
+                self.fd = None;
+                self.receipt_fd = None;
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                self.poison();
+                Err(e)
+            }
+            Err(panic) => {
+                self.poison();
+                resume_unwind(panic)
+            }
+        }
+    }
+    fn check_terminal(&mut self, deadline: u64, current: &impl Fn() -> bool) -> Result<u64> {
+        if !current() {
+            return Err(Error::Canceled);
+        }
+        let now = monotonic_ns()?;
+        if now < self.last_now {
+            return Err(Error::Canceled);
+        }
+        self.last_now = now;
+        let remaining = deadline.checked_sub(now).ok_or(Error::Timeout)?;
+        if remaining == 0 {
+            return Err(Error::Timeout);
+        }
+        if remaining > MAX_DEADLINE_NS {
+            return Err(Error::InvalidPair);
+        }
+        Ok(now)
+    }
+
     /// One-shot, borrowed diagnostic renderer field seam. No shader/graphics
     /// call is made; real RifeInputs layout and validation are reused.
     /// Current source/epoch/deadline is rechecked immediately before use
@@ -472,6 +611,10 @@ impl Receiver {
                 return Err(Error::Poisoned);
             }
             Phase::Idle => return Err(Error::NoRecord),
+            Phase::Finished => {
+                self.phase = Phase::Finished;
+                return Err(Error::NoRecord);
+            }
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
             if !Arc::ptr_eq(retained, &ready.retained) {
