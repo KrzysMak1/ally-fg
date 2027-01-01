@@ -2,7 +2,8 @@
 
 <p align="center">
   <strong>More FPS. Same power budget.</strong><br>
-  NPU-powered frame generation for the ROG Xbox Ally X and other Windows 11 handhelds with AMD XDNA 2.
+  NPU-powered frame generation for AMD XDNA 2 handhelds.<br>
+  Windows upstream · Native Linux / CachyOS port in development.
 </p>
 
 <p align="center">
@@ -10,13 +11,56 @@
 </p>
 
 <p align="center">
-  <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
+  <a href="#linux--cachyos-port"><strong>Linux roadmap</strong></a> &nbsp;·&nbsp;
+  <a href="#install"><strong>Windows install</strong></a> &nbsp;·&nbsp;
   <a href="#uninstall">Uninstall</a> &nbsp;·&nbsp;
   <a href="#controls">Controls</a> &nbsp;·&nbsp;
   <a href="#which-mode-should-i-use">Modes</a> &nbsp;·&nbsp;
   <a href="#performance-at-13-w">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#common-questions">FAQ</a>
 </p>
+
+## Linux / CachyOS port
+
+> **Development status: early work in progress.** There is no usable Linux frame-generation release yet. The Windows instructions and performance figures below refer to the upstream Windows implementation, not to measured Linux performance.
+
+This fork targets native frame generation on [CachyOS Handheld Edition](https://wiki.cachyos.org/installation/installation_handheld/) for the **ROG Xbox Ally X** (Ryzen AI Z2 Extreme, rated up to 50 NPU TOPS). The earlier ROG Ally / Ally X with Ryzen Z1 Extreme is a different platform and is not an NPU target for this port.
+
+The goal is to preserve the original design: run motion estimation on the AMD XDNA 2 NPU, generate intermediate frames on the GPU, and keep the game and its files untouched. A native Linux implementation is planned rather than assuming Wine or Proton can provide the Windows ML NPU execution provider.
+
+### Roadmap
+
+| Stage | Planned deliverable |
+|---|---|
+| 1. Platform foundation | Linux Rust build and tests, clear capability diagnostics, separate Windows and Linux platform code. |
+| 2. NPU feasibility | Check the XDNA driver, device access, firmware and runtime; load or compile suitable model contexts, then verify actual NPU inference and measure latency. |
+| 3. Capture and GPU processing | Native Vulkan compute shaders, explicit synchronization and frame acquisition; prototype PipeWire/desktop-portal capture and investigate direct Gamescope compositor integration. |
+| 4. First 2X pipeline | Connect capture, motion estimation, interpolation and presentation with bounded queues; measure end-to-end delay, prevent recursive capture, and degrade gracefully when deadlines are missed. |
+| 5. Handheld integration | Validate Steam Gaming Mode, VRR, display modes, 2X/3X/4X cadence, HUD handling, controls, per-game settings and desktop compatibility. |
+| 6. Packaging and validation | Reproducible builds and CachyOS-friendly packaging; publish actual handheld test results before claiming support. |
+
+### NPU and model compatibility
+
+AMD provides a [Linux Ryzen AI runtime](https://ryzenai.docs.amd.com/en/latest/linux.html) and an [XDNA driver/XRT stack](https://github.com/amd/xdna-driver). AMD's documented runtime installation targets Ubuntu 24.04; support for the exact CachyOS handheld environment, driver, runtime and model combination still needs verification.
+
+The original release supplies precompiled ONNX Runtime EPContext model files for its Windows execution provider. These are **not guaranteed to run on Linux**: [EPContext compatibility](https://onnxruntime.ai/docs/execution-providers/EP-Context-Design.html) depends on the provider and its runtime. We need to validate compatible artifacts, or obtain the original portable model/export and recompile them for Linux. A visible NPU device, loaded runtime library or successful CPU inference alone is not proof that the models execute on the NPU.
+
+The application source remains MIT-licensed. The v0.5.0 pretrained weights are separately licensed under CC BY-NC 4.0 with attribution; see [third-party notices](THIRD_PARTY_NOTICES.md).
+
+### How Linux performance will be evaluated
+
+- Report captured (real) and presented (including generated) frame rates separately.
+- Compare native FPS, 1% lows, frame-time distributions, input-to-display latency and power at the same game settings and TDP.
+- Check VRR, skipped/duplicate frames, fast camera turns, HUD/crosshair integrity and capture feedback.
+- Verify that disabling frame generation returns normal game presentation without persistent changes.
+
+Relevant interfaces: [Gamescope](https://github.com/ValveSoftware/gamescope), [Vulkan](https://www.khronos.org/vulkan/), [XDG ScreenCast portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html).
+
+---
+
+## Windows: upstream documentation
+
+The remainder of this README preserves the original application documentation from [sdil87/ally-fg](https://github.com/sdil87/ally-fg). Linux installation and usage instructions will be added only after the corresponding implementation is tested.
 
 - **More GPU headroom for your game.** The NPU handles AI motion estimation to keep GPU overhead low.
 - **No DLL swaps or injection.** Ally FrameGen runs as a separate overlay and leaves your game files untouched.
@@ -108,6 +152,8 @@ Start with **2X**. If the white counter reads **30**, the app aims for **60 FPS*
 The white counter tracks screen updates, so it can differ from the video's own frame rate. A moving cursor or an animated page can change the reading.
 
 ## Performance at 13 W
+
+*Upstream Windows measurements; not Linux results.*
 
 On the **ROG Xbox Ally X** in 13 W Silent mode, Ally FrameGen 2X raised the displayed frame rate in *Death Stranding Director’s Cut* from **42.1 to 74.9 FPS at 1080p** and from **51.3 to 89.4 FPS at 900p**.
 
