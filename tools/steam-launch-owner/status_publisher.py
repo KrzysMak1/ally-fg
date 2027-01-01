@@ -5,10 +5,9 @@ import os
 import secrets
 import stat
 import threading
-import time
 
 from main import (DIAGNOSTIC, DIAGNOSTIC_MAX_BYTES, DIAGNOSTIC_PHASES, FD_FLAGS,
-                  SETTINGS, LOCK, boot_identity, diagnostic_validate)
+                  SETTINGS, LOCK, diagnostic_clock, diagnostic_validate)
 from owner_preferences import CurrentLaunch, PreferenceSnapshot
 from selection_boundary import BoundaryStamp, SelectionBoundary
 
@@ -48,7 +47,8 @@ class OwnerDiagnosticPublisher:
                               stamp.candidate.launch.launch_epoch,
                               stamp.candidate.launch.app_id) != launch):
             raise ValueError("selection/preference/launch changed")
-        record = {"version": 1, "boot_id": boot_identity(), "published_ns": time.monotonic_ns(),
+        boot, namespace, now = diagnostic_clock()
+        record = {"version": 2, "boot_id": boot, "time_namespace": list(namespace), "published_ns": now,
                   "steam_session": launch.steam_session, "launch_epoch": launch.launch_epoch,
                   "appid": launch.appid, "preference_revision": snapshot.revision,
                   "master_enabled": snapshot.master_enabled, "app_enabled": snapshot.app_enabled,
