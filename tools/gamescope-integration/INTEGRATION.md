@@ -2,18 +2,20 @@
 
 Pinned upstream:
 [ValveSoftware/gamescope @ 7b1e43e0d713808195b561b1544a9c37ad6ad2a0](https://github.com/ValveSoftware/gamescope/tree/7b1e43e0d713808195b561b1544a9c37ad6ad2a0).
-The pinned Stage 0–7 patch stack implements **default-off diagnostic**
+The pinned Stage 0–9 patch stack implements **default-off diagnostic**
 seams, not generated display integration. Stages 0/1 observe and stage
 selected real-base content in the stock command; 2/3 associate exact
 nested feedback and raw per-image capability; 4 performs the original
 DualPyr four-tap compute resize; 5 corrects raw SDR admission; 6 links
 the exact accepted capture/stock sequence and composite output to a
 nested feedback object; 7 adds the separate aligned-corner RIFE FP32
-input diagnostic, not model handoff. The actual full no-VR Arch build/link
-passed **718/718** steps at exact ally-fg revision
-`234bbb45727bd8729c01d933044196dcfa7fed01`, [run 53205943572/job 164763582147](https://github.com/KrzysMak1/ally-fg/actions/runs/53205943572/job/164763582147);
+input diagnostic, 8 adds owned reduced pairs and atomic focus revocation,
+9 co-records full native BGRA and matching reduced FP32 A/B privately on
+the same prepared stock command. No model handoff. The actual full no-VR
+Arch build/link passed **718/718** steps at exact ally-fg revision
+`3b3fc1e174478beb06abf558cc15f7acf3e5ef3e`, [run 53208312578/job 164771067928](https://github.com/KrzysMak1/ally-fg/actions/runs/53208312578/job/164771067928);
 see [compile CI evidence](COMPILE-CI.md) for executable and generated
-header fingerprints. Strict source checks (38/38), actual RIFE software
+header fingerprints. Strict Stage9 source checks (47/47), actual RIFE software
 Vulkan shader tests (6/6), [software graphics parity](DOWNSCALE-DIAGNOSTIC.md) and
 private protocol fixtures are distinct from physical runtime evidence.
 The source references below describe the remaining actual integration,
@@ -40,6 +42,8 @@ not authority to activate any generated GPU or display path.
   compositor screenshot, Steam overlay or other app. Resolve legitimate
   Gamescope WSI override identity through its existing surface association;
   reject ambiguous override/decoration/surface trees initially.
+
+Separate [Steam game selection policy](STEAM-GAME-SELECTION.md), [trusted launch lease prototype](../steam-launch-owner/README.md), [locked source/preference boundary](../steam-launch-owner/SELECTION-BOUNDARY.md) and [Quick Access preference backend](../steam-decky-plugin/README.md) are inactive source/neutral diagnostics. They require a verified launch, current coherent preference revision and exact selected source; Steam UI context or focus alone cannot grant capture or a scheduler token. Actual Steam IPC/Quick Access integration, game launch, NPU and causal presentation remain HOLD.
 
 This hooks compositor ownership without injecting into the game, binding
 private Wayland protocols, or acquiring extra DRM resources. It is
@@ -138,10 +142,13 @@ the Stage-4 four-tap packed BGRA8 resize is a DualPyr filter. Do not mix
 these contracts. A separate [direct RIFE GPU reduction](../rife-vulkan-input/README.md)
 passed neutral software Vulkan parity. [Stage 7](STOCK-RIFE-INPUT.md) now
 builds the same shader in the actual stock command with private reduced
-slots only. It does not expose a production tensor or retain matching
-full-resolution originals. The [reduced-slot adapter](RIFE-STAGE4-INPUT.md)
-only verifies identical reduced pixels; real nested capture and exact
-full-resolution + reduced pair ownership remain unqualified.
+slots only. [Stage8](STOCK-RIFE-REDUCED-PAIR.md) seals exact current owned
+reduced pairs; [Stage9](RIFE-STAGE9-FULL-DIAGNOSTIC.md) privately co-records
+native originals and reduced tensors before WorkerDone. The stock path
+uses only diagnostic checksums, not a model handoff. The [reduced-slot
+adapter](RIFE-STAGE4-INPUT.md) verifies identical reduced pixels only;
+actual nested capture and transfer of an independently authorized current
+full-resolution + reduced pair into a production worker remain unqualified.
 
 
 ## 3. Compose into an owned GPU texture, not the game's buffer
@@ -247,8 +254,8 @@ Relevant scheduler and backend seams at pinned revision:
 
 ## Acceptance order
 
-1. **Compile and source diagnostics: passed for the exact Stage 0–7
-   stack.** Independent 38/38 source checks, actual 6/6 software shader
+1. **Compile and source diagnostics: passed for the exact Stage 0–9
+   stack.** Independent 47/47 source checks, actual 6/6 software shader
    tests and actual full no-VR build
    evidence are recorded. Re-run after new stock changes. This does not
    execute the compositor. Keep default real-only output.
@@ -256,7 +263,7 @@ Relevant scheduler and backend seams at pinned revision:
    explicit-sync game fixture, verify selected real-base provenance,
    acquired fence and CPU/GPU visibility, actual modifier/tiling,
    snapshot retirement, exact Stage-6 composite feedback identity and
-   Stage-7 reduced-input identity where explicitly selected.
+   Stage-7/8/9 reduced/full-input and current source identity where explicitly selected.
    Check focus, re-commit, geometry transitions, teardown and discarded
    feedback. The existing software-only capability probe returns HOLD;
    no fake DRM syncobj or host-clock authority.
