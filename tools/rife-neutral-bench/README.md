@@ -62,3 +62,22 @@ discarded serialization versus new validation-only). The actual native
 request still independently validates and serializes both arrays.
 No changes to shape, numeric bounds, deadline, digest/receipt checks,
 or data ownership.
+
+## Measured cloud reference (warm diagnostic transport)
+
+Actual plain CPU-only neutral reference run, 32/32 successful one-shot sessions
+(16 Stage10 + 16 Stage12), with warm imports and the original deadline and
+cleanup checks:
+
+| Observation | Median | p95 |
+|---|---:|---:|
+| Stage10 ready | 63.743 ms | 86.048 ms |
+| Stage10 completed/consumed | 64.337 ms | 86.625 ms |
+| Stage12 completed count | 62.765 ms | 84.553 ms |
+
+These are different observation points, not a controlled end-to-end comparison.
+Do not extrapolate them to trained inference, FPS, physical XDNA or picture
+latency. The separate validation-only copy microbenchmark is intentionally
+narrow; no overall performance improvement is established. To reproduce,
+use the warm mode above and preserve the complete CSV, including failures,
+admission, consume and terminal measurements; do not widen deadlines or retry.
