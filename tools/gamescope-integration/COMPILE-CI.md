@@ -174,10 +174,10 @@ The existing unqualified invocation and `--profile stage9` both retain
 exact Stage0–9. The separate public-only
 [experimental overlay compile workflow](../../.github/workflows/gamescope-experimental-compile.yml)
 uses the same pinned upstream source/dependencies, separate no-VR builds,
-no install/launch or artifact upload, fail-fast disabled and two independent
+no install/launch or artifact upload, fail-fast disabled and four independent
 profiles. Its main-push paths are limited to the exact experimental
-patch/header/profile scripts and workflow, or manual dispatch. The overlays
-are never combined and neither changes the default Stage9 build.
+patch/header/profile scripts and workflow, or manual dispatch. Each job starts
+with a fresh Stage9 tree. No experimental profile changes the default build.
 
 - `--profile viewport-metadata-only`: after Stage0–9, check exact overlay
   SHA-256 `49500395e267a845e6672efbaf10a44f7b806a6acb048aea342e6003090291fe`,
@@ -192,8 +192,32 @@ are never combined and neither changes the default Stage9 build.
   have none. This is a compile-only test of the previously guarded
   experimental source, not a launch or runtime environment opt-in.
 
-Both recheck the Stage8 stamp and exact shaders; an unknown profile,
-wrong overlay digest/header or actual compiler macro mismatch is HOLD.
+- `--profile early-source-owner` applies the pinned owner inspection patch
+  after verifying the complete Stage9 steamcompmgr.cpp preimage. Only this
+  patch needs --unidiff-zero. The job copies the pinned early_source_owner.hpp
+  and defines ALLYFG_INSPECT_EARLY_SOURCE via Meson cpp_args. It does not
+  grant an image lease or change the owner implementation.
+- `--profile viewport-sample` verifies the metadata-only intermediate tree
+  before adding the diagnostic sample patch. Its third generated header
+  must be cs_allyfg_viewport_sample.h. Neither experimental C++ macro is
+  enabled. No runtime opt-in variables or global protocol are enabled.
+
+The reviewed SHA-256 manifest covers the Stage9 integration files and
+profile-specific changes. Re-review those hashes on any source revision.
+Run `python3 test_compile_profiles.py /path/to/stage9` to exercise all four
+source overlays and negative compiler database fixtures. Each CI leg runs
+only its own fixture. These fixtures cannot count as a successful build.
+
+Before and after the real Meson build the verifier checks the actual
+steamcompmgr, commit, wlserver, rendervulkan and DRMBackend C++ commands
+for unique source and object paths and the exact macro selection. After
+compilation it requires ELF objects, current Ninja dependency records and
+the selected overlay headers. The renderer must include precisely the
+expected AllyFG generated headers. Each is regenerated with the same
+compiler and byte-compared, and each shader passes spirv-val. The normal
+linked executable check remains mandatory. The two new legs await hosted
+compile evidence. The historical results below cover only their listed
+revision and profiles.
 
 ### Actual hosted full compile matrix, exact revision
 

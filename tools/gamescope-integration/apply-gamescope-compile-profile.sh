@@ -5,8 +5,24 @@ set -euo pipefail
 profile=$1
 source_tree=$2
 integration="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+verify_images() {
+    python3 "$integration/verify-gamescope-compile-profile.py" "$1" "$source_tree" --images
+}
+flags=()
 case "$profile" in
     stage9) exit 0 ;;
+    early-source-owner)
+        patch=gamescope-early-source-owner.patch
+        digest=36f7b60e87c558892ecf0cf42973d33814685662d5a2e7bb18b42dcec3d9b972
+        headers=(early_source_owner.hpp)
+        # Only this reviewed patch has a context-free hunk.
+        flags=(--unidiff-zero)
+        ;;
+    viewport-sample)
+        patch=gamescope-viewport-sample.patch
+        digest=58d0b8ba428cd303485fd4f940900f4926b90f9339c41eb460561a24f592e972
+        headers=(viewport_geometry.hpp viewport_gpu_coordinates.hpp viewport_sample_bounds.hpp)
+        ;;
     viewport-metadata-only)
         patch=gamescope-viewport-metadata.patch
         digest=49500395e267a845e6672efbaf10a44f7b806a6acb048aea342e6003090291fe
@@ -20,9 +36,16 @@ case "$profile" in
     *) echo "HOLD: unsupported Gamescope compile profile" >&2; exit 2 ;;
 esac
 printf '%s  %s\n' "$digest" "$integration/$patch" | sha256sum --check --strict
-sha256sum "$integration/$patch"
-git -C "$source_tree" apply --check "$integration/$patch"
-git -C "$source_tree" apply "$integration/$patch"
+verify_images stage9
+if [[ $profile == viewport-sample ]]; then
+    bash "$integration/apply-gamescope-compile-profile.sh" viewport-metadata-only "$source_tree"
+fi
+git -C "$source_tree" apply "${flags[@]}" --check "$integration/$patch"
+git -C "$source_tree" apply "${flags[@]}" "$integration/$patch"
+if [[ $profile == early-source-owner ]]; then
+    cp "$integration/early_source_owner.hpp" "$source_tree/src/AllyFG/"
+fi
 for header in "${headers[@]}"; do
     cmp "$integration/$header" "$source_tree/src/AllyFG/$header"
 done
+verify_images "$profile"

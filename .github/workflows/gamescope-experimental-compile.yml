@@ -9,6 +9,15 @@ on:
       - 'tools/gamescope-integration/build-pinned-gamescope.sh'
       - 'tools/gamescope-integration/apply-gamescope-compile-profile.sh'
       - 'tools/gamescope-integration/verify-gamescope-compile-profile.py'
+      - 'tools/gamescope-integration/compile-profile-images.json'
+      - 'tools/gamescope-integration/gamescope-early-source-owner.patch'
+      - 'tools/gamescope-integration/early_source_owner.hpp'
+      - 'tools/gamescope-integration/gamescope-viewport-sample.patch'
+      - 'tools/gamescope-integration/viewport_geometry.hpp'
+      - 'tools/gamescope-integration/viewport_gpu_coordinates.hpp'
+      - 'tools/gamescope-integration/viewport_sample_bounds.hpp'
+      - 'tools/gamescope-integration/gamescope-stage*.patch'
+      - 'tools/gamescope-integration/test_compile_profiles.py'
       - 'tools/gamescope-integration/gamescope-viewport-metadata.patch'
       - 'tools/gamescope-integration/viewport_commit_metadata.hpp'
       - 'tools/gamescope-integration/gamescope-drm-passive-correlation.patch'
@@ -31,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [viewport-metadata-only, drm-passive-macro-only]
+        profile: [viewport-metadata-only, drm-passive-macro-only, early-source-owner, viewport-sample]
     defaults:
       run:
         shell: bash
@@ -42,7 +51,7 @@ jobs:
           set -euo pipefail
           pacman-key --init
           pacman -Syu --needed --noconfirm \
-            git meson ninja clang glslang file python libcap wlroots0.20 sdl2 \
+            git meson ninja clang glslang spirv-tools file python libcap wlroots0.20 sdl2 \
             vulkan-headers vulkan-icd-loader libx11 libxmu libxcomposite \
             libxrender libxres libxtst libxkbcommon libdrm libinput \
             wayland-protocols benchmark xorg-xwayland pipewire cmake \

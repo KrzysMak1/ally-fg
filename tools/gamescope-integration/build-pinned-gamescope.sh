@@ -9,11 +9,13 @@ if (( $# != 0 )); then
     profile=$2
 fi
 case "$profile" in
-    stage9|viewport-metadata-only|drm-passive-macro-only) ;;
+    stage9|early-source-owner|viewport-sample|viewport-metadata-only|drm-passive-macro-only) ;;
     *) echo 'HOLD: unsupported Gamescope compile profile' >&2; exit 2 ;;
 esac
 profile_meson_args=()
-if [[ $profile == drm-passive-macro-only ]]; then
+if [[ $profile == early-source-owner ]]; then
+    profile_meson_args+=('-Dcpp_args=-DALLYFG_INSPECT_EARLY_SOURCE')
+elif [[ $profile == drm-passive-macro-only ]]; then
     profile_meson_args+=('-Dcpp_args=-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT')
 fi
 
@@ -143,6 +145,7 @@ cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shader
 cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
 # Independent profiles never combine overlays and leave Stage9 default unchanged.
 if [[ $profile != stage9 ]]; then
+    python3 "$integration/test_compile_profiles.py" "$source_tree" "$profile"
     bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree"
     cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
     cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
@@ -182,6 +185,9 @@ if [[ $profile != stage9 ]]; then
 fi
 meson configure "$build_tree"
 meson compile -C "$build_tree" -j2 2>&1 | tee "$logs/compile.log"
+if [[ $profile != stage9 ]]; then
+    python3 "$integration/verify-gamescope-compile-profile.py" "$profile" "$source_tree" "$build_tree" --built
+fi
 # Meson's real shader generator must produce both exact named headers.
 # Their hashes are evidence for this compiler run, not compared against
 # a different local glslang version.
