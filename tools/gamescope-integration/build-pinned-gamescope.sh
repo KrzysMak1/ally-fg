@@ -106,6 +106,13 @@ cmp "$integration/rife_capture_profile.hpp" "$source_tree/src/AllyFG/rife_captur
 cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
 cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
 sha256sum "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
+# Stage8 only adds immutable reduced-slot identity and a private owned
+# pair diagnostic. No production worker or generated output is activated.
+patch=gamescope-stage8-rife-reduced-pair.patch
+sha256sum "$integration/$patch"
+git -C "$source_tree" apply --check "$integration/$patch"
+git -C "$source_tree" apply "$integration/$patch"
+cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
 git -C "$source_tree" diff --check
 git -C "$source_tree" diff --stat
 

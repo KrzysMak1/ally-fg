@@ -19,10 +19,16 @@ class ExistingSdrAndDualPyrRegression(sdr.RawSdrTest):
 
 @unittest.skipUnless(comp.AVAILABLE, "requires pristine pinned source and Vulkan headers")
 class RifeStage7Test(unittest.TestCase):
+    patch_list=PATCHES
+    def adjust_mock(self,render,src):
+        return render,src
+    def extra_mock_modes(self):
+        return ()
+
     def test_exact_shader_and_same_stock_sequence(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            sdr.prepare(root, PATCHES)
+            sdr.prepare(root, self.patch_list)
             self.assertEqual((root/"src/AllyFG/rife_capture_profile.hpp").read_bytes(),
                              (HERE/"rife_capture_profile.hpp").read_bytes())
             self.assertEqual((root/"src/shaders/cs_allyfg_rife_input.comp").read_bytes(),
@@ -43,7 +49,7 @@ class RifeStage7Test(unittest.TestCase):
 
     def test_actual_rife_profile_stock_lifetime(self):
         with tempfile.TemporaryDirectory() as work:
-            root=Path(work);sdr.prepare(root,PATCHES);mock=root/"mock";mock.mkdir()
+            root=Path(work);sdr.prepare(root,self.patch_list);mock=root/"mock";mock.mkdir()
             shutil.copytree(root/"src/AllyFG",mock/"AllyFG")
             extra="".join(f"        PFN_vk{n} {n};\n" for n in (
                 "GetPhysicalDeviceProperties","GetPhysicalDeviceQueueFamilyProperties","CreateShaderModule",
@@ -59,7 +65,6 @@ class RifeStage7Test(unittest.TestCase):
             render=render.replace("enum {GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB=1};","enum {GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR=0,GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB=1};")
             render=render.replace("std::weak_ptr<gamescope::CReleaseTimelinePoint> release;","std::weak_ptr<gamescope::CReleaseTimelinePoint> release;\n        allyfg::gamescope_integration::RawSdrEvidence color{};")
             render=render.replace("int colorspace=GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB;","int colorspace=GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR;\n        std::shared_ptr<int> hdr_metadata_blob{};")
-            (mock/"rendervulkan.hpp").write_text(render);(mock/"Timeline.h").write_text(sdr.TIMELINE)
             # Exercise the identical stock API fixture with RIFE's exact
             # storage size, workgroup/sampler, and immutable mode selection.
             src=(HERE/"test_stock_downscale_mock.cpp").read_text()
@@ -110,10 +115,12 @@ int main(int argc,char** argv){""")
     a.acquire.reset();a.release.reset();downscale_note_completed(40);capture_poll(0,0,nullptr);
     capture_shutdown();assert(!stock_rife_instance()&&!stock_downscale_instance());
     close(source_fd);assert(memory.empty());""")
+            render,src=self.adjust_mock(render,src)
+            (mock/"rendervulkan.hpp").write_text(render);(mock/"Timeline.h").write_text(sdr.TIMELINE)
             main=mock/"rife.cpp";main.write_text(src)
             sdr.compile_run(mock,main,thread=True)
             binary=mock/"rife-test"
-            for mode in ("conflict","native","raw-off","both-compute"):
+            for mode in ("conflict","native","raw-off","both-compute")+self.extra_mock_modes():
                 subprocess.run([str(binary),mode],check=True,timeout=5)
 
 

@@ -95,6 +95,10 @@ Independent exact source checks passed 38/38 and the embedded RIFE
 shader passed 6/6 actual software Vulkan tests. The build did not execute
 these diagnostic fixtures or run the compositor, model or hardware.
 
+Stage 8 is a separate [reduced-pair source candidate](STOCK-RIFE-REDUCED-PAIR.md).
+The compile script applies it after Stage7 and compares the exact embedded owned-pair header.
+Full Stage0–8 build qualification remains pending; the prior 718/718 success is not a Stage8 build.
+
 These are exact source/build qualifications only. Stage 3's evidence
 gate is not proof of actual DMA-BUF importer behavior or target driver
 support; Stage 5/6 color and feedback association does not establish

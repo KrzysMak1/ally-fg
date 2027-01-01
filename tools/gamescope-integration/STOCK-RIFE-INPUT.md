@@ -125,3 +125,7 @@ actual job above. Real explicit-sync nested capture, exact independent
 full-resolution A/B retention and typed reduced-slot/current-pair
 handoff remain separate prerequisites; no production worker or display
 activation follows from this source patch.
+
+The separate [Stage8 reduced-pair diagnostic](STOCK-RIFE-REDUCED-PAIR.md) adds
+owned FP32 copies and exact revocation metadata. It remains source-only pending
+its own full build and does not activate inference or real presentation.

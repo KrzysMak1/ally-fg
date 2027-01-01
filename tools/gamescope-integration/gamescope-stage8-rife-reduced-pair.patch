@@ -1,0 +1,515 @@
+diff --git a/src/AllyFG/rife_reduced_pair.hpp b/src/AllyFG/rife_reduced_pair.hpp
+new file mode 100644
+index 0000000..e19f522
+--- /dev/null
++++ b/src/AllyFG/rife_reduced_pair.hpp
+@@ -0,0 +1,247 @@
++#pragma once
++#include "pair_gate.hpp"
++#include "snapshot_slots.hpp"
++#include "rife_capture_profile.hpp"
++#include <array>
++#include <atomic>
++#include <cstring>
++#include <ctime>
++#include <limits>
++#include <span>
++#include <type_traits>
++
++namespace allyfg::gamescope_integration {
++// Owner-thread-only comparisons. Never publish pointer values or client refs.
++struct RifeObservedKey {
++    uint32_t app=0;
++    uint64_t window=0,focus_serial=0;
++    const void* surface=nullptr;
++    const void* connector=nullptr;
++    uint64_t connector_key=0;
++    uint32_t width=0,height=0,output_width=0,output_height=0,refresh=0,rotation=0,color_origin=0;
++    friend bool operator==(const RifeObservedKey&,const RifeObservedKey&)=default;
++};
++inline bool rife_real_equal(const RealCommit& a,const RealCommit& b) noexcept {
++    return a.domain==b.domain&&a.commit_id==b.commit_id&&a.ready_ns==b.ready_ns&&
++        a.from_real_surface==b.from_real_surface&&a.done==b.done&&a.abandoned==b.abandoned&&a.base_plane==b.base_plane;
++}
++struct RifeFrameIdentity {
++    uint64_t generation=0,revocation=0;
++    RealCommit real{};
++    uint64_t observed_serial=0;
++    explicit operator bool() const noexcept {return generation&&revocation&&real.commit_id&&real.ready_ns&&observed_serial;}
++    friend bool operator==(const RifeFrameIdentity& a,const RifeFrameIdentity& b) noexcept {
++        return a.generation==b.generation&&a.revocation==b.revocation&&a.observed_serial==b.observed_serial&&rife_real_equal(a.real,b.real);
++    }
++};
++struct RifeCurrentStamp {
++    uint64_t generation=0,revocation=0,commit=0,ready_ns=0,observed_serial=0;
++    friend bool operator==(const RifeCurrentStamp&,const RifeCurrentStamp&)=default;
++};
++// Conservative observed diagnostic generation, NOT independent physical
++// connector/device admission or a scheduler clock. Single owner publishes
++// numeric current state; any thread can revoke, workers never read key_.
++class RifeCaptureEpochTracker {
++public:
++    // One lock-free atomic encodes both active focus transitions and
++    // revocation. A reader cannot sample an inactive count from after a
++    // transition while sampling its revocation from before that transition.
++    static_assert(std::atomic<uint64_t>::is_always_lock_free);
++    void cancel() noexcept {
++        auto old=gate_.load();
++        if(old==UINT64_MAX)return;
++        if(!can_advance(old)){gate_.store(UINT64_MAX);return;}
++        // A colliding successful update also advances revocation.
++        (void)gate_.compare_exchange_strong(old,old+gate_step);
++    }
++    bool begin_focus_transition() noexcept {
++        auto old=gate_.load();
++        if(old==UINT64_MAX)return false;
++        if(!can_advance(old)||(old&transition_mask)==transition_mask||
++           !gate_.compare_exchange_strong(old,old+gate_step+1)){
++            // Do not spin on the timing path or lose an uncounted transition.
++            gate_.store(UINT64_MAX);return false;
++        }
++        return true;
++    }
++    void end_focus_transition(bool counted) noexcept {
++        if(!counted)return;
++        auto old=gate_.load();
++        if(old==UINT64_MAX)return;
++        if(!can_advance(old)||!(old&transition_mask)||
++           !gate_.compare_exchange_strong(old,old+gate_step-1))
++            gate_.store(UINT64_MAX);
++    }
++    uint64_t observation_revocation() const noexcept {
++        const auto gate=gate_.load();
++        return gate==UINT64_MAX||(gate&transition_mask)?UINT64_MAX:gate>>transition_bits;
++    }
++    RifeFrameIdentity observe(RifeObservedKey key,uint64_t commit,uint64_t ready_ns,uint64_t now_ns,
++                              uint64_t observed_revocation=0) noexcept {
++        const auto gate=gate_.load();
++        if(gate==UINT64_MAX||(gate&transition_mask))return {};
++        const auto revoke=gate>>transition_bits;
++        if((observed_revocation&&observed_revocation!=revoke)||!valid_key(key)||!commit||!ready_ns||!now_ns||ready_ns>now_ns){
++            clear();return {};
++        }
++        if(blocked_key_){
++            if(*blocked_key_==key&&(commit<=blocked_commit_||ready_ns<=blocked_ready_)){
++                clear();return {};
++            }
++            blocked_key_.reset();
++        }
++        const bool changed=!key_||*key_!=key||revoke!=owner_revoke_;
++        if(changed){
++            if(generation_==UINT64_MAX){clear();return {};}
++            ++generation_;key_=key;owner_revoke_=revoke;last_commit_=last_ready_=observed_serial_=0;
++        }
++        if(commit<last_commit_||ready_ns<last_ready_||
++           (commit==last_commit_&&ready_ns!=last_ready_)||
++           (commit>last_commit_&&ready_ns==last_ready_)){
++            blocked_key_=key;blocked_commit_=last_commit_;blocked_ready_=last_ready_;
++            cancel();clear();return {};
++        }
++        if(commit!=last_commit_){
++            if(observed_serial_==UINT64_MAX){cancel();clear();return {};}
++            ++observed_serial_;
++        }
++        last_commit_=commit;last_ready_=ready_ns;
++        RifeCurrentStamp stamp{generation_,revoke,commit,ready_ns,observed_serial_};
++        if(gate_.load()!=gate)return {};
++        if(!publish(stamp))return {};
++        // A transition racing publication makes this stamp ineligible;
++        // current() independently refuses throughout the bracket.
++        if(gate_.load()!=gate)return {};
++        // One conservative generation for all observed transitions. These
++        // IDs are not independently qualified surface/geometry/DRM epochs.
++        Domain d{key.app,key.window,generation_,generation_,generation_,key.width,key.height,true};
++        return {generation_,revoke,{d,commit,ready_ns,true,true,false,true},observed_serial_};
++    }
++    std::optional<RifeCurrentStamp> current() const noexcept {
++        // All atomics seq_cst. No plain cross-thread reads, no spinning.
++        const auto gate=gate_.load();
++        if(gate==UINT64_MAX||(gate&transition_mask))return {};
++        const auto first=publication_.load();
++        if(!first||(first&1))return {};
++        RifeCurrentStamp s{published_generation_.load(),published_revocation_.load(),
++                           published_commit_.load(),published_ready_.load(),published_observed_serial_.load()};
++        if(publication_.load()!=first||!s.generation||!s.revocation||!s.observed_serial||
++           (gate>>transition_bits)!=s.revocation||gate_.load()!=gate)return {};
++        return s;
++    }
++private:
++    static bool valid_key(const RifeObservedKey& k) noexcept {
++        return k.app&&k.window&&k.surface&&k.connector&&k.width>=2&&k.height>=2&&
++            k.width<=1920&&k.height<=1080&&k.output_width&&k.output_height&&k.refresh&&
++            !k.rotation&&(k.color_origin==1||k.color_origin==2);
++    }
++    bool publish(RifeCurrentStamp s) noexcept {
++        if(s==owner_published_)return !exhausted_;
++        const auto old=publication_.load();
++        if(exhausted_||old>UINT64_MAX-2){exhausted_=true;gate_.store(UINT64_MAX);return false;}
++        publication_.store(old+1);
++        published_generation_.store(s.generation);published_revocation_.store(s.revocation);
++        published_commit_.store(s.commit);published_ready_.store(s.ready_ns);published_observed_serial_.store(s.observed_serial);
++        publication_.store(old+2);owner_published_=s;return true;
++    }
++    void clear() noexcept {key_.reset();last_commit_=last_ready_=observed_serial_=0;(void)publish({});}
++    static constexpr unsigned transition_bits=16;
++    static constexpr uint64_t gate_step=uint64_t(1)<<transition_bits;
++    static constexpr uint64_t transition_mask=gate_step-1;
++    static constexpr bool can_advance(uint64_t gate) noexcept {
++        return (gate>>transition_bits)<((UINT64_MAX>>transition_bits)-1);
++    }
++    std::atomic<uint64_t> gate_{gate_step},publication_{0},published_generation_{0},
++        published_revocation_{0},published_commit_{0},published_ready_{0},published_observed_serial_{0};
++    std::optional<RifeObservedKey> key_,blocked_key_;
++    uint64_t blocked_commit_=0,blocked_ready_=0;
++    RifeCurrentStamp owner_published_{};
++    uint64_t generation_=0,owner_revoke_=0,last_commit_=0,last_ready_=0,observed_serial_=0;
++    bool exhausted_=false;
++};
++inline RifeCaptureEpochTracker& rife_capture_epoch_tracker(){static RifeCaptureEpochTracker tracker;return tracker;}
++inline uint64_t rife_diagnostic_now() noexcept {
++    timespec t{};
++    if(clock_gettime(CLOCK_MONOTONIC,&t)||t.tv_sec<0||t.tv_nsec<0||t.tv_nsec>=1'000'000'000||
++       uint64_t(t.tv_sec)>(UINT64_MAX-uint64_t(t.tv_nsec))/1'000'000'000)return 0;
++    return uint64_t(t.tv_sec)*1'000'000'000+uint64_t(t.tv_nsec);
++}
++
++struct RifeReducedStamp {
++    SnapshotSlots::Ticket ticket{};
++    uint64_t generation=0,stock_sequence=0;
++    RealCommit real{};
++    uint64_t revocation=0,observed_serial=0;
++};
++struct RifeReducedPairView {
++    RifeReducedStamp a,b;
++    uint64_t generation=0,serial=0;
++    std::span<const uint8_t> a_fp32,b_fp32; // only during synchronous diagnostic callback
++};
++enum class RifeReducedStatus {Dropped,Seed,Pair};
++// Single CPU worker owns two fixed FP32 banks (allocated with its containing
++// owner once). No captured pointer, queue, process, model or output frame.
++class RifeReducedPairStore {
++public:
++    RifeReducedPairStore()=default;
++    RifeReducedPairStore(const RifeReducedPairStore&)=delete;
++    RifeReducedPairStore& operator=(const RifeReducedPairStore&)=delete;
++    template<class Current,class Clock,class Deliver>
++    RifeReducedStatus accept(const RifeReducedStamp& s,std::span<const uint8_t> src,
++                             Current&& current,Clock&& clock,Deliver&& deliver) noexcept {
++        static_assert(std::is_nothrow_invocable_r_v<std::optional<RifeCurrentStamp>,Current&>);
++        static_assert(std::is_nothrow_invocable_r_v<uint64_t,Clock&>);
++        static_assert(std::is_nothrow_invocable_r_v<bool,Deliver&,RifeReducedPairView>);
++        if(busy_)return RifeReducedStatus::Dropped;
++        struct Guard {bool& busy;~Guard(){busy=false;}} guard{busy_};busy_=true;
++        auto drop=[&]() noexcept {anchor_.reset();return RifeReducedStatus::Dropped;};
++        const auto before=current();const auto time=clock();
++        if(!valid_stamp(s)||!matches(before,s)||!fresh(s,time)||src.size()!=rife_capture_bytes||!src.data())
++            return drop();
++        if(s.generation<generation_||s.ticket.serial<=last_serial_||s.stock_sequence<=last_seq_)return drop();
++        if(s.generation>generation_){anchor_.reset();generation_=s.generation;last_commit_=last_ready_=0;}
++        if(s.real.commit_id<=last_commit_||s.real.ready_ns<=last_ready_)return drop();
++        last_serial_=s.ticket.serial;last_seq_=s.stock_sequence;last_commit_=s.real.commit_id;last_ready_=s.real.ready_ns;
++        const unsigned bank=anchor_?1-anchor_bank_:0;
++        std::memcpy(banks_[bank].data(),src.data(),rife_capture_bytes);
++        for(size_t i=0;i<rife_capture_bytes;i+=4){
++            uint32_t word=0;std::memcpy(&word,banks_[bank].data()+i,4);
++            if(!rife_capture_word_valid(word))return drop();
++        }
++        auto after=current();auto later=clock();
++        if(after!=before||later<time||!fresh(s,later))return drop();
++        if(!anchor_||anchor_->generation!=s.generation||anchor_->real.domain!=s.real.domain||
++           !fresh(*anchor_,later)||anchor_->observed_serial==UINT64_MAX||s.observed_serial!=anchor_->observed_serial+1||
++           s.real.ready_ns-anchor_->real.ready_ns<2||
++           s.real.ready_ns-anchor_->real.ready_ns>freshness_ns){
++            anchor_=s;anchor_bank_=bank;return RifeReducedStatus::Seed;
++        }
++        if(pair_serial_==UINT64_MAX)return drop();
++        const uint64_t serial=++pair_serial_;
++        if(!deliver({*anchor_,s,s.generation,serial,banks_[anchor_bank_],banks_[bank]}))return drop();
++        auto end=clock();auto checked=current();
++        if(checked!=before||end<later||!fresh(s,end)||!fresh(*anchor_,end))return drop();
++        anchor_=s;anchor_bank_=bank;return RifeReducedStatus::Pair;
++    }
++private:
++    static constexpr uint64_t freshness_ns=250'000'000; // diagnostic only, never presentation deadline
++    static bool valid_stamp(const RifeReducedStamp& s) noexcept {
++        const auto& d=s.real.domain;
++        return s.ticket.index<SnapshotSlots::count&&s.ticket.serial&&s.stock_sequence&&s.generation&&s.revocation&&s.observed_serial&&
++           d.app_id&&d.window_seq&&d.surface_epoch==s.generation&&d.geometry_epoch==s.generation&&
++           d.display_epoch==s.generation&&d.sdr_bgra8&&d.width>=2&&d.height>=2&&d.width<=1920&&d.height<=1080&&
++           s.real.commit_id&&s.real.ready_ns&&s.real.from_real_surface&&s.real.done&&!s.real.abandoned&&s.real.base_plane;
++    }
++    static bool matches(const std::optional<RifeCurrentStamp>& c,const RifeReducedStamp& s) noexcept {
++        return c&&*c==RifeCurrentStamp{s.generation,s.revocation,s.real.commit_id,s.real.ready_ns,s.observed_serial};
++    }
++    static bool fresh(const RifeReducedStamp& s,uint64_t now) noexcept {
++        return now>=s.real.ready_ns&&now-s.real.ready_ns<=freshness_ns;
++    }
++    std::array<std::array<uint8_t,rife_capture_bytes>,2> banks_{};
++    std::optional<RifeReducedStamp> anchor_;
++    unsigned anchor_bank_=0;
++    uint64_t generation_=0,last_serial_=0,last_seq_=0,last_commit_=0,last_ready_=0,pair_serial_=0;
++    bool busy_=false;
++};
++}
+diff --git a/src/AllyFG/stock_downscale.hpp b/src/AllyFG/stock_downscale.hpp
+index d7736fa..5c224d2 100644
+--- a/src/AllyFG/stock_downscale.hpp
++++ b/src/AllyFG/stock_downscale.hpp
+@@ -4,6 +4,7 @@
+ #include <bit>
+ #include <cstring>
+ #include "rife_capture_profile.hpp"
++#include "rife_reduced_pair.hpp"
+ 
+ namespace allyfg::gamescope_integration {
+ inline uint32_t downscale_requested_app_id() {
+@@ -20,6 +21,13 @@ inline uint32_t downscale_target_app_id() {
+ inline uint32_t rife_target_app_id() {
+     return !snapshot_target_app_id()&&!downscale_requested_app_id()&&raw_image_capability_enabled()?rife_requested_app_id():0;
+ }
++inline bool rife_pair_diagnostic_enabled() {
++    static const bool enabled=[](){
++        const char* text=std::getenv("ALLYFG_RIFE_PAIR_DIAGNOSTIC");
++        return text&&std::strcmp(text,"1")==0;
++    }();
++    return enabled&&rife_target_app_id();
++}
+ inline uint32_t compute_target_app_id() {
+     return downscale_target_app_id()?downscale_target_app_id():rife_target_app_id();
+ }
+@@ -110,6 +118,10 @@ public:
+             write.dstSet=s.set;write.dstBinding=1;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+             write.pBufferInfo=&buffer;vk.UpdateDescriptorSets(device,1,&write,0,nullptr);
+         }
++        if constexpr(Rife){
++            // Pair diagnostics are optional even if allocation fails.
++            if(rife_pair_diagnostic_enabled())pair_store_.reset(new(std::nothrow) RifeReducedPairStore());
++        }
+         return worker_.start([](void* self){static_cast<StockComputeCapture*>(self)->consume();},this,create);
+     }
+ 
+@@ -177,13 +189,23 @@ public:
+         vk.CmdPipelineBarrier(cmd.rawBuffer(),VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+             0,0,nullptr,1,&barrier,0,nullptr);
+         s.ticket=*ticket;s.sequence=0;s.app=tag.app_id;s.window=tag.window_seq;s.surface=tag.surface;
++        if constexpr(Rife){
++            s.reduced={};
++            const auto& id=tag.rife;
++            if(pair_store_&&id&&id.real.commit_id==tag.commit_id&&
++               id.real.domain.app_id==tag.app_id&&id.real.domain.window_seq==tag.window_seq&&
++               id.real.domain.width==source->width()&&id.real.domain.height==source->height())
++                s.reduced={*ticket,id.generation,0,id.real,id.revocation,id.observed_serial};
++        }
+         last_recorded_=tag.commit_id;return ticket;
+     }
+     bool submitted(SnapshotSlots::Ticket ticket,uint64_t sequence) {
+         if(ticket.index>=storage_.size()||!sequence||storage_[ticket.index].ticket!=ticket||!states_.submitted(ticket)){
+             quarantined_=disabled_=true;return false;
+         }
+-        storage_[ticket.index].sequence=sequence;return true;
++        auto& s=storage_[ticket.index];s.sequence=sequence;
++        if constexpr(Rife)if(s.reduced.ticket==ticket)s.reduced.stock_sequence=sequence;
++        return true;
+     }
+     void note_completed(uint64_t seq) {if(seq<completed_){quarantined_=disabled_=true;return;}completed_=seq;}
+     void poll(uint32_t app,uint64_t window,const wlr_surface* surface) {
+@@ -203,12 +225,16 @@ public:
+     }
+     uint64_t diagnostic_count() const {return count_.load(std::memory_order_acquire);}
+     bool diagnostic_fault() const {return worker_fault_.load(std::memory_order_acquire);}
++    uint64_t diagnostic_pair_count() const {return pair_count_.load(std::memory_order_acquire);}
++    uint64_t diagnostic_pair_seed_count() const {return pair_seed_count_.load(std::memory_order_acquire);}
+     bool shutdown() {
+         disabled_=true;worker_.request_stop();wake_.notify_all();worker_.join();
+         if constexpr(Rife)
+             std::fprintf(stderr,"AllyFG stock RIFE input (diagnostic only): completed=%llu\n",static_cast<unsigned long long>(diagnostic_count()));
+         else
+             std::fprintf(stderr,"AllyFG stock downscale (diagnostic only): completed=%llu\n",static_cast<unsigned long long>(diagnostic_count()));
++        if constexpr(Rife)if(pair_store_)
++            std::fprintf(stderr,"AllyFG owned RIFE reduced-pair diagnostic: completed=%llu\n",static_cast<unsigned long long>(diagnostic_pair_count()));
+         if(quarantined_||worker_fault_.load(std::memory_order_acquire))return false;
+         for(size_t i=0;i<storage_.size();++i){
+             auto st=states_.state(i);
+@@ -237,6 +263,7 @@ private:
+         VkDescriptorSet set=VK_NULL_HANDLE;std::shared_ptr<VulkanTimelineSemaphore_t> semaphore;
+         uint64_t sequence=0,window=0;uint32_t app=0;const wlr_surface* surface=nullptr;
+         std::optional<SnapshotSlots::Ticket> ticket;
++        RifeReducedStamp reduced{};
+     };
+     bool device_supported(){
+         auto& vk=g_device.vk;VkPhysicalDeviceProperties props{};
+@@ -319,6 +346,28 @@ private:
+             uint64_t checksum=14695981039346656037ull;
+             for(VkDeviceSize i=0;i<bytes;++i)checksum=(checksum^p[i])*1099511628211ull;
+             checksum_.store(checksum,std::memory_order_relaxed);count_.fetch_add(1,std::memory_order_release);
++            if constexpr(Rife){
++                const auto& s=storage_[ticket->index];
++                if(pair_store_&&s.reduced.ticket==*ticket&&s.reduced.stock_sequence==s.sequence){
++                    uint64_t pair_checksum=0;
++                    const auto status=pair_store_->accept(s.reduced,std::span<const uint8_t>(p,bytes),
++                        []() noexcept {return rife_capture_epoch_tracker().current();},
++                        []() noexcept {return rife_diagnostic_now();},
++                        [&pair_checksum](RifeReducedPairView pair) noexcept {
++                            // Only private checksum of exact owned banks, no
++                            // FFI/model/pipes/raw tensor export or presentation.
++                            pair_checksum=14695981039346656037ull;
++                            for(auto input:{pair.a_fp32,pair.b_fp32})
++                                for(uint8_t v:input)pair_checksum=(pair_checksum^v)*1099511628211ull;
++                            return true;
++                        });
++                    if(status==RifeReducedStatus::Seed)pair_seed_count_.fetch_add(1,std::memory_order_release);
++                    if(status==RifeReducedStatus::Pair){
++                        pair_checksum_.store(pair_checksum,std::memory_order_relaxed);
++                        pair_count_.fetch_add(1,std::memory_order_release);
++                    }
++                }
++            }
+             if(!states_.worker_finished(*ticket)){
+                 worker_fault_.store(true,std::memory_order_release);return;
+             }
+@@ -330,6 +379,8 @@ private:
+     PFN_vkDestroyShaderModule destroy_shader_=nullptr;
+     bool init_attempted_=false,disabled_=false,quarantined_=false;uint64_t last_recorded_=0,completed_=0;
+     std::atomic_bool worker_fault_{false};
++    std::unique_ptr<RifeReducedPairStore> pair_store_;
++    std::atomic<uint64_t> pair_checksum_{0},pair_count_{0},pair_seed_count_{0};
+     std::atomic<uint64_t> checksum_{0},count_{0};std::mutex wake_mutex_;std::condition_variable wake_;CheckedWorker worker_;
+ };
+ using StockDownscale=StockComputeCapture<false>;
+@@ -381,6 +432,7 @@ inline void capture_poll(uint32_t app,uint64_t window,const wlr_surface* surface
+ inline void capture_shutdown(){
+     snapshot_shutdown();
+     auto*& p=stock_downscale_instance();if(p&&p->shutdown()){delete p;p=nullptr;}
++    if(rife_pair_diagnostic_enabled())rife_capture_epoch_tracker().cancel();
+     auto*& r=stock_rife_instance();if(r&&r->shutdown()){delete r;r=nullptr;}
+ }
+ }
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index 2fa9947..042cbcb 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -23,6 +23,7 @@
+ #include "AllyFG/present_identity.hpp"
+ #include "AllyFG/raw_image_capability.hpp"
+ #include "AllyFG/raw_sdr_admission.hpp"
++#include "AllyFG/rife_reduced_pair.hpp"
+ 
+ #include "shaders/descriptor_set_constants.h"
+ 
+@@ -316,6 +317,7 @@ struct FrameInfo_t
+ 		std::weak_ptr<gamescope::CAcquireTimelinePoint> acquire;
+ 		std::weak_ptr<gamescope::CReleaseTimelinePoint> release;
+ 		allyfg::gamescope_integration::RawSdrEvidence color{};
++		allyfg::gamescope_integration::RifeFrameIdentity rife{};
+ 	} allyFgBase;
+ 	bool useFSRLayer0;
+ 	bool useNISLayer0;
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index ffc4cbe..6ab2686 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -986,7 +986,11 @@ Window x11_win(steamcompmgr_win_t *w) {
+ static std::atomic<uint64_t> s_ulFocusSerial = 0ul;
+ void MakeFocusDirty()
+ {
++	const bool allyRifeTransition = allyfg::gamescope_integration::rife_pair_diagnostic_enabled() &&
++		allyfg::gamescope_integration::rife_capture_epoch_tracker().begin_focus_transition();
+ 	s_ulFocusSerial++;
++	if ( allyRifeTransition )
++		allyfg::gamescope_integration::rife_capture_epoch_tracker().end_focus_transition(allyRifeTransition);
+ }
+ 
+ static inline uint64_t GetFocusSerial()
+@@ -2933,6 +2937,49 @@ paint_window_commit( const gamescope::Rc<commit_t> &lastCommit, steamcompmgr_win
+ 	return layer;
+ }
+ 
++static bool is_fading_out( const global_focus_t *pFocus );
++
++// Diagnostic owner-thread observation only: the worker receives no
++// wlr_surface, connector, texture or commit pointer/reference.
++static allyfg::gamescope_integration::RifeFrameIdentity
++rife_observe_selected_base( global_focus_t *focus, steamcompmgr_win_t *window, commit_t *commit )
++{
++	using namespace allyfg::gamescope_integration;
++	auto& tracker = rife_capture_epoch_tracker();
++	const auto revoke = tracker.observation_revocation();
++	const auto focusSerial = GetFocusSerial();
++	const auto invalid = [&]() { return tracker.observe({},0,0,0); };
++	const auto app = rife_target_app_id();
++	auto* connector = GetBackend()->GetCurrentConnector();
++	if ( !app || !connector || !focus || focus != GetCurrentFocus() || focus->IsDirty() || !window || window != focus->focusWindow ||
++	     window->appID != app || !commit || commit->appID != app || commit->win_seq != window->seq ||
++	     !commit->done || commit->abandoned.load() || !commit->surf || commit->surf != window->main_surface() ||
++	     commit->is_steam || window_is_steam(window) || window->isOverlay || window->isExternalOverlay ||
++	     window->isSteamStreamingClient || focus->overrideWindow || is_fading_out(focus) ||
++	     cv_paint_debug_pause_base_plane || commit->bOverrideContent || !commit->vulkanTex ||
++	     !commit->pAcquirePoint || commit->allyFgReleasePoint.expired() ||
++	     g_bOutputHDREnabled || g_uOutputRotation || g_nOutputWidth <= 0 || g_nOutputHeight <= 0 || g_nOutputRefresh <= 0 )
++		return invalid();
++
++	auto* texture = commit->vulkanTex.get(); // owner-thread, ordinary commit still retained by stock
++	const auto color = commit->AllyRawSourceColor();
++	if ( texture->allyFgSourceCommit != commit->commitID ||
++	     !raw_sdr_admitted(texture->format(),commit->colorspace()==GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR,color) ||
++	     texture->width() != texture->contentWidth() || texture->height() != texture->contentHeight() ||
++	     texture->depth() != 1 || texture->outputImage() || !texture->externalImage() || texture->isYcbcr() )
++		return invalid();
++
++	// Focus serial is stock's atomic dirty watermark. present_time is
++	// Signal()'s CLOCK_MONOTONIC acquired-ready timestamp, not display PTS.
++	const RifeObservedKey key{app,window->seq,focusSerial,commit->surf,connector,
++		connector->GetVirtualConnectorKey(), texture->width(),texture->height(),
++		uint32_t(g_nOutputWidth),uint32_t(g_nOutputHeight),uint32_t(g_nOutputRefresh),
++		uint32_t(g_uOutputRotation),uint32_t(color.origin)};
++	if ( GetFocusSerial() != focusSerial || focus->IsDirty() || GetBackend()->GetCurrentConnector() != connector )
++		return invalid();
++	return tracker.observe(key,commit->commitID,commit->present_time,rife_diagnostic_now(),revoke);
++}
++
+ static void
+ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *scaleW, struct FrameInfo_t *frameInfo,
+ 			  MouseCursor *cursor, PaintWindowFlags flags = 0, float flOpacityScale = 1.0f, steamcompmgr_win_t *fit = nullptr, bool allyFgLiveBase = false )
+@@ -2949,6 +2996,8 @@ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *
+ 			// pick up that buffer we've been holding onto if we have one.
+ 			if ( pFocus->HeldCommits[ HELD_COMMIT_BASE ] != nullptr )
+ 			{
++				if ( allyFgLiveBase && allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
++					allyfg::gamescope_integration::rife_capture_epoch_tracker().observe({},0,0,0);
+ 				paint_cached_base_layer( pFocus->HeldCommits[ HELD_COMMIT_BASE ], pFocus->CachedPlanes[ HELD_COMMIT_BASE ], frameInfo, flOpacityScale, true );
+ 				return;
+ 			}
+@@ -2977,9 +3026,14 @@ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *
+ 	{
+ 		frameInfo->allyFgBase = { allyTarget, w->seq, lastCommit->commitID, lastCommit->surf,
+ 								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint,
+-								  lastCommit->AllyRawSourceColor() };
++								  lastCommit->AllyRawSourceColor(), {} };
++		if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
++			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
+ 	}
+ 
++	else if ( allyFgLiveBase && allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
++		allyfg::gamescope_integration::rife_capture_epoch_tracker().observe({},0,0,0);
++
+ 	const uint32_t allyPresentTarget = allyFgLiveBase ? allyfg::gamescope_integration::presentation_target_app() : 0;
+ 	if ( allyPresentTarget && layer && lastCommit && w && w == pFocus->focusWindow && pFocus == GetCurrentFocus() &&
+ 		 w->appID == allyPresentTarget && lastCommit->appID == allyPresentTarget && lastCommit->done &&
+@@ -11544,6 +11598,8 @@ steamcompmgr_main(int argc, char **argv)
+ 			 currentHDRCapable != bOutputHDRCapable ||
+ 			 currentHDRForce != g_bForceHDRSupportDebug )
+ 		{
++			if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
++				allyfg::gamescope_integration::rife_capture_epoch_tracker().cancel();
+ 			if ( g_nXWaylandCount > 1 )
+ 			{
+ 				g_nNestedHeight = ( g_nNestedWidth * g_nOutputHeight ) / g_nOutputWidth;
+@@ -12092,6 +12148,8 @@ steamcompmgr_main(int argc, char **argv)
+ 		{
+ 			global_focus_t *focus = GetCurrentFocus();
+ 			steamcompmgr_win_t *window = focus ? focus->focusWindow : nullptr;
++			if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
++				rife_observe_selected_base(focus,window,window ? get_window_last_done_commit_peek(window) : nullptr);
+ 			if ( window && !window_is_steam(window) && !window->isOverlay && !window->isExternalOverlay &&
+ 				 !focus->overrideWindow && !is_fading_out(focus) && !cv_paint_debug_pause_base_plane )
+ 				allyfg::gamescope_integration::capture_poll(window->appID, window->seq, window->main_surface());
