@@ -15,7 +15,7 @@ python3 tools/xdna-cachyos-runtime/runtime.py
 ```
 
 The report checks the actual driver-bound AMD accelerator's character-device
-node, current user read/write permissions, kernel, architecture, Python 3.12
+node, its sysfs major/minor matching the actual node, current user read/write permissions, kernel, architecture, Python 3.12
 availability, XRT tool visibility, and memory-lock limits. Exit 1 means a
 preflight blocker. Exit 0 means only that further vendor validation is
 reasonable, **not** that NPU execution was verified. Finite memlock is flagged
@@ -46,7 +46,7 @@ recommend unlimited limits.
   Package installation and kernel configuration are intentionally outside
   this utility. Verify existing packages before making system changes.
 - The [driver's PCI table](https://github.com/amd/xdna-driver/blob/main/drivers/accel/amdxdna/amdxdna_pci_drv.c)
-  covers AMD vendor 1002 with several NPU IDs, including 17f0 for newer
+  covers AMD CPU/device vendor 1022 (not ATI/GPU vendor 1002) with several NPU IDs, including 17f0 for newer
   devices. The tool verifies driver binding and an actual /dev/accel/
   character node; a PCI ID alone cannot establish NPU capability or model
   compatibility. Do not chmod arbitrary device nodes or run inference as
@@ -136,8 +136,13 @@ if VitisAI is not registered. Pip itself enforces exact wheel ABI/platform tag
 compatibility with the invoking CPython 3.12. Vendor native-library and glibc
 dependencies remain to be satisfied separately; the venv cannot repair them.
 A failed attempt leaves only the explicit target directory for inspection.
-No sudo, system mutation, network access, wheel building, model execution or
-CPU inference fallback is performed.
+The utility itself makes no downloads and asks pip to use only verified local
+wheel files. Installing/importing wheels can execute native code or Python
+startup hooks such as .pth files; a digest verifies integrity against the
+user-provided manifest, not authenticity, and does not sandbox that code or
+guarantee it cannot access the network. Only supply trusted official/vendor
+wheels and verified dependencies. No sudo, system mutation, wheel building,
+model execution or CPU inference fallback is performed by this utility.
 
 ## 4. Model gate
 
