@@ -282,3 +282,61 @@ A neutral callback barrier checks Busy while outstanding, same-epoch idle
 B progression, stale B replay, final close and a newer real source during
 outstanding work causing cancellation with no result count. The fixture
 performs no actual model inference, hardware execution, or latency claim.
+
+## Explicit neutral v2 dropped-result acknowledgement prerequisite
+
+The existing neutral v1 serial control still cancels the entire session on
+an invalid/late/current-conflicted result. It is unchanged and remains the
+default. The separately versioned neutral-only FFI extension exposes
+`ally_rife_neutral_drop_api_version()==2`, `create_drop_v2`,
+`discard_ready_v2` and `confirm_drop_v2`; its symbols remain absent from the
+production/default library. This is a prerequisite, **not** an automatic
+stale-result path in the current `NeutralControlBridge` or live lifecycle.
+The existing native SC01/RS01/RA01/SA01 protocol is not changed.
+
+The Rust worker's existing exact controller `exchange` and `consume` have
+already drained and validated the original native request, payload digest,
+RA01 and corroborating SA01/receipt before making its owned READY record.
+The opt-in v2 outer owner may request `discard_ready_v2` only for that exact
+READY key and before its original absolute deadline. The FFI independently
+rehashes the retained flow+mask, checks lengths, exact key and neutral
+report metadata, then irrevocably destroys its field buffers without
+copying any field to the caller. It returns a versioned metadata-only
+acknowledgment (exact retained result/model/report/profile/field/source
+hashes, no physical flag), and enters `DROP_ACK_PENDING_V2`. No new pair,
+finish or take is admitted. The outer owner must independently validate
+the exact expected identity, evidence and its own current-source policy,
+then echo the complete acknowledgment using `confirm_drop_v2`. This is a
+two-step one-shot transaction; only exact matching ack, still within the
+original deadline, advances to Idle and updates last/count. Missing,
+changed, late or canceled acknowledgement never enables a new pair.
+A v1 handle refuses the new discard functions before mutating state.
+
+A dropped pair's B is **not** reusable as A: the next key must be strictly
+nonoverlapping (`next.first > dropped.second`) in addition to the existing
+pair ID, geometry and timestamp checks. Native/controller already consumed
+that exact dropped transaction; its terminal evidence chain still includes
+it. This is not a shortcut around missing or invalid receipt, native
+failure, session authority loss, or an expired Run. Original deadlines are
+not extended. A higher-level owner must still keep exact capture/source
+watermarks and validate the metadata acknowledgment before confirming.
+The FFI does not discover or authenticate source selection.
+
+`DiagnosticAuthority::drop_current` is the narrow opt-in outer eligibility
+shape: only an exact already issued pair with a strictly newer selected
+real B (commit, ready time, observed serial all advance), exact same
+immutable generation/revocation/session, original live deadline and
+external current callback can be a discard candidate. Recheck exact current
+stamp after callback. It is false for current B, forged pair, changed
+source/epoch, revoked or expired pair. It never gives fields or permission
+to render. A future separate bridge version must integrate this classifier
+and the exact two-step acknowledgment, preserving cancellation when any
+proof changes while draining/confirming. The existing bridge/lifecycle do
+not call it; no implicit change to current cancellation behavior.
+
+Rust neutral fixtures exercise the actual private wire owner, v2 exact
+metadata/field hash, no stale field delivery, pending ack blocking,
+nonoverlap next real pair and terminal retirement, v1 refusal, wrong ack
+and expired unconfirmed ack. Source-level authority fixtures check the
+newer-B classifier while existing per-pair `current()` stays false.
+Successful neutral tests remain no evidence of real AMD XDNA or live FG.

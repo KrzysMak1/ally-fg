@@ -20,7 +20,8 @@ enum ally_rife_neutral_phase {
     ALLY_RIFE_ADMITTING=1, ALLY_RIFE_IDLE=2, ALLY_RIFE_COPYING=3,
     ALLY_RIFE_PENDING=4, ALLY_RIFE_READY=5, ALLY_RIFE_FINISHING=6,
     ALLY_RIFE_CANCELING=7, ALLY_RIFE_COMPLETE=8, ALLY_RIFE_CANCELED=9,
-    ALLY_RIFE_FAILED_PHASE=10, ALLY_RIFE_CLEANUP_PENDING=11, ALLY_RIFE_CLEANUP_UNKNOWN=12
+    ALLY_RIFE_FAILED_PHASE=10, ALLY_RIFE_CLEANUP_PENDING=11, ALLY_RIFE_CLEANUP_UNKNOWN=12,
+    ALLY_RIFE_DROP_ACK_PENDING_V2=13
 };
 enum ally_rife_neutral_fixture {
     ALLY_RIFE_FIXTURE_NORMAL=0, ALLY_RIFE_FIXTURE_STALL=1,
@@ -46,6 +47,20 @@ typedef struct ally_rife_neutral_result {
     uint8_t source_a[32], source_b[32];
     uint32_t flow_bytes, mask_bytes, hardware_verified, reserved;
 } ally_rife_neutral_result;
+/* Explicit v2 neutral-only extension. V1 handles refuse drop operations.
+ * No stale field bytes are copied. Only exact metadata acknowledgment can
+ * advance DROP_ACK_PENDING to IDLE; a dropped anchor may never be reused. */
+#define ALLY_RIFE_NEUTRAL_DROP_API_VERSION 2u
+#define ALLY_RIFE_NEUTRAL_DROP_DISPOSITION 1u
+typedef struct ally_rife_neutral_drop_ack_v2 {
+    ally_rife_neutral_result evidence;
+    uint32_t version, disposition, reserved[2];
+} ally_rife_neutral_drop_ack_v2;
+uint32_t ally_rife_neutral_drop_api_version(void);
+int32_t ally_rife_neutral_create_drop_v2(const ally_rife_neutral_config *, ally_rife_neutral_handle **);
+int32_t ally_rife_neutral_discard_ready_v2(const ally_rife_neutral_handle *, const ally_rife_pair_v1 *, ally_rife_neutral_drop_ack_v2 *);
+int32_t ally_rife_neutral_confirm_drop_v2(const ally_rife_neutral_handle *, const ally_rife_neutral_drop_ack_v2 *);
+
 /* Clock: absolute Linux CLOCK_MONOTONIC ns. Create only neutral fixtures,
  * explicitly test-only. OK = async worker created, not admission. */
 uint32_t ally_rife_neutral_api_version(void);

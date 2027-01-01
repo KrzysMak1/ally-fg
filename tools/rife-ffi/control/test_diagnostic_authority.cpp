@@ -57,7 +57,7 @@ int main(){
     wrong=pair;++wrong.serial;assert(!mapper.map(wrong,1500)); // same B cannot be relabeled
     ExactPair id{*key,b.revocation,5,42,11,b.generation,b.generation,b.generation,
         {0,1,11,1},{1,2,12,2}};
-    assert(DiagnosticAuthority::callback(&mapper,id));
+    assert(DiagnosticAuthority::callback(&mapper,id));assert(!mapper.drop_current(id));
     authority.advance_on=authority.calls.load()+1;authority.advance_to=1500;
     assert(!DiagnosticAuthority::callback(&mapper,id)); // callback reaches pair expiry
     authority.advance_on=0;authority.now=1000;
@@ -69,10 +69,12 @@ int main(){
     forged=id;++forged.diagnostic_serial;assert(!DiagnosticAuthority::callback(&mapper,forged));
     authority.now=1500;assert(!DiagnosticAuthority::callback(&mapper,id));authority.now=1000;
     auto c=tracker.observe(source,9,990,1000);assert(mapper.session_current());assert(!DiagnosticAuthority::callback(&mapper,id));
+    assert(mapper.drop_current(id));auto forged_drop=id;++forged_drop.key.pair;assert(!mapper.drop_current(forged_drop));
+    authority.now=1500;assert(!mapper.drop_current(id));authority.now=1000;
     RifeReducedPairView next{pair.b,{{0,3},c.generation,13,c.real,c.revocation,c.observed_serial},c.generation,6,{},{}};
     auto second=mapper.map(next,1500);assert(second&&second->pair==2&&second->first==8&&second->second==9);
     authority.valid=false;assert(!mapper.session_current());assert(!mapper.map(next,1500));
-    authority.valid=true;mapper.revoke();assert(!mapper.session_current());assert(!mapper.map(next,1500));
+    authority.valid=true;mapper.revoke();assert(!mapper.drop_current(id));assert(!mapper.session_current());assert(!mapper.map(next,1500));
     // Same exact current B, external authority race revokes stock tracker
     // between snapshots: no successful mapping.
     Authority race;race.tracker=&tracker;race.revoke_on=1;

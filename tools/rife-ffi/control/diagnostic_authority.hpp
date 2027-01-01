@@ -71,6 +71,18 @@ public:
            !issued(id)||!live(id.key.a_pts,id.key.b_pts,id.key.deadline,clock_(context_)))return false;
         return tracker_.current()==before&&!revoked_.load();
     }
+    // Neutral v2 drop candidate ONLY: exact previously issued pair, still
+    // within original deadline and independently current same epoch, but
+    // strictly newer selected real B. Not permission to consume or render.
+    // Missing/current-conflicted/revoked/expired authority remains cancel.
+    bool drop_current(const ExactPair& id) const noexcept {
+        const auto before=tracker_.current();
+        if(!session_check(before)||!before||!issued(id)||
+           id.key.generation!=session_.generation||id.revocation!=session_.revocation||
+           before->commit<=id.key.second||before->ready_ns<=id.key.b_pts||before->observed_serial<=id.b.observed||
+           !live(id.key.a_pts,id.key.b_pts,id.key.deadline,clock_(context_)))return false;
+        return tracker_.current()==before&&!revoked_.load();
+    }
     static bool callback(void* context,const ExactPair& id) noexcept {
         return context&&static_cast<const DiagnosticAuthority*>(context)->current(id);
     }

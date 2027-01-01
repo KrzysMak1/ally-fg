@@ -323,7 +323,7 @@ jobs:
           if nm -D --defined-only "$lib" | grep ally_rife_neutral_; then exit 1; fi
           cp "$lib" "$RUNNER_TEMP/rife-ffi-default.so"
           cargo build --locked --release --features neutral-test --manifest-path tools/rife-ffi/Cargo.toml
-          test "$(nm -D --defined-only "$lib" | grep -c ally_rife_neutral_)" = 8
+          test "$(nm -D --defined-only "$lib" | grep -c ally_rife_neutral_)" = 12
           cc -std=c11 -Wall -Wextra -Werror -pedantic -DALLY_RIFE_NEUTRAL_TEST \
             -Itools/rife-ffi/include tools/rife-ffi/tests/header.c -Ltools/rife-ffi/target/release \
             -lally_rife_ffi -Wl,-rpath,"$PWD/tools/rife-ffi/target/release" -o "$RUNNER_TEMP/rife-ffi-header"

@@ -34,6 +34,7 @@ const CANCELED: u32 = 9;
 const FAILED_PHASE: u32 = 10;
 const CLEANUP_PENDING: u32 = 11;
 const CLEANUP_UNKNOWN: u32 = 12;
+const DROP_ACK_PENDING: u32 = 13;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +82,7 @@ pub struct StateInfo {
     pub reserved: u32,
 }
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ResultInfo {
     pub key: PairV1,
     pub model: Hash,
@@ -99,6 +100,15 @@ const _: () = assert!(std::mem::size_of::<PairV1>() == 64);
 const _: () = assert!(std::mem::size_of::<Config>() == 24);
 const _: () = assert!(std::mem::size_of::<StateInfo>() == 80);
 const _: () = assert!(std::mem::size_of::<ResultInfo>() == 272);
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DropAckV2 {
+    pub evidence: ResultInfo,
+    pub version: u32,
+    pub disposition: u32,
+    pub reserved: [u32; 2],
+}
+const _: () = assert!(std::mem::size_of::<DropAckV2>() == 288);
 
 struct Work {
     key: PairV1,
@@ -120,12 +130,15 @@ struct State {
     phase: u32,
     active: Option<PairV1>,
     last: Option<PairV1>,
+    last_dropped: bool,
+    drop_ack: Option<DropAckV2>,
     ready: Option<Ready>,
     count: u32,
     retired: bool,
 }
 struct Shared {
     generation: u64,
+    drop_v2: bool,
     canceled: AtomicBool,
     retry: AtomicBool,
     state: Mutex<State>,
@@ -147,12 +160,14 @@ impl Shared {
             state.phase = CANCELING;
         }
         state.ready = None;
+        state.drop_ack = None;
         // Keep only small exact identity metadata for cancellation polling.
     }
     fn terminal(&self, phase: u32, retired: bool) {
         let mut state = self.lock();
         state.phase = phase;
         state.ready = None;
+        state.drop_ack = None;
         state.retired = retired;
     }
 }
@@ -345,7 +360,8 @@ fn run_session(shared: &Shared, rx: &mpsc::Receiver<Command>, session: &mut Owne
         }
         let expired = {
             let state = shared.lock();
-            state.phase == READY && state.active.is_some_and(|k| !shared.current(k))
+            matches!(state.phase, READY | DROP_ACK_PENDING)
+                && state.active.is_some_and(|k| !shared.current(k))
         };
         if expired {
             cleanup_session(shared, rx, session, CANCELED);
@@ -494,6 +510,20 @@ pub unsafe extern "C" fn ally_rife_neutral_create(
     config: *const Config,
     out: *mut *mut Handle,
 ) -> i32 {
+    unsafe { create_impl(config, out, false) }
+}
+#[no_mangle]
+pub extern "C" fn ally_rife_neutral_drop_api_version() -> u32 {
+    2
+}
+#[no_mangle]
+pub unsafe extern "C" fn ally_rife_neutral_create_drop_v2(
+    config: *const Config,
+    out: *mut *mut Handle,
+) -> i32 {
+    unsafe { create_impl(config, out, true) }
+}
+unsafe fn create_impl(config: *const Config, out: *mut *mut Handle, drop_v2: bool) -> i32 {
     if !aligned(config) || !aligned(out) {
         return INVALID;
     }
@@ -517,12 +547,15 @@ pub unsafe extern "C" fn ally_rife_neutral_create(
         }
         let shared = Arc::new(Shared {
             generation: config.generation,
+            drop_v2,
             canceled: AtomicBool::new(false),
             retry: AtomicBool::new(false),
             state: Mutex::new(State {
                 phase: ADMITTING,
                 active: None,
                 last: None,
+                last_dropped: false,
+                drop_ack: None,
                 ready: None,
                 count: 0,
                 retired: false,
@@ -628,7 +661,7 @@ pub unsafe extern "C" fn ally_rife_neutral_submit(
             if state.phase != IDLE {
                 return if matches!(
                     state.phase,
-                    ADMITTING | COPYING | PENDING | READY | FINISHING
+                    ADMITTING | COPYING | PENDING | READY | FINISHING | DROP_ACK_PENDING
                 ) {
                     BUSY
                 } else {
@@ -638,7 +671,10 @@ pub unsafe extern "C" fn ally_rife_neutral_submit(
             if handle.shared.canceled.load(Ordering::Acquire) {
                 return CLOSED;
             }
-            if state.count >= 32 || !valid_key(key, handle.shared.generation, state.last) {
+            if state.count >= 32
+                || !valid_key(key, handle.shared.generation, state.last)
+                || (state.last_dropped && state.last.is_some_and(|last| key.first <= last.second))
+            {
                 return INVALID;
             }
             state.phase = COPYING;
@@ -700,7 +736,9 @@ pub unsafe extern "C" fn ally_rife_neutral_poll(handle: *const Handle, out: *mut
         let Ok(state) = handle.shared.state.try_lock() else {
             return BUSY;
         };
-        if state.phase == READY && state.active.is_some_and(|k| !handle.shared.current(k)) {
+        if matches!(state.phase, READY | DROP_ACK_PENDING)
+            && state.active.is_some_and(|k| !handle.shared.current(k))
+        {
             drop(state);
             request_cancel(handle);
             return EXPIRED;
@@ -828,8 +866,178 @@ pub unsafe extern "C" fn ally_rife_neutral_take(
             out.write(ready.info);
         }
         state.last = Some(expected);
+        state.last_dropped = false;
         state.active = None;
         state.ready = None;
+        state.count += 1;
+        state.phase = IDLE;
+        OK
+    })
+}
+
+// Versioned neutral-only two-step discard: existing exact native/controller
+// receipt is already consumed into READY. Never copy stale field bytes to
+// the outer owner. Stay non-idle until exact outer acknowledgement.
+#[no_mangle]
+pub unsafe extern "C" fn ally_rife_neutral_discard_ready_v2(
+    handle: *const Handle,
+    key: *const PairV1,
+    out: *mut DropAckV2,
+) -> i32 {
+    if !aligned(handle) || !aligned(key) || !aligned(out) {
+        return INVALID;
+    }
+    let (Some(h), Some(k), Some(o)) = (
+        range(handle as usize, std::mem::size_of::<Handle>()),
+        range(key as usize, std::mem::size_of::<PairV1>()),
+        range(out as usize, std::mem::size_of::<DropAckV2>()),
+    ) else {
+        return INVALID;
+    };
+    if !disjoint(h, k) || !disjoint(h, o) || !disjoint(k, o) {
+        return INVALID;
+    }
+    let handle = unsafe { &*handle };
+    guarded(handle, || {
+        if !handle.shared.drop_v2 {
+            return INVALID;
+        }
+        let expected = unsafe { *key };
+        let Ok(mut state) = handle.shared.state.try_lock() else {
+            return BUSY;
+        };
+        if state.phase != READY {
+            return if matches!(
+                state.phase,
+                ADMITTING | COPYING | PENDING | IDLE | DROP_ACK_PENDING
+            ) {
+                EMPTY
+            } else {
+                CLOSED
+            };
+        }
+        let Some(ready) = state.ready.as_ref() else {
+            drop(state);
+            request_cancel(handle);
+            return FAILED;
+        };
+        if state.active != Some(expected) || ready.info.key != expected {
+            drop(state);
+            request_cancel(handle);
+            return INVALID;
+        }
+        if !handle.shared.current(expected) {
+            drop(state);
+            request_cancel(handle);
+            return EXPIRED;
+        }
+        let mut hash = Sha256::new();
+        hash.update(&ready.flow);
+        hash.update(&ready.mask);
+        let digest: Hash = hash.finalize().into();
+        if digest != ready.info.fields
+            || ready.info.hardware_verified != 0
+            || ready.info.reserved != 0
+            || ready.flow.len() != RIFE_FLOW_BYTES
+            || ready.mask.len() != RIFE_MASK_BYTES
+            || ready.info.flow_bytes != RIFE_FLOW_BYTES as u32
+            || ready.info.mask_bytes != RIFE_MASK_BYTES as u32
+        {
+            drop(state);
+            request_cancel(handle);
+            return FAILED;
+        }
+        if !handle.shared.current(expected) {
+            drop(state);
+            request_cancel(handle);
+            return EXPIRED;
+        }
+        let ack = DropAckV2 {
+            evidence: ready.info,
+            version: 2,
+            disposition: 1,
+            reserved: [0; 2],
+        };
+        state.ready = None;
+        state.drop_ack = Some(ack);
+        state.phase = DROP_ACK_PENDING;
+        if !handle.shared.current(expected) {
+            drop(state);
+            request_cancel(handle);
+            return EXPIRED;
+        }
+        unsafe {
+            out.write(ack);
+        }
+        OK
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn ally_rife_neutral_confirm_drop_v2(
+    handle: *const Handle,
+    ack: *const DropAckV2,
+) -> i32 {
+    if !aligned(handle) || !aligned(ack) {
+        return INVALID;
+    }
+    let (Some(h), Some(a)) = (
+        range(handle as usize, std::mem::size_of::<Handle>()),
+        range(ack as usize, std::mem::size_of::<DropAckV2>()),
+    ) else {
+        return INVALID;
+    };
+    if !disjoint(h, a) {
+        return INVALID;
+    }
+    let handle = unsafe { &*handle };
+    guarded(handle, || {
+        if !handle.shared.drop_v2 {
+            return INVALID;
+        }
+        let supplied = unsafe { *ack };
+        let key = supplied.evidence.key;
+        let Ok(mut state) = handle.shared.state.try_lock() else {
+            return BUSY;
+        };
+        if state.phase != DROP_ACK_PENDING {
+            return if matches!(state.phase, ADMITTING | COPYING | PENDING | READY | IDLE) {
+                EMPTY
+            } else {
+                CLOSED
+            };
+        }
+        if state.active != Some(key) || state.drop_ack != Some(supplied) {
+            handle.shared.canceled.store(true, Ordering::Release);
+            state.phase = CANCELING;
+            drop(state);
+            request_cancel(handle);
+            return INVALID;
+        }
+        if !handle.shared.current(key) {
+            handle.shared.canceled.store(true, Ordering::Release);
+            state.phase = CANCELING;
+            drop(state);
+            request_cancel(handle);
+            return EXPIRED;
+        }
+        #[cfg(test)]
+        tests::confirm_before_final_current(key);
+        // Commit the new Idle state only after the final current check.
+        // On refusal, publish cancellation under this same lock before
+        // cleanup can unlock: no next submit or confirmation can overtake it.
+        if !handle.shared.current(key) {
+            handle.shared.canceled.store(true, Ordering::Release);
+            state.phase = CANCELING;
+            #[cfg(test)]
+            tests::confirm_before_cancel_unlock(handle, &state);
+            drop(state);
+            request_cancel(handle);
+            return EXPIRED;
+        }
+        state.last = Some(key);
+        state.last_dropped = true;
+        state.active = None;
+        state.drop_ack = None;
         state.count += 1;
         state.phase = IDLE;
         OK
@@ -851,7 +1059,7 @@ pub unsafe extern "C" fn ally_rife_neutral_finish(handle: *const Handle, deadlin
         if state.phase != IDLE {
             return if matches!(
                 state.phase,
-                ADMITTING | COPYING | PENDING | READY | FINISHING
+                ADMITTING | COPYING | PENDING | READY | FINISHING | DROP_ACK_PENDING
             ) {
                 BUSY
             } else {
