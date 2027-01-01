@@ -12,7 +12,11 @@ Gamescope remains untouched.
 Accepted source profiles are exactly Stage **0–7**, **0–8** or **0–9** with
 all corresponding ordered patches; Stage9 must match its exact qualified
 patch SHA-256 `20367c52a7d47bcaf5d8933ba9459dd10d66c3d7d59eeb8efa057d145327cc4b`.
-Any later stage or altered Stage9 patch is refused. The upstream revision is always
+Any later stage or altered Stage9 patch is refused. Verification binds the
+manifest's full patch-name set and SHA-256 syntax to the selected profile;
+missing predecessors, extra overlays and relabeling Stage9 as an earlier
+profile are denied. Serialized JSON key order is irrelevant; ordered patch
+replay and compile-log order are checked separately at staging. The upstream revision is always
 `7b1e43e0d713808195b561b1544a9c37ad6ad2a0`. Actual Arch CI for Stage 0–8
 passed **718/718** steps at ally-fg
 `e41d11a9513863f265ed729efc42d32517dd6f82` in
