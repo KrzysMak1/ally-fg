@@ -45,9 +45,9 @@ The repository now includes a native Linux CLI and early validation tools. These
 
 | Component | Current verified scope |
 |---|---|
-| Rust foundation | Native CLI, integer 2X/3X/4X timing predictions, and shared upstream motion/scene-cut/idle scoring; synthetic fixtures tested. |
-| AMD XDNA | [Read-only inventory](tools/npu-preflight/USAGE.md) for PCI, driver, access, runtime files and optional local model fingerprints; no verified inference. |
-| Vulkan | [Offline shader build](tools/vulkan-shaders/README.md): all five upstream HLSL entry points compile and validate as Vulkan 1.1 SPIR-V. [Headless smoke](tools/vulkan-smoke/README.md) executes copy and downscale on software Vulkan; 884,736 reference pixels match exactly. Physical GPU still untested. |
+| Rust foundation | Native CLI, bounded AF01 stream consumer, integer 2X/3X/4X timing predictions, and shared upstream motion/scene-cut/idle scoring; synthetic fixtures tested. |
+| AMD XDNA | [Read-only inventory](tools/npu-preflight/USAGE.md) for PCI, driver, access, runtime files and optional local model fingerprints; [Local ONNX context inspector](tools/npu-preflight/inspect_context.py); no verified inference. |
+| Vulkan | [Offline shader build](tools/vulkan-shaders/README.md): all five upstream HLSL entry points compile and validate as Vulkan 1.1 SPIR-V. [Headless smoke](tools/vulkan-smoke/README.md) executes copy, downscale, interpolation and extrapolation with controlled synthetic flow and logits on software Vulkan; 4,030,464 reference pixels match exactly across 11 cases. Physical GPU still untested. |
 | Capture | [Portal/PipeWire probe and bounded AF01 RGBA stream](tools/linux-capture/README.md), tested with synthetic frames and mocked consent/cleanup; real Wayland/Gamescope capture is not verified. |
 
 With Rust and Python 3 installed, from the repository root:
@@ -58,6 +58,7 @@ cargo run --locked -- status
 cargo run --locked -- pace 3 100 160
 python3 tools/npu-preflight/preflight.py
 python3 tools/linux-capture/probe.py fixture
+python3 tools/linux-capture/frame_stream.py fixture --count 3 | cargo run --locked -- inspect-stream --count 3 --multiplier 3
 ```
 
 The NPU inventory exits nonzero when evidence is missing. Fixture mode does not request desktop access. See the linked component guides for additional dependencies, shader compilation, and optional explicitly authorized live capture.
@@ -66,7 +67,7 @@ The NPU inventory exits nonzero when evidence is missing. Fixture mode does not 
 
 AMD provides a [Linux Ryzen AI runtime](https://ryzenai.docs.amd.com/en/latest/linux.html) and an [XDNA driver/XRT stack](https://github.com/amd/xdna-driver). AMD's documented runtime installation targets Ubuntu 24.04; support for the exact CachyOS handheld environment, driver, runtime and model combination still needs verification.
 
-The original release supplies precompiled ONNX Runtime EPContext model files for its Windows execution provider. These are **not guaranteed to run on Linux**: [EPContext compatibility](https://onnxruntime.ai/docs/execution-providers/EP-Context-Design.html) depends on the provider and its runtime. We need to validate compatible artifacts, or obtain the original portable model/export and recompile them for Linux. A visible NPU device, loaded runtime library or successful CPU inference alone is not proof that the models execute on the NPU.
+The original release supplies precompiled ONNX Runtime EPContext model files for its Windows execution provider. These are **not guaranteed to run on Linux**: [EPContext compatibility](https://onnxruntime.ai/docs/execution-providers/EP-Context-Design.html) depends on the provider and its runtime. Inspection of the published runtime-v2 archive (verified against its published SHA-256) confirmed that each of the three v0.5.0 models is a single embedded VitisAIExecutionProvider EPContext in an ONNX graph (IR 13, default opset 17). No portable original export was present in the tagged source tree. We need to validate compatible artifacts, or obtain the original portable model/export and recompile them for Linux. No model data is redistributed by this fork. A visible NPU device, loaded runtime library or successful CPU inference alone is not proof that the models execute on the NPU.
 
 The application source remains MIT-licensed. The v0.5.0 pretrained weights are separately licensed under CC BY-NC 4.0 with attribution; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
