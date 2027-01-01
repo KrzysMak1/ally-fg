@@ -9,6 +9,76 @@ const OUTPUT_FEATURES: FormatFeatureFlags2 = FormatFeatureFlags2::from_raw(
         | FormatFeatureFlags2::STORAGE_WRITE_WITHOUT_FORMAT.as_raw(),
 );
 
+// Only unique explicit linear modifier 0, one plane and exact feature2 bits.
+// A driver writes at most the supplied capacity and returns that written count.
+fn exact_drm_feature_query(
+    mut query: impl FnMut(&mut DrmFormatModifierPropertiesList2EXT<'_>),
+) -> bool {
+    let mut list = DrmFormatModifierPropertiesList2EXT::default();
+    query(&mut list);
+    let n = list.drm_format_modifier_count as usize;
+    if n == 0 || n > 128 {
+        return false;
+    }
+    let mut entries = [DrmFormatModifierProperties2EXT::default(); 129];
+    // One sentinel beyond admitted maximum detects growth even if truncated.
+    list = list.drm_format_modifier_properties(&mut entries);
+    query(&mut list);
+    if list.drm_format_modifier_count as usize != n {
+        return false;
+    }
+    let mut exact = entries[..n].iter().filter(|v| v.drm_format_modifier == 0);
+    exact.next().is_some_and(|v| {
+        v.drm_format_modifier_plane_count == 1
+            && v.drm_format_modifier_tiling_features
+                .contains(OUTPUT_FEATURES)
+    }) && exact.next().is_none()
+}
+#[cfg(test)]
+#[test]
+fn exact_drm_list_count_and_duplicate_refusal() {
+    for (first, actual, duplicate, accepted) in [
+        (1, 1, false, true),
+        (128, 128, false, true),
+        (1, 2, true, false),
+        (128, 129, true, false),
+        (128, 130, true, false),
+        (2, 1, false, false),
+        (128, 127, false, false),
+        (2, 2, true, false),
+        (129, 129, false, false),
+        (0, 0, false, false),
+    ] {
+        let result = exact_drm_feature_query(|list| {
+            if list.p_drm_format_modifier_properties.is_null() {
+                list.drm_format_modifier_count = first;
+                return;
+            }
+            let count = actual.min(list.drm_format_modifier_count);
+            for i in 0..count {
+                let entry = DrmFormatModifierProperties2EXT::default()
+                    .drm_format_modifier(if duplicate && i == actual - 1 {
+                        0
+                    } else {
+                        i as u64
+                    })
+                    .drm_format_modifier_plane_count(1)
+                    .drm_format_modifier_tiling_features(OUTPUT_FEATURES);
+                unsafe {
+                    list.p_drm_format_modifier_properties
+                        .add(i as usize)
+                        .write(entry)
+                };
+            }
+            list.drm_format_modifier_count = count;
+        });
+        assert_eq!(
+            result, accepted,
+            "first={first} actual={actual} duplicate={duplicate}"
+        );
+    }
+}
+
 /// The exact trusted device-creation tuple, not proof inferred from a raw handle.
 #[derive(Clone, Copy)]
 pub struct ExternalRifeDevice<'a> {
@@ -57,8 +127,20 @@ pub struct RifeRecording {
 /// device or target. Dropping with an unretired command leaks the private
 /// Vulkan objects intentionally; the caller must quarantine the device until
 /// safe shutdown rather than assume this is a successful retirement.
-pub struct ExternalRifeRecorder<'a> {
-    context: ExternalRifeDevice<'a>,
+// ash Instance/Device are cloneable dispatch tables, not RAII Vulkan owners.
+// Retaining these copies lets foreign-language owners pass their trusted
+// dispatch at construction without self-referential Rust borrowed wrappers.
+// The unsafe caller still keeps the actual loader, instance and device alive.
+struct ExternalRifeContext {
+    instance: Instance,
+    physical: PhysicalDevice,
+    device: Device,
+    queue: Queue,
+    family: u32,
+    drm_modifier_enabled: bool,
+}
+pub struct ExternalRifeRecorder {
+    context: ExternalRifeContext,
     extent: FrameExtent,
     gpu: Gpu,
     uploads: [Host; 4],
@@ -70,7 +152,7 @@ pub struct ExternalRifeRecorder<'a> {
     serial: u64,
     outstanding: Option<RifeRecording>,
 }
-impl<'a> ExternalRifeRecorder<'a> {
+impl ExternalRifeRecorder {
     /// # Safety
     /// The caller must own a live Vulkan >=1.3 logical device (instance and
     /// exact physical device match), its enabled compute queue/family, and
@@ -80,7 +162,7 @@ impl<'a> ExternalRifeRecorder<'a> {
     /// Construct off the render thread; neither raw handles nor feature bits
     /// alone can establish these caller facts.
     pub unsafe fn new(
-        context: ExternalRifeDevice<'a>,
+        context: ExternalRifeDevice<'_>,
         shader: &[u32],
         extent: FrameExtent,
     ) -> Result<Self> {
@@ -316,7 +398,14 @@ impl<'a> ExternalRifeRecorder<'a> {
         gpu.cleanup
             .push(Box::new(move |d| d.destroy_pipeline(pipeline, None)));
         Ok(Self {
-            context,
+            context: ExternalRifeContext {
+                instance: i.clone(),
+                physical: p,
+                device: d.clone(),
+                queue: context.queue,
+                family: context.family,
+                drm_modifier_enabled: context.drm_modifier_enabled,
+            },
             extent,
             gpu,
             uploads,
@@ -331,7 +420,7 @@ impl<'a> ExternalRifeRecorder<'a> {
     }
 
     unsafe fn target_supported(&self, t: ExternalRifeTarget) -> bool {
-        let i = self.context.instance;
+        let i = &self.context.instance;
         let p = self.context.physical;
         if t.device != self.context.device.handle()
             || t.queue != self.context.queue
@@ -366,32 +455,13 @@ impl<'a> ExternalRifeRecorder<'a> {
                 // Physical feature query for the exact explicit linear modifier.
                 // Logical extension enablement and actual allocation properties
                 // must independently be verified by the target's trusted owner.
-                let mut list = DrmFormatModifierPropertiesList2EXT::default();
-                i.get_physical_device_format_properties2(
-                    p,
-                    FORMAT,
-                    &mut FormatProperties2::default().push_next(&mut list),
-                );
-                let n = list.drm_format_modifier_count as usize;
-                if n == 0 || n > 128 {
-                    return false;
-                }
-                let mut entries = [DrmFormatModifierProperties2EXT::default(); 128];
-                list = list.drm_format_modifier_properties(&mut entries[..n]);
-                i.get_physical_device_format_properties2(
-                    p,
-                    FORMAT,
-                    &mut FormatProperties2::default().push_next(&mut list),
-                );
-                if list.drm_format_modifier_count as usize != n {
-                    return false;
-                }
-                let mut exact = entries[..n].iter().filter(|v| v.drm_format_modifier == 0);
-                exact.next().is_some_and(|v| {
-                    v.drm_format_modifier_plane_count == 1
-                        && v.drm_format_modifier_tiling_features
-                            .contains(OUTPUT_FEATURES)
-                }) && exact.next().is_none()
+                exact_drm_feature_query(|list| {
+                    i.get_physical_device_format_properties2(
+                        p,
+                        FORMAT,
+                        &mut FormatProperties2::default().push_next(list),
+                    );
+                })
             }
         }
     }
@@ -433,7 +503,7 @@ impl<'a> ExternalRifeRecorder<'a> {
             .serial
             .checked_add(1)
             .ok_or("recording serial exhausted")?;
-        let d = self.context.device;
+        let d = &self.context.device;
         for (buf, bytes) in
             self.uploads
                 .iter()

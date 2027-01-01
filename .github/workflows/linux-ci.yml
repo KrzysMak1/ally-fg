@@ -136,6 +136,31 @@ jobs:
           cargo fmt --check
           cargo test --locked --release -- --include-ignored --nocapture
 
+      - name: Test external RIFE C ABI with caller-owned software Vulkan
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rife-external-target"
+          cargo fmt --manifest-path tools/rife-external-ffi/Cargo.toml --check
+          cargo build --locked --release --manifest-path tools/rife-external-ffi/Cargo.toml
+          lib="$CARGO_TARGET_DIR/release/libally_rife_external_ffi.so"
+          test -f "$lib"
+          if nm -D --defined-only "$lib" | grep ally_rife_external_; then exit 1; fi
+          cargo build --locked --release --features neutral-test --manifest-path tools/rife-external-ffi/Cargo.toml
+          test "$(nm -D --defined-only "$lib" | grep -c ally_rife_external_)" = 6
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          g++ -std=c++23 -Wall -Wextra -Werror -pedantic tools/rife-external-ffi/tests/neutral.cpp \
+            -L "$CARGO_TARGET_DIR/release" -Wl,-rpath,"$CARGO_TARGET_DIR/release" \
+            -lally_rife_external_ffi -lvulkan -o "$RUNNER_TEMP/rife-external-fixture"
+          timeout 12 "$RUNNER_TEMP/rife-external-fixture" "$RUNNER_TEMP/rife_compute.spv" 2> "$RUNNER_TEMP/rife-external.log"
+          timeout 12 "$RUNNER_TEMP/rife-external-fixture" "$RUNNER_TEMP/rife_compute.spv" --quarantine 2> "$RUNNER_TEMP/rife-quarantine.log"
+          cat "$RUNNER_TEMP/rife-external.log" "$RUNNER_TEMP/rife-quarantine.log"
+          ! grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$RUNNER_TEMP/rife-external.log" "$RUNNER_TEMP/rife-quarantine.log"
+
       - name: Test native AFGP worker client
         run: cargo test --locked --manifest-path tools/afgp-client/Cargo.toml
       - name: Test bounded private RS01 and RA01 receiver (neutral pipes only)

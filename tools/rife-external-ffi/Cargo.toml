@@ -1,0 +1,20 @@
+[package]
+name = "ally-rife-external-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+neutral-test = ["dep:ash", "dep:libc", "dep:ally-vulkan-native"]
+
+[dependencies]
+ash = { version = "0.38", optional = true }
+libc = { version = "0.2", optional = true }
+ally-vulkan-native = { path = "../vulkan-native", optional = true }
+
+[workspace]
