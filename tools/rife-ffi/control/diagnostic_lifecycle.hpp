@@ -11,8 +11,8 @@ enum class LifecyclePhase {Fresh,Starting,Running,Stopping,Rejected,Retired,Quar
 class DiagnosticLifecycle {
 public:
     DiagnosticLifecycle(const gs::RifeCaptureEpochTracker& tracker,DiagnosticSession session,
-                        DiagnosticAuthority::Current current,void* context) noexcept:
-        owner_(std::this_thread::get_id()),session_(session),context_(context),current_(current),
+                        DiagnosticAuthority::Current current,void* context,unsigned max_pairs=1) noexcept:
+        owner_(std::this_thread::get_id()),session_(session),context_(context),current_(current),max_pairs_(max_pairs),
         authority_(tracker,session,&check_authority,&clock,this){}
     DiagnosticLifecycle(const DiagnosticLifecycle&)=delete;
     DiagnosticLifecycle& operator=(const DiagnosticLifecycle&)=delete;
@@ -24,7 +24,7 @@ public:
         if(std::this_thread::get_id()!=owner_||phase_.load()!=LifecyclePhase::Fresh)return false;
         phase_.store(LifecyclePhase::Rejected);
         if(!trusted_absolute_library||trusted_absolute_library[0]!='/'||!create||
-           !current_||!authority_.session_current()){request_cancel();return false;}
+           !current_||!max_pairs_||max_pairs_>32||!authority_.session_current()){request_cancel();return false;}
         const auto n=strnlen(trusted_absolute_library,path_.size());
         if(!n||n==path_.size()){request_cancel();return false;}
         std::memcpy(path_.data(),trusted_absolute_library,n+1);
@@ -35,6 +35,7 @@ public:
         return true;
     }
     LifecyclePhase phase() const noexcept {return phase_.load();}
+    bool ready_for_pair() const noexcept {return !stopping_.load()&&gate_.load()==open;}
     uint64_t completed() const noexcept {return completed_.load();} // neutral metadata count, no fields
     uint32_t terminal_phase() const noexcept {return terminal_.load();}
     int32_t destroy_status() const noexcept {return destroy_status_.load();}
@@ -47,12 +48,17 @@ public:
         if(!gate_.compare_exchange_strong(expected,active))return expected&closed?OfferStatus::Closed:OfferStatus::Busy;
         struct Guard {std::atomic<unsigned>& gate;~Guard(){gate.fetch_and(~active);}} guard{gate_};
         if(stopping_.load()||!bridge_)return OfferStatus::Closed;
+        const auto prior=completed_.load();
+        if(prior>=max_pairs_){close();return OfferStatus::Closed;}
         auto key=authority_.map(view.reduced,diagnostic_expiry);
         if(!key)return OfferStatus::Stale;
         const auto status=bridge_->offer(view,*key);
-        // One accepted pair per explicit session. Seal while the sole
-        // producer still owns the gate, before any subsequent offer.
-        if(status==OfferStatus::Accepted)close();
+        // Pause after each accepted offer; final pair permanently closes.
+        // The control owner can reopen only after exact consume and Idle.
+        if(status==OfferStatus::Accepted){
+            if(prior+1>=max_pairs_)close();
+            else gate_.fetch_or(paused);
+        }
         return status;
     }
     // Any thread. Closing and publication share the same atomic gate; a
@@ -69,7 +75,7 @@ public:
         return phase()==LifecyclePhase::Rejected||phase()==LifecyclePhase::Retired||phase()==LifecyclePhase::Fresh;
     }
 private:
-    static constexpr unsigned open=0,active=1,closed=2,starting=4;
+    static constexpr unsigned open=0,active=1,closed=2,starting=4,paused=8;
     static constexpr uint64_t cleanup_ns=5'000'000'000ull;
     static_assert(std::atomic<unsigned>::is_always_lock_free);
     static bool check_authority(void* p,const DiagnosticSession& s) noexcept {
@@ -94,7 +100,7 @@ private:
             close();phase_.store(bridge.handle_live()?LifecyclePhase::Quarantined:LifecyclePhase::Rejected);return;
         }
         uint64_t cleanup_at=0;
-        bool opened=false,finished_pair=false,finish_sent=false,cleanup_retry=false;
+        bool opened=false,reopen_pending=false,finish_sent=false,cleanup_retry=false;
         for(;;){
             if(!authority_.session_current()||stopping_.load()){
                 request_cancel();bridge.request_cancel();phase_.store(LifecyclePhase::Stopping);
@@ -127,15 +133,21 @@ private:
                 if(gate_.compare_exchange_strong(expected,open)){
                     opened=true;phase_.store(LifecyclePhase::Running);
                 }else{bridge_=nullptr;request_cancel();bridge.request_cancel();}
-            }else if(state==ControlPhase::ResultReady&&!finished_pair){
-                // One diagnostic result only; Stage10 independently proves
-                // exact current receipt and numeric payload, then discard.
-                close();if(bridge.consume(&discard_result,nullptr)){
-                    completed_.store(1);finished_pair=true;
+            }else if(state==ControlPhase::ResultReady){
+                // Stage10 proves exact current receipt and numeric payload.
+                // Do not reopen until the result is consumed AND FFI idle.
+                if(completed_.load()<max_pairs_&&bridge.consume(&discard_result,nullptr)){
+                    const auto count=completed_.fetch_add(1)+1;
+                    if(count==max_pairs_)close();else reopen_pending=true;
                 }else{request_cancel();bridge.request_cancel();}
-            }else if(state==ControlPhase::Idle&&finished_pair&&!finish_sent){
-                if(bridge.finish(session_.expiry))finish_sent=true;
+            }else if(state==ControlPhase::Idle&&completed_.load()==max_pairs_&&!finish_sent){
+                close();if(bridge.finish(session_.expiry))finish_sent=true;
                 else{request_cancel();bridge.request_cancel();}
+            }else if(state==ControlPhase::Idle&&reopen_pending){
+                // Only exact paused (producer fully released) may reopen.
+                // A concurrent cancel sets closed, which never reopens.
+                unsigned expected=paused;
+                if(gate_.compare_exchange_strong(expected,open))reopen_pending=false;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -144,6 +156,7 @@ private:
     const DiagnosticSession session_;
     void* const context_;
     const DiagnosticAuthority::Current current_;
+    const unsigned max_pairs_;
     DiagnosticAuthority authority_;
     std::array<char,4096> path_{};
     std::atomic<LifecyclePhase> phase_{LifecyclePhase::Fresh};

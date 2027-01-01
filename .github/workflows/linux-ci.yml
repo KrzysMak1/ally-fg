@@ -298,6 +298,9 @@ jobs:
           g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
             tools/rife-ffi/control/test_diagnostic_lifecycle.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-diagnostic-lifecycle"
           timeout 45 "$RUNNER_TEMP/rife-diagnostic-lifecycle" "$PWD/$lib" "$RUNNER_TEMP/rife-ffi-default.so"
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+            tools/rife-ffi/control/test_diagnostic_serial.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-diagnostic-serial"
+          timeout 45 "$RUNNER_TEMP/rife-diagnostic-serial" "$PWD/$lib"
           python3 -B tools/rife-ffi/control/verify_stage9_view.py
       - name: Verify native ORT API surface with generic and neutral mock libraries (no model)
         shell: bash

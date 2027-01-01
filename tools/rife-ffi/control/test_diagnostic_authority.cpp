@@ -86,4 +86,19 @@ int main(){
     RifeReducedPairView p3{{{0,4},d.generation,14,d.real,d.revocation,d.observed_serial},
         {{1,5},e.generation,15,e.real,e.revocation,e.observed_serial},e.generation,7,{},{}};
     assert(!mapper3.map(p3,250'001'011));assert(mapper3.map(p3,250'001'010));
+    // Session-level permission tolerates a new real B in the same exact
+    // generation/revocation during the callback, unlike per-pair current.
+    struct Progress {
+        RifeCaptureEpochTracker* tracker;RifeObservedKey source;uint64_t clock_now;
+        static bool check(void* p,const DiagnosticSession&) noexcept {
+            auto& x=*static_cast<Progress*>(p);
+            auto stamp=x.tracker->observe(x.source,12,1070,x.clock_now);
+            return bool(stamp);
+        }
+        static uint64_t clock(void* p) noexcept {return static_cast<Progress*>(p)->clock_now;}
+    } progress{&tracker,source,1100};
+    DiagnosticAuthority progressing(tracker,long_session,&Progress::check,&Progress::clock,&progress);
+    assert(progressing.session_current()); // exact same source epoch, new B
+    assert(!mapper3.current(ExactPair{})); // no forged per-pair authority
+
 }

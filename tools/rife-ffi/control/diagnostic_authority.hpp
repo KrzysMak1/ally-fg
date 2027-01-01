@@ -28,7 +28,11 @@ public:
     bool session_current() const noexcept {
         const auto before=tracker_.current();
         if(!session_check(before))return false;
-        return tracker_.current()==before&&!revoked_.load();
+        // Session permission binds the immutable source generation/revocation,
+        // not one B. Ordinary real progression while idle is allowed; map()
+        // and current(id) independently require the exact B throughout.
+        const auto after=tracker_.current();
+        return after&&after->generation==session_.generation&&after->revocation==session_.revocation&&!revoked_.load();
     }
     // Sole existing Stage9 capture worker calls map synchronously in its
     // owned-pair callback. No pixel read, FFI, allocation, or lock. Failed

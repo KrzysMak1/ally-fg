@@ -208,10 +208,11 @@ current callback/context and trusted absolute neutral library path, then
 calls `start`. No caller can select a different fixture or model. The
 worker alone constructs, starts, polls, consumes, finishes, cancels and
 destroys the FFI bridge. While admitting/idle it independently checks
-session validity; loss cancels without any captured pair. It admits at
-most one accepted pair, then permanently closes input, discards exact
-validated neutral fields and reports only a count and actual terminal /
-destroy status. No caller receives raw pixels or model fields.
+session validity; loss cancels without any captured pair. One pair is the
+default; an explicit immutable diagnostic count of 1–32 is also supported.
+Only the accepted final pair permanently closes input. Every exact neutral
+result is validated then discarded; only a count and actual terminal /
+destroy status are exposed. No caller receives raw pixels or model fields.
 
 At the future `StockComputeCapture<Rife>::consume` owned Stage9 callback,
 `offer(view, diagnostic_expiry)` is nonwaiting and invokes only the
@@ -244,3 +245,40 @@ timing retries), explicit cancellation,
 active-producer drain under
 revocation and terminal retirement. The
 compile-only test instantiates `offer` with exact Stage9 full view.
+
+## Bounded serial neutral session (not continuous live FG)
+
+The `DiagnosticLifecycle` optional `max_pairs` remains one by default and
+refuses zero or above the existing 32-pair bridge/native protocol limit
+before process start. There is one control owner/library/session and one
+outstanding mailbox pair; no extra per-pair launch or queued next pair.
+After each accepted non-final offer the atomic gate is paused. Only after
+its exact current RS01/RA01/SA01 result has been taken, validated, consumed
+and discarded and the FFI is Idle may the control owner reopen that gate.
+CAS requires the paused state with no active producer; permanent closure
+or cancellation never reopens. `ready_for_pair()` is a non-authorizing
+hint only. Invalid/stale or busy offers do not allocate another slot, and
+an identity consumed by the mapper cannot be retried. The last accepted
+pair closes admission; its actual terminal FINISH and exact EOF/process
+retirement are still required. No restart, unbounded run or fallback.
+
+Session validity is bound to the immutable trusted generation/revocation,
+not one real B: a current B may progress in that same epoch during an idle
+session callback. Both before/after session current stamps must exist and
+match that epoch, and the callback/expiry/revoke restrictions remain.
+Individual map/current/receipt/consume decisions still require the exact
+B and full pair stamp. A newer real frame while a pair is pending, result
+late, invalid report/receipt or any authority loss cancels the entire
+current native protocol session (which has no proven per-pair abort/skip).
+This deliberately cannot promise sustained FG at game cadence: real live
+NPU deadlines, nonblocking per-pair cancellation/recovery and actual
+pre-handoff/presentation reservations are still missing. No model or
+physical GPU/NPU/Steam/display authority is added.
+
+The strict serial fixture uses the existing actual neutral Rust FFI and
+private Python wire supervisor, three serial real-monotonic owned-style
+pairs, bounded producer admission and exact final COMPLETE/retirement.
+A neutral callback barrier checks Busy while outstanding, same-epoch idle
+B progression, stale B replay, final close and a newer real source during
+outstanding work causing cancellation with no result count. The fixture
+performs no actual model inference, hardware execution, or latency claim.
