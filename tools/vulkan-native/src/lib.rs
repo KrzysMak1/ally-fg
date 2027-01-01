@@ -916,3 +916,7 @@ fn fence_failure_keeps_resources_pending() {
     complete(&mut pending, Ok(())).unwrap();
     assert!(!pending);
 }
+
+#[cfg(test)]
+#[path = "../../gamescope-integration/test_downscale_compute.rs"]
+mod diagnostic_downscale_compute;

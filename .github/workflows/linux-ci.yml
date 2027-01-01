@@ -72,6 +72,19 @@ jobs:
           export ALLY_FG_SMOKE_SHADERS="$RUNNER_TEMP/ally-fg-shaders"
           python3 -B -m unittest discover -s tools/vulkan-smoke -v
 
+      - name: Verify software-only nested capability diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tools/gamescope-integration/nested_software_probe.c -lvulkan -o "$RUNNER_TEMP/ally-nested-software-probe"
+          result=0
+          python3 -B tools/gamescope-integration/nested_software_probe.py --icd "$icd" --probe "$RUNNER_TEMP/ally-nested-software-probe" > "$RUNNER_TEMP/nested-software.log" || result=$?
+          cat "$RUNNER_TEMP/nested-software.log"
+          test "$result" -eq 3
+          grep -Fx 'nested_runtime_ready=false' "$RUNNER_TEMP/nested-software.log"
+          grep -Fx 'npu_inference_tested=false' "$RUNNER_TEMP/nested-software.log"
       - name: Run native Wayland wire protocol tests
         run: |
           make -C tools/linux-present test CFLAGS=-Werror
@@ -87,6 +100,9 @@ jobs:
           export VK_DRIVER_FILES="$icd"
           export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
           export ALLY_SPV_DIR="$RUNNER_TEMP/ally-fg-shaders"
+          export ALLY_DOWNSCALE_SPV="$RUNNER_TEMP/ally-diagnostic-downscale.spv"
+          glslangValidator -V tools/gamescope-integration/diagnostic_downscale.comp -o "$ALLY_DOWNSCALE_SPV"
+          spirv-val --target-env vulkan1.0 "$ALLY_DOWNSCALE_SPV"
           export RIFE_SPV_DIR="$RUNNER_TEMP/ally-rife-shaders"
           python3 -B tools/rife-renderer/compile_rife.py --output "$RIFE_SPV_DIR"
           cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/rife-renderer/rife_smoke.c -lvulkan -lm -o "$RUNNER_TEMP/ally-rife-smoke"

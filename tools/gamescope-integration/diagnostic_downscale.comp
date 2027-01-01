@@ -1,0 +1,26 @@
+#version 450
+
+// Four-tap raw BGRA8 model-input resize, diagnostic compute candidate only.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D source_frame;
+layout(std430, set = 0, binding = 1) writeonly buffer PackedFrame {
+    uint bgra[];
+} target;
+
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= 384u || p.y >= 256u)
+        return;
+    const vec2 extent = vec2(384.0, 256.0);
+    vec2 uv = (vec2(p) + vec2(0.5)) / extent;
+    vec2 d = vec2(0.25) / extent;
+    // Same four normalized linear clamp samples as ps_downscale. Explicit
+    // LOD zero because compute has no fragment derivatives (one-mip source).
+    vec4 c = textureLod(source_frame, uv + vec2(-d.x, -d.y), 0.0)
+           + textureLod(source_frame, uv + vec2( d.x, -d.y), 0.0)
+           + textureLod(source_frame, uv + vec2(-d.x,  d.y), 0.0)
+           + textureLod(source_frame, uv + vec2( d.x,  d.y), 0.0);
+    // Sampled B8G8R8A8_UNORM returns logical RGBA. The scalar word becomes
+    // BGRA bytes on little-endian x86-64, as required by the worker wire ABI.
+    target.bgra[p.y * 384u + p.x] = packUnorm4x8(c.bgra * 0.25);
+}
