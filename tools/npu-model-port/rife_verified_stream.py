@@ -224,7 +224,7 @@ class PrivateResultStream:
     Cancellation poisons the seam; caller must terminate that group exactly
     once using admission.terminate_owned_group, not independently poll/wait.
     """
-    def __init__(self,token,child,root,report,generation,fd,receipt_fd):
+    def __init__(self,token,child,root,report,generation,fd,receipt_fd,cancel_pending=None):
         # Internal factory only; no accidental direct unadmitted construction.
         if token is not _OPEN_TOKEN:
             raise ValueError("Use admitted private stream factory")
@@ -234,6 +234,10 @@ class PrivateResultStream:
         self.generation=generation
         self.fd=fd
         self.receipt_fd=receipt_fd
+        # Optional trusted private transport readiness probe. It can only
+        # reject a publication, not authorize one. It must not acquire any
+        # cancellation/gate lock or call gate.cancel: invoked with gate.lock.
+        self.cancel_pending=cancel_pending
         self.lock=threading.Lock()
         self.active=None
         self.poisoned=False
@@ -244,16 +248,18 @@ class PrivateResultStream:
         self.count=0
 
     @classmethod
-    def open(cls,child,root,model,compile_timeout,generation,fd,receipt_fd):
+    def open(cls,child,root,model,compile_timeout,generation,fd,receipt_fd,*,cancel_pending=None):
         if type(generation) is not int or not 0<generation<U64:
             raise ValueError("Invalid source generation")
         if type(compile_timeout) is not int or not 1<=compile_timeout<=3600:
             raise ValueError("Invalid compile timeout")
+        if cancel_pending is not None and not callable(cancel_pending):
+            raise ValueError("Invalid private cancellation probe")
         fd,receipt_fd=private_writers(fd,receipt_fd,child)
         try:
             report=stream.open_admitted(child,root,model,compile_timeout)
             digest(report["report_sha256"])
-            return cls(_OPEN_TOKEN,child,root,report,generation,fd,receipt_fd)
+            return cls(_OPEN_TOKEN,child,root,report,generation,fd,receipt_fd,cancel_pending)
         except BaseException:
             try:
                 os.close(fd)
@@ -263,7 +269,8 @@ class PrivateResultStream:
 
     def _live(self,key):
         with self.lock:
-            if self.poisoned or self.active!=key or self.fd is None or self.receipt_fd is None:
+            if (self.poisoned or self.active!=key or self.fd is None or self.receipt_fd is None
+                    or (self.cancel_pending is not None and self.cancel_pending())):
                 raise RuntimeError("Canceled or stale pair")
         key.validate()
 
@@ -323,6 +330,12 @@ class PrivateResultStream:
                 if self.poisoned or self.active!=key or self.receipt_fd is None:
                     raise RuntimeError("Canceled private receipt")
                 key.validate()
+                # Monitor scheduling alone is insufficient: reject a readable
+                # cancellation pipe immediately at the receipt commit boundary.
+                # This cannot make independent pipe operations atomic; the
+                # controller must still invalidate its own current token.
+                if self.cancel_pending is not None and self.cancel_pending():
+                    raise RuntimeError("Pending private cancellation")
                 try:
                     written=os.write(self.receipt_fd,receipt)
                 except BlockingIOError:
