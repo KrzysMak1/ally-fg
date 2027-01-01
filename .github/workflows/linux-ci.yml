@@ -167,6 +167,8 @@ jobs:
           lib=$(find "$RUNNER_TEMP/ally-test-python" -type f -name 'libonnxruntime.so.1.32.0' -print -quit)
           test -f "$lib"
           bash tools/npu-model-port/test_ort_run_profile_probe.sh "$headers" "$lib"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -isystem "$headers" tools/npu-model-port/test_ort_run_lifecycle.c -ldl -o "$RUNNER_TEMP/ort-run-lifecycle"
+          python3 -B tools/npu-model-port/test_ort_run_lifecycle.py --binary "$RUNNER_TEMP/ort-run-lifecycle" --trusted-generic-cpu-library "$lib"
 
   gamescope-source-tests:
     runs-on: ubuntu-latest
@@ -220,6 +222,8 @@ jobs:
           "$dir/identity"
           g++ "${flags[@]}" tools/gamescope-integration/test_present_clock.cpp -o "$dir/clock-admission"
           "$dir/clock-admission"
+          g++ "${flags[@]}" tools/gamescope-integration/test_real_lookahead.cpp -o "$dir/real-lookahead"
+          "$dir/real-lookahead"
           g++ "${flags[@]}" -I "$dir" $(pkg-config --cflags wayland-client wayland-server) \
             tools/gamescope-integration/test_wayland_feedback_destroy.cpp "$dir/presentation-time.o" \
             $(pkg-config --libs wayland-client wayland-server) -o "$dir/lifetime"
