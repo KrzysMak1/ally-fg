@@ -1,0 +1,473 @@
+diff --git a/src/AllyFG/drm_passive_relay.hpp b/src/AllyFG/drm_passive_relay.hpp
+new file mode 100644
+index 0000000..508ed4d
+--- /dev/null
++++ b/src/AllyFG/drm_passive_relay.hpp
+@@ -0,0 +1,127 @@
++#pragma once
++#include "drm_request_correlation.hpp"
++#include <array>
++#include <atomic>
++#include <cerrno>
++#include <limits>
++#include <type_traits>
++
++namespace allyfg::gamescope_integration {
++// Passive correlation only. Stock user_data is copied into fixed immutable
++// per-request storage; no FB references, queue/wait/submit, timing, or
++// permission to insert M. Actual integration must keep the relay at process
++// lifetime and never reuse these addresses, including after refused ioctl.
++template<class StockContext> class DrmPassiveRelay {
++    enum class EventState:unsigned {Empty,Writing,Ready,Consumed};
++public:
++    static constexpr unsigned capacity=16;
++    struct Context {
++        StockContext stock{}; // actual stock fields, preserved unmodified
++        DrmRequestIdentity identity{};
++        int fd=-1;
++    private:
++        friend class DrmPassiveRelay;
++        DrmPageflipObservation event{};
++        std::atomic<EventState> state{EventState::Empty};
++        std::atomic<bool> refused{false};
++        std::atomic<bool>* fault=nullptr;
++    };
++    DrmPassiveRelay()=default;
++    DrmPassiveRelay(const DrmPassiveRelay&)=delete;
++    DrmPassiveRelay& operator=(const DrmPassiveRelay&)=delete;
++    // Owner thread only. Stop permanently at any unobserved request or
++    // topology/FD change after first admission; never reset/rearm.
++    Context* begin(DrmRequestDomain domain,int fd,uint64_t generation,uint64_t frame,uint32_t fb,
++                   const StockContext& stock) noexcept {
++        static_assert(std::is_nothrow_copy_assignable_v<StockContext>);
++        started_.store(true);
++        poll();
++        if(fault_.load()||transitions_.load()||fd<0||!generation||!frame||!fb||used_>=capacity){invalidate();return nullptr;}
++        if(!ledger_){ledger_.emplace(domain);fd_=fd;domain_=domain;}
++        if(fd!=fd_||domain!=domain_||active_){invalidate();return nullptr;}
++        DrmRequestIdentity identity{domain,uint64_t(used_)+1,generation,frame,fb,DrmRequestKind::Real};
++        if(!ledger_->begin(identity)){invalidate();return nullptr;}
++        auto& context=contexts_[used_++];context.stock=stock;context.identity=identity;context.fd=fd;context.fault=&fault_;
++        active_=&context;
++        if(fault_.load()||transitions_.load()){invalidate();return nullptr;}
++        return active_;
++    }
++    // Actual event thread. No allocation, locks, waiting, callback to stock,
++    // pointer to current connector or mutation of stock count. The immutable
++    // context itself supplies exact epoch/cookie; raw fd/crtc are checked.
++    static void event(Context* c,int fd,uint32_t seq,uint32_t sec,uint32_t usec,uint32_t crtc) noexcept {
++        if(!c||!c->fault)return;
++        if(c->fault->load()||fd!=c->fd||crtc!=c->identity.domain.crtc||usec>=1'000'000u||c->refused.load()){
++            c->fault->store(true);return;
++        }
++        EventState expected=EventState::Empty;
++        if(!c->state.compare_exchange_strong(expected,EventState::Writing)){c->fault->store(true);return;}
++        c->event={c->identity.domain,c->identity.cookie,crtc,seq,sec,usec};
++        c->state.store(EventState::Ready);
++        // Refusal can race a callback which already passed its first check.
++        if(c->refused.load())c->fault->store(true);
++    }
++    // Owner immediately after actual ioctl. Only known stock refusal codes
++    // prove no successful kernel acceptance; any other failure quarantines.
++    void ioctl_result(Context* c,int ret) noexcept {
++        if(!c)return;
++        if(c!=active_||!ledger_){invalidate();return;}
++        poll();if(fault_.load()||c!=active_)return;
++        const auto outcome=ret==0?DrmIoctlOutcome::Accepted:
++            (ret==-EBUSY||ret==-EACCES)?DrmIoctlOutcome::RefusedNoKernelOwnership:DrmIoctlOutcome::Unknown;
++        if(outcome==DrmIoctlOutcome::RefusedNoKernelOwnership)c->refused.store(true);
++        apply(ledger_->ioctl_result(c->identity,outcome));
++        poll();
++    }
++    // Owner, after stock wait or before next begin. At most one event is
++    // relayed; no spin or timeout. Writing remains outstanding until a
++    // later poll; stock is never blocked by this helper.
++    void poll() noexcept {
++        if(fault_.load()){if(ledger_)ledger_->stop_uncertain();return;}
++        if(!active_||!ledger_)return;
++        auto* c=active_;
++        if(c->state.load()!=EventState::Ready)return;
++        const auto event=c->event;c->state.store(EventState::Consumed);
++        apply(ledger_->pageflip(event));
++    }
++    void invalidate() noexcept {fault_.store(true);} // any thread; owner observes
++    void invalidate_if_started() noexcept {if(started_.load())invalidate();}
++    // Topology/FD/mode changes can race first admission. Bracket every
++    // actual transition; no spinning, saturating failure stops forever.
++    bool begin_transition() noexcept {
++        auto old=transitions_.load();
++        if(old==std::numeric_limits<unsigned>::max()||!transitions_.compare_exchange_strong(old,old+1)){
++            invalidate();return false;
++        }
++        invalidate_if_started();return true;
++    }
++    void end_transition(bool counted) noexcept {
++        invalidate_if_started();
++        if(counted){
++            auto old=transitions_.load();
++            if(!old||!transitions_.compare_exchange_strong(old,old-1))invalidate();
++        }
++        invalidate_if_started();
++    }
++
++    bool started() const noexcept {return started_.load();}
++    bool stopped() const noexcept {return fault_.load();}
++    unsigned observed() const noexcept {return observed_;} // owner only
++    unsigned refused() const noexcept {return refused_;}   // owner only
++    unsigned used() const noexcept {return used_;}
++private:
++    void apply(DrmCorrelation result) noexcept {
++        if(result.state==DrmCorrelationState::Quarantined){invalidate();return;}
++        if(result.state==DrmCorrelationState::Matched){++observed_;active_=nullptr;}
++        if(result.state==DrmCorrelationState::Refused){++refused_;active_=nullptr;}
++    }
++    static_assert(std::atomic<EventState>::is_always_lock_free&&std::atomic<bool>::is_always_lock_free&&std::atomic<unsigned>::is_always_lock_free);
++    std::array<Context,capacity> contexts_{};
++    std::optional<DrmRequestCorrelation> ledger_;
++    DrmRequestDomain domain_{};int fd_=-1;
++    Context* active_=nullptr;
++    unsigned used_=0,observed_=0,refused_=0;
++    std::atomic<bool> fault_{false},started_{false};
++    std::atomic<unsigned> transitions_{0};
++};
++}
+diff --git a/src/AllyFG/drm_request_correlation.hpp b/src/AllyFG/drm_request_correlation.hpp
+new file mode 100644
+index 0000000..268a63a
+--- /dev/null
++++ b/src/AllyFG/drm_request_correlation.hpp
+@@ -0,0 +1,121 @@
++#pragma once
++#include <array>
++#include <cstdint>
++#include <cstddef>
++#include <optional>
++
++namespace allyfg::gamescope_integration {
++// Prospective DRM owner metadata, NOT stock m_uQueuedPresents or a raw
++// ring-context address. The backend must allocate a process-unique cookie
++// and keep its immutable callback context alive through actual retirement.
++struct DrmRequestDomain {
++    uint64_t fd_epoch=0,connector_epoch=0;
++    uint32_t connector=0,crtc=0;
++    friend bool operator==(const DrmRequestDomain&,const DrmRequestDomain&)=default;
++};
++enum class DrmRequestKind {Real,Generated};
++struct DrmRequestIdentity {
++    DrmRequestDomain domain{};
++    uint64_t cookie=0,source_generation=0,frame_identity=0;
++    uint32_t framebuffer=0;
++    DrmRequestKind kind=DrmRequestKind::Real;
++    friend bool operator==(const DrmRequestIdentity&,const DrmRequestIdentity&)=default;
++};
++struct DrmPageflipObservation {
++    DrmRequestDomain domain{}; // immutable fd/context domain, not current connector
++    uint64_t cookie=0;
++    uint32_t crtc=0,sequence=0,sec=0,usec=0; // actual handler args; sequence may wrap
++    friend bool operator==(const DrmPageflipObservation&,const DrmPageflipObservation&)=default;
++};
++enum class DrmIoctlOutcome {Accepted,RefusedNoKernelOwnership,Unknown};
++enum class DrmCorrelationState {Ignored,Waiting,Refused,Matched,Quarantined};
++struct DrmCorrelation {
++    DrmCorrelationState state=DrmCorrelationState::Ignored;
++    std::optional<DrmRequestIdentity> visible,previous;
++    // Pure correlation, not authority to submit M, hold B, or free an FB.
++};
++// One serialized control owner of actual request contexts, NOT event ISR
++// or an implementation of a backend. Exactly one pending request and one
++// last visible identity. A kernel event can precede ioctl return. No
++// generated/real sequencing authority, clock conversion, waits or IO.
++class DrmRequestCorrelation {
++public:
++    explicit DrmRequestCorrelation(DrmRequestDomain domain) noexcept:domain_(domain){
++        if(!domain.fd_epoch||!domain.connector_epoch||!domain.connector||!domain.crtc)faulted_=true;
++    }
++    DrmRequestCorrelation(const DrmRequestCorrelation&)=delete;
++    DrmRequestCorrelation& operator=(const DrmRequestCorrelation&)=delete;
++    bool begin(DrmRequestIdentity id) noexcept {
++        if(faulted_||stopped_||pending_||id.domain!=domain_||!id.cookie||id.cookie<=watermark_||
++           !id.source_generation||!id.frame_identity||!id.framebuffer||
++           (id.kind!=DrmRequestKind::Real&&id.kind!=DrmRequestKind::Generated))return false;
++        watermark_=id.cookie;pending_=Pending{id,false,{}};return true;
++    }
++    DrmCorrelation ioctl_result(DrmRequestIdentity id,DrmIoctlOutcome outcome) noexcept {
++        if(faulted_)return quarantine();
++        if(pending_&&id.cookie==pending_->id.cookie&&pending_->id!=id)return quarantine();
++        if(!pending_||pending_->id!=id){
++            const auto* old=resolved(id.cookie);
++            return old&&old->id==id&&old->outcome==outcome?DrmCorrelation{}:quarantine();
++        }
++        if(pending_->accepted||outcome==DrmIoctlOutcome::Unknown)return quarantine();
++        if(outcome==DrmIoctlOutcome::RefusedNoKernelOwnership){
++            // An event alongside a supposedly rejected request contradicts
++            // the owner's ownership evidence. Retain all identities.
++            if(pending_->event)return quarantine();
++            remember({id,outcome,{}});pending_.reset();return {DrmCorrelationState::Refused,{},{}};
++        }
++        if(outcome!=DrmIoctlOutcome::Accepted)return quarantine();
++        pending_->accepted=true;return match_if_complete();
++    }
++    DrmCorrelation pageflip(DrmPageflipObservation event) noexcept {
++        if(faulted_)return quarantine();
++        if(pending_&&event.cookie==pending_->id.cookie&&event.domain!=domain_)return quarantine();
++        if(!pending_||event.cookie!=pending_->id.cookie||event.domain!=domain_){
++            const auto* old=resolved(event.cookie);
++            return old&&old->outcome==DrmIoctlOutcome::Accepted&&old->event&&*old->event==event?DrmCorrelation{}:quarantine();
++        }
++        if(event.crtc!=domain_.crtc||event.usec>=1'000'000u)return quarantine();
++        if(pending_->event){
++            // Duplicate identical event cannot publish/retire twice. A
++            // contradictory event for the same live cookie is a fault.
++            return *pending_->event==event?DrmCorrelation{DrmCorrelationState::Waiting,{},{}}:quarantine();
++        }
++        pending_->event=event;return match_if_complete();
++    }
++    // No reliable teardown ownership release follows from a new connector,
++    // hotplug or timeout. Never rearm this ledger in another epoch.
++    void stop_uncertain() noexcept {stopped_=true;faulted_=true;}
++    bool faulted() const noexcept {return faulted_;}
++    std::optional<DrmRequestIdentity> visible() const noexcept {return visible_?std::optional<DrmRequestIdentity>{visible_->id}:std::nullopt;}
++    std::optional<DrmRequestIdentity> pending() const noexcept {return pending_?std::optional<DrmRequestIdentity>{pending_->id}:std::nullopt;}
++private:
++    struct Pending {DrmRequestIdentity id;bool accepted=false;std::optional<DrmPageflipObservation> event;};
++    DrmCorrelation quarantine() noexcept {faulted_=true;return {DrmCorrelationState::Quarantined,{},{}};}
++    struct Resolved {DrmRequestIdentity id;DrmIoctlOutcome outcome;std::optional<DrmPageflipObservation> event;};
++    const Resolved* resolved(uint64_t cookie) const noexcept {
++        // Current visible evidence remains exact even if refusal history
++        // later overwrites its ring entry. No numeric watermark inference.
++        if(visible_&&visible_->id.cookie==cookie)return &*visible_;
++        for(const auto& item:history_)if(item&&item->id.cookie==cookie)return &*item;
++        return nullptr;
++    }
++    void remember(Resolved record) noexcept {
++        history_[next_history_]=record;next_history_=(next_history_+1)%history_.size();
++    }
++    DrmCorrelation match_if_complete() noexcept {
++        if(!pending_->accepted||!pending_->event)return {DrmCorrelationState::Waiting,{},{}};
++        const auto previous=visible();
++        visible_=Resolved{pending_->id,DrmIoctlOutcome::Accepted,pending_->event};
++        remember(*visible_);pending_.reset();
++        return {DrmCorrelationState::Matched,visible(),previous};
++    }
++    const DrmRequestDomain domain_;
++    uint64_t watermark_=0;
++    std::optional<Pending> pending_;
++    std::optional<Resolved> visible_;
++    std::array<std::optional<Resolved>,16> history_{};
++    std::size_t next_history_=0;
++    bool stopped_=false,faulted_=false;
++};
++}
+diff --git a/src/Backends/DRMBackend.cpp b/src/Backends/DRMBackend.cpp
+index e88a4aa..037ed71 100644
+--- a/src/Backends/DRMBackend.cpp
++++ b/src/Backends/DRMBackend.cpp
+@@ -45,6 +45,10 @@
+ #include "mode_list_file.h"
+ #include "modegen.hpp"
+ #include "rendervulkan.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++#include <cstdlib>
++#include "AllyFG/drm_passive_relay.hpp"
++#endif
+ #include "steamcompmgr.hpp"
+ #include "vblankmanager.hpp"
+ #include "wlserver.hpp"
+@@ -705,7 +709,47 @@ extern bool g_bDebugLayers;
+ struct DRMPresentCtx
+ {
+ 	uint64_t ulPendingFlipCount = 0;
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	std::atomic<void*> allyPassive{nullptr};
++	DRMPresentCtx() = default;
++	DRMPresentCtx(const DRMPresentCtx&) = delete;
++	DRMPresentCtx& operator=(const DRMPresentCtx& other) noexcept
++	{
++		ulPendingFlipCount=other.ulPendingFlipCount;
++		allyPassive.store(nullptr,std::memory_order_relaxed);
++		return *this;
++	}
++#endif
+ };
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++// Diagnostic only. Static process-lifetime contexts are never recycled.
++using AllyDrmPassive = allyfg::gamescope_integration::DrmPassiveRelay<DRMPresentCtx>;
++static AllyDrmPassive g_AllyDrmPassive;
++static std::atomic<uint64_t> g_AllyDrmFdEpoch{0},g_AllyDrmConnectorEpoch{0};
++static bool ally_drm_passive_enabled()
++{
++	static const bool enabled=[] {const char* v=std::getenv("ALLYFG_DRM_PASSIVE_CORRELATION");return v&&std::strcmp(v,"1")==0;}();
++	return enabled;
++}
++static void ally_drm_passive_epoch(std::atomic<uint64_t>& epoch)
++{
++	if(!ally_drm_passive_enabled())return;
++	g_AllyDrmPassive.invalidate_if_started();
++	auto old=epoch.load();
++	if(old==UINT64_MAX||!epoch.compare_exchange_strong(old,old+1))g_AllyDrmPassive.invalidate();
++	g_AllyDrmPassive.invalidate_if_started();
++}
++struct AllyDrmPassiveTransition
++{
++	bool enabled=false,counted=false;
++	explicit AllyDrmPassiveTransition(std::atomic<uint64_t>& epoch)
++	{
++		enabled=ally_drm_passive_enabled();
++		if(enabled){counted=g_AllyDrmPassive.begin_transition();ally_drm_passive_epoch(epoch);}
++	}
++	~AllyDrmPassiveTransition(){if(enabled)g_AllyDrmPassive.end_transition(counted);}
++};
++#endif
+ 
+ extern gamescope::ConVar<bool> cv_composite_force;
+ extern bool g_bColorSliderInUse;
+@@ -922,6 +966,10 @@ extern std::atomic<uint32_t> g_uScanoutRefreshmHz;
+ static void page_flip_handler(int fd, unsigned int frame, unsigned int sec, unsigned int usec, unsigned int crtc_id, void *data)
+ {
+ 	DRMPresentCtx *pCtx = reinterpret_cast<DRMPresentCtx *>( data );
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	if(auto* passive=pCtx->allyPassive.load(std::memory_order_acquire))
++		AllyDrmPassive::event(static_cast<AllyDrmPassive::Context*>(passive),fd,frame,sec,usec,crtc_id);
++#endif
+ 
+ 	// Make this const when we move into CDRMBackend.
+ 	if ( g_DRM.pConnector )
+@@ -1024,6 +1072,9 @@ void flip_handler_thread_run(void)
+ 
+ static bool refresh_state( drm_t *drm )
+ {
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	AllyDrmPassiveTransition allyTransition(g_AllyDrmConnectorEpoch);
++#endif
+ 	drmModeRes *pResources = drmModeGetResources( drm->fd );
+ 	if ( pResources == nullptr )
+ 	{
+@@ -1711,6 +1762,9 @@ bool init_drm(struct drm_t *drm, int width, int height, int refresh)
+ 		drm_log.infof("warning: picking an arbitrary DRM device");
+ 	}
+ 
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	AllyDrmPassiveTransition allyTransition(g_AllyDrmFdEpoch);
++#endif
+ 	drm->fd = wlsession_open_kms( drm->device_name );
+ 	if ( drm->fd < 0 )
+ 	{
+@@ -1939,6 +1993,9 @@ static void drm_update_screen_disabled( struct drm_t *drm )
+ 
+ void finish_drm(struct drm_t *drm)
+ {
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	AllyDrmPassiveTransition allyTransition(g_AllyDrmFdEpoch);
++#endif
+ 	// Disable all connectors, CRTCs and planes. This is necessary to leave a
+ 	// clean KMS state behind. Some other KMS clients might not support all of
+ 	// the properties we use, e.g. "rotation" and Xorg don't play well
+@@ -4630,6 +4687,9 @@ bool drm_poll_state( struct drm_t *drm )
+ 
+ static bool drm_set_crtc( struct drm_t *drm, gamescope::CDRMCRTC *pCRTC )
+ {
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	AllyDrmPassiveTransition allyTransition(g_AllyDrmConnectorEpoch);
++#endif
+ 	drm->pCRTC = pCRTC;
+ 	drm->needs_modeset = true;
+ 
+@@ -4659,6 +4719,9 @@ static bool drm_set_crtc( struct drm_t *drm, gamescope::CDRMCRTC *pCRTC )
+ 
+ bool drm_set_connector( struct drm_t *drm, gamescope::CDRMConnector *conn )
+ {
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	AllyDrmPassiveTransition allyTransition(g_AllyDrmConnectorEpoch);
++#endif
+ 	drm_log.infof("selecting connector %s", conn->GetName());
+ 
+ 	gamescope::CDRMCRTC *pCRTC = find_crtc_for_connector(drm, conn);
+@@ -4685,6 +4748,9 @@ bool drm_set_connector( struct drm_t *drm, gamescope::CDRMConnector *conn )
+ 
+ static void drm_unset_connector( struct drm_t *drm )
+ {
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	AllyDrmPassiveTransition allyTransition(g_AllyDrmConnectorEpoch);
++#endif
+ 	drm->pCRTC = nullptr;
+ 	drm->pPrimaryPlane = nullptr;
+ 
+@@ -4851,6 +4917,9 @@ static uint64_t drm_plane_supported_rotations( struct drm_t *drm, gamescope::CDR
+ 
+ bool drm_set_mode( struct drm_t *drm, const drmModeModeInfo *mode )
+ {
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++	AllyDrmPassiveTransition allyTransition(g_AllyDrmConnectorEpoch);
++#endif
+ 	if (!drm->pConnector || !drm->pConnector->GetModeConnector())
+ 		return false;
+ 
+@@ -5466,6 +5535,9 @@ namespace gamescope
+ 
+ 		virtual void DirtyState( bool bForce, bool bForceModeset ) override
+ 		{
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++			AllyDrmPassiveTransition allyTransition(g_AllyDrmConnectorEpoch);
++#endif
+ 			if ( bForceModeset )
+ 				g_DRM.needs_modeset = true;
+ 			g_DRM.out_of_date = std::max<int>( g_DRM.out_of_date, bForce ? 2 : 1 );
+@@ -5674,6 +5746,11 @@ namespace gamescope
+ 
+ 			bool isPageFlip = drm->flags & DRM_MODE_PAGE_FLIP_EVENT;
+ 			uint32_t uNewPendingFlipCount = 0;
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++			uint32_t allyFb=0;
++			if(ally_drm_passive_enabled()&&drm->m_FbIdsInRequest.size()==1&&drm->m_FbIdsInRequest.front())
++				allyFb=static_cast<gamescope::CDRMFb*>(drm->m_FbIdsInRequest.front().get())->GetFbId();
++#endif
+ 
+ 			if ( isPageFlip )
+ 			{
+@@ -5696,7 +5773,36 @@ namespace gamescope
+ 			drm_log.debugf("flip commit %" PRIu64, (uint64_t)g_DRM.pConnector->PresentationFeedback().m_uQueuedPresents);
+ 			gpuvis_trace_printf( "flip commit %" PRIu64, (uint64_t)g_DRM.pConnector->PresentationFeedback().m_uQueuedPresents );
+ 
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++			AllyDrmPassive::Context* allyContext=nullptr;
++			if(ally_drm_passive_enabled())
++			{
++				using namespace allyfg::gamescope_integration;
++				const auto& source=pFrameInfo->allyFgBase.rife;
++				const auto current=rife_capture_epoch_tracker().current();
++				if(isPageFlip&&!(drm->flags&DRM_MODE_ATOMIC_ALLOW_MODESET)&&!drm->paused.load()&&!drm->out_of_date.load()&&!drm->needs_modeset.load()&&
++				   drm->pConnector&&drm->pCRTC&&allyFb&&source&&source.real.from_real_surface&&source.real.done&&!source.real.abandoned&&source.real.base_plane&&
++				   current&&*current==RifeCurrentStamp{source.generation,source.revocation,source.real.commit_id,source.real.ready_ns,source.observed_serial})
++				{
++					allyContext=g_AllyDrmPassive.begin({g_AllyDrmFdEpoch.load(),g_AllyDrmConnectorEpoch.load(),drm->pConnector->GetObjectId(),drm->pCRTC->GetObjectId()},
++						drm->fd,source.generation,source.real.commit_id,allyFb,m_PresentCtxs[uCurrentPresentCtx]);
++					if(allyContext)
++					{
++						allyContext->stock.allyPassive.store(allyContext,std::memory_order_release);
++						if(g_AllyDrmPassive.stopped()||g_AllyDrmFdEpoch.load()!=allyContext->identity.domain.fd_epoch||
++						   g_AllyDrmConnectorEpoch.load()!=allyContext->identity.domain.connector_epoch)
++						{
++							g_AllyDrmPassive.invalidate();allyContext=nullptr;
++						}
++					}
++				}
++				else g_AllyDrmPassive.invalidate_if_started();
++			}
++			ret = drmModeAtomicCommit(drm->fd, drm->req, drm->flags, allyContext?&allyContext->stock:&m_PresentCtxs[uCurrentPresentCtx] );
++			if(allyContext)g_AllyDrmPassive.ioctl_result(allyContext,ret);
++#else
+ 			ret = drmModeAtomicCommit(drm->fd, drm->req, drm->flags, &m_PresentCtxs[uCurrentPresentCtx] );
++#endif
+ 			if ( ret != 0 )
+ 			{
+ 				drm_log.errorf_errno( "flip error" );
+@@ -5777,6 +5883,9 @@ namespace gamescope
+ 				// Wait for bPendingFlip to change from true -> false.
+ 				drm->uPendingFlipCount.wait( uNewPendingFlipCount );
+ 				assert( drm->uPendingFlipCount == 0 );
++#ifdef ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT
++				if(allyContext)g_AllyDrmPassive.poll();
++#endif
+ 			}
+ 
+ 			return ret;
