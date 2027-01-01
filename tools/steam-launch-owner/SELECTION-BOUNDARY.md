@@ -110,7 +110,7 @@ are not substitute evidence for it.
 through `SelectionBoundary.use(stamp, action)`. Within the held lease it
 checks exact launch/source, preference revision and directory, lock and
 settings file identities; publishes a bounded versioned diagnostic with
-boot/time, immutable session/launch epoch/AppID and all activation,
+boot/time and exact Linux time-namespace NSFS device/inode, immutable session/launch epoch/AppID and all activation,
 physical NPU and generated-present flags false. The phase is a review
 hint, not success. Diagnostic I/O failure does not poison the independent
 owner boundary. A failed post-write current check invalidates the exact
@@ -126,3 +126,5 @@ only a recent matching report, never current FG readiness. Tests extend
 the neutral exact boundary fixture for publication, forged stamps,
 same-AppID relaunch, lock identity/contention, I/O failure and post-write
 revocation.
+
+Diagnostic freshness requires the actual `/proc/self/ns/time` descriptor (`NS_GET_NSTYPE` must be `CLONE_NEWTIME`), sampled unchanged around `CLOCK_MONOTONIC`. Missing or changed namespace or legacy diagnostic schema v1 suppresses the diagnostic; no same-boot-only fallback. Namespace identity is never exposed in the RPC projection. This is a local clock-domain check, not source or hardware attestation.
