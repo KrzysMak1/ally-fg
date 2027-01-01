@@ -3,6 +3,20 @@
 # No install, application launch, real device, NPU, secrets, or GPU required.
 set -euo pipefail
 
+profile=stage9
+if (( $# != 0 )); then
+    [[ $# == 2 && $1 == --profile ]] || { echo 'HOLD: use --profile PROFILE' >&2; exit 2; }
+    profile=$2
+fi
+case "$profile" in
+    stage9|viewport-metadata-only|drm-passive-macro-only) ;;
+    *) echo 'HOLD: unsupported Gamescope compile profile' >&2; exit 2 ;;
+esac
+profile_meson_args=()
+if [[ $profile == drm-passive-macro-only ]]; then
+    profile_meson_args+=('-Dcpp_args=-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT')
+fi
+
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 integration="$root/tools/gamescope-integration"
 pin=7b1e43e0d713808195b561b1544a9c37ad6ad2a0
@@ -34,6 +48,7 @@ printf 'Ally-FG commit: '
 # The container checkout may belong to the runner UID; scope trust to this path only.
 git -c safe.directory="$root" -C "$root" rev-parse HEAD
 printf 'Gamescope commit: %s\n' "$pin"
+printf 'Gamescope compile profile: %s\n' "$profile"
 gcc --version | head -n 1
 g++ --version | head -n 1
 meson --version
@@ -126,6 +141,13 @@ done
 cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
 cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
 cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
+# Independent profiles never combine overlays and leave Stage9 default unchanged.
+if [[ $profile != stage9 ]]; then
+    bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree"
+    cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
+    cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
+    cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
+fi
 git -C "$source_tree" diff --check
 git -C "$source_tree" diff --stat
 
@@ -153,7 +175,11 @@ CC=gcc CXX=g++ meson setup "$build_tree" "$source_tree" \
     -Denable_gamescope=true -Denable_gamescope_wsi_layer=true \
     -Denable_tests=false -Dbenchmark=disabled \
     -Dforce_fallback_for=libliftoff,vkroots,wlroots-0.20,libdisplay-info \
+    "${profile_meson_args[@]}" \
     2>&1 | tee "$logs/setup.log"
+if [[ $profile != stage9 ]]; then
+    python3 "$integration/verify-gamescope-compile-profile.py" "$profile" "$source_tree" "$build_tree"
+fi
 meson configure "$build_tree"
 meson compile -C "$build_tree" -j2 2>&1 | tee "$logs/compile.log"
 # Meson's real shader generator must produce both exact named headers.
@@ -170,4 +196,8 @@ test -s "$build_tree/src/gamescope"
 file "$build_tree/src/gamescope"
 sha256sum "$build_tree/src/gamescope"
 df -h "$work"
-printf 'PASS: full pinned Gamescope no-VR source compile only. No installation or runtime qualification.\n'
+if [[ $profile == stage9 ]]; then
+    printf 'PASS: full pinned Gamescope no-VR source compile only. No installation or runtime qualification.\n'
+else
+    printf 'PASS: full pinned Gamescope no-VR %s source compile only. No installation or runtime qualification.\n' "$profile"
+fi

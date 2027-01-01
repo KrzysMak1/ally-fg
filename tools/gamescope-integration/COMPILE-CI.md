@@ -167,3 +167,34 @@ It requires sufficient disk and network access. The workflow does not
 test actual display, NPU, release timeline lifetimes, or scanout. A
 subsequent nested compositor run with validation layers and controlled
 explicit-sync frames is an independent gate. See [STOCK-SNAPSHOT.md](STOCK-SNAPSHOT.md).
+
+## Independent experimental overlay compile matrix (runtime still HOLD)
+
+The existing unqualified invocation and `--profile stage9` both retain
+exact Stage0–9. The separate public-only
+[experimental overlay compile workflow](../../.github/workflows/gamescope-experimental-compile.yml)
+uses the same pinned upstream source/dependencies, separate no-VR builds,
+no install/launch or artifact upload, fail-fast disabled and two independent
+profiles. Its main-push paths are limited to the exact experimental
+patch/header/profile scripts and workflow, or manual dispatch. The overlays
+are never combined and neither changes the default Stage9 build.
+
+- `--profile viewport-metadata-only`: after Stage0–9, check exact overlay
+  SHA-256 `49500395e267a845e6672efbaf10a44f7b806a6acb048aea342e6003090291fe`,
+  apply and compare embedded metadata header. No viewport sampling, global
+  advertisement or production activation.
+- `--profile drm-passive-macro-only`: after Stage0–9, check exact overlay
+  SHA-256 `c8133ca7b3e8080eafaadd30d1d2beff7929b3ba72f8f471165437e6bd880beb`,
+  apply and compare both embedded headers. Meson's built-in `cpp_args`
+  adds `-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT` **only** for this build;
+  the actual generated `DRMBackend.cpp` compilation command must contain
+  exactly that macro and no conflicting form. The viewport profile must
+  have none. This is a compile-only test of the previously guarded
+  experimental source, not a launch or runtime environment opt-in.
+
+Both recheck the Stage8 stamp and exact shaders; an unknown profile,
+wrong overlay digest/header or actual compiler macro mismatch is HOLD.
+The workflow does not claim either compile has succeeded until hosted
+Meson actually links the real executable and prints its hash. Source
+application/static tests are distinct from hosted full compile and actual
+driver/Steam/NPU/presentation qualification.
