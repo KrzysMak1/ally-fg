@@ -190,6 +190,9 @@ jobs:
           export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
           export ALLY_RIFE_INPUT_FIXTURE="$dir/rife-input-fixture" ALLY_RIFE_INPUT_SPV="$dir/rife-input.spv"
           "$RUNNER_TEMP/ally-test-python/bin/python" -B -m unittest discover -s tools/rife-vulkan-input -v
+      - name: Test completed reduced-slot RIFE diagnostic input adapter
+        run: |
+          "$RUNNER_TEMP/ally-test-python/bin/python" -B tools/gamescope-integration/verify_rife_stage4_input.py
       - name: Verify native ORT API surface with generic and neutral mock libraries (no model)
         shell: bash
         run: |
