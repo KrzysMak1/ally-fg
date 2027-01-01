@@ -148,6 +148,20 @@ def check_stage_patch(patch,sha):
         raise ValueError("Stage9 patch differs from qualified exact source")
 
 
+def verify_patch_manifest(profile,patches):
+    # JSON serialization sorts keys; only source replay/log order is ordered.
+    # A retained bundle must still identify the exact complete patch set
+    # for its selected profile, with no omitted or later overlays.
+    expected=patch_sequence(profile)
+    if type(patches) is not dict or set(patches)!=set(expected):
+        raise ValueError("bundle patch identities differ from selected profile")
+    for patch in expected:
+        value=patches[patch]
+        if type(value) is not str or not SHA.fullmatch(value):
+            raise ValueError("invalid bundle patch digest")
+        check_stage_patch(patch,value)
+
+
 def check_patched_source(source,ally,private,expected,log,profile):
     if revision(source)!=UPSTREAM or revision(ally)!=expected:
         raise ValueError("source revision mismatch")
@@ -564,10 +578,7 @@ def verify(path):
     for flag in ("binary_source_attestation","loader_resolution_verified","runtime_verified","model_inference_verified","hardware_verified","installed","activated"):
         if data.get(flag) is not False:raise ValueError("invalid bundle qualification flag")
     if data.get("stage_profile") not in PROFILES:raise ValueError("invalid bundle profile")
-    if data["stage_profile"]=="0-9":
-        patches=data.get("patches")
-        if type(patches) is not dict or patches.get(STAGE9)!=STAGE9_SHA:
-            raise ValueError("missing exact Stage9 patch identity in manifest")
+    verify_patch_manifest(data["stage_profile"],data.get("patches"))
     if "manifest.json" in data["files"]:raise ValueError("manifest self-entry")
     expected=set(data["files"])|{"manifest.json"};found=set()
     expected_dirs=set()
