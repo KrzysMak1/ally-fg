@@ -241,5 +241,7 @@ impl Drop for DiagnosticOwner {
     }
 }
 
+pub mod dual;
+
 #[cfg(test)]
 mod tests;
