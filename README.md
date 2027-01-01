@@ -126,6 +126,10 @@ The original release supplies precompiled ONNX Runtime EPContext model files for
 
 The application source remains MIT-licensed. The v0.5.0 pretrained weights are separately licensed under CC BY-NC 4.0 with attribution; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
+### Steam Gaming Mode / per-game controls (in development)
+
+The [Steam Quick Access preferences backend](tools/steam-decky-plugin/README.md) stores separate AppID preferences (master enable, per-game enable, selected model and the current 2× candidate). The intended frontend is a right-side Quick Access panel in Gaming Mode via Decky. It does not declare a game active or enable capture from a Steam UI selection. The live compositor must independently bind the verified current launch, AppID, window, surface, focus and epoch and must keep ordinary Steam/desktop/other game frames untouched. Physical NPU and actual Quick Access integration are still required; no Decky or Gamescope installation is performed.
+
 ### How Linux performance will be evaluated
 
 - Report captured (real) and presented (including generated) frame rates separately.

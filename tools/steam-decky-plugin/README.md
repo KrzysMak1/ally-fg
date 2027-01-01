@@ -1,0 +1,51 @@
+# Ally-FG Steam Quick Access preferences (development)
+
+This scope is intended for the right-side Quick Access Menu in Steam Gaming
+Mode on CachyOS. It does **not** make Linux frame generation ready or install
+Decky, Steam or Gamescope. The plugin frontend will use the official
+[Decky plugin template](https://github.com/SteamDeckHomebrew/decky-plugin-template)
+API and Decky's local backend RPC, not an unauthenticated network service.
+
+## Backend settings contract
+
+`main.py` is an unprivileged Decky Python backend. It uses only the
+loader-provided user-owned settings directory, a dedicated mode-0700
+subdirectory, mode-0600 settings and lock files, a bounded strict JSON
+schema, nonblocking exclusive lock and atomic, fsynced replacement.
+There is no shell, subprocess, network or live capture invocation.
+
+- `get_status(appid|null)` reads preferences for one exact numeric Steam AppID.
+- `set_game(appid, enabled, multiplier=2, model="rife")` edits one game's
+  saved request. `dualpyr` is a distinct alternative preference; neither model
+  is qualified on physical XDNA yet. Only the implemented 2× candidate is
+  configurable now; other rates are not fabricated.
+- `set_master(enabled, expected_appid|null)` saves the master preference
+  and returns the status for the supplied UI context; it does not approve any
+  active game, and never enables whole-screen capture.
+
+Status distinguishes `settings_appid` from `active_appid`. The latter remains
+null until a separate live owner supplies verified selected source identity;
+NPU is always `unverified`; a requested game is `hold`, not running. Wrong
+AppID, no selected game, or disabled preferences do not authorize a frame.
+`OwnerIntentGate` is a future serialized owner-only exact AppID/window/
+generation/revocation seam, not a Decky RPC or readiness grant. Every live
+source, hardware and presentation gate remains independently mandatory.
+
+This does not install a Decky plugin; the UI and live compositor integration
+are separate work. Desktop Big Picture/Decky compatibility and real Gaming
+Mode on the target handheld still require verification.
+
+## Neutral tests
+
+```sh
+cd tools/steam-decky-plugin
+python3 -B -m unittest -v test_main
+```
+
+Temporary files and a mocked Decky module only; no Steam session, model,
+physical device or compositor capture is accessed.
+
+Changing a preference, including disabling and re-enabling master, does not
+create a new trusted launch or authorize a retained frame. The actual live
+selector must independently revoke epochs on every setting/launch/focus change
+and bind window, surface, geometry and display identity before any capture.
