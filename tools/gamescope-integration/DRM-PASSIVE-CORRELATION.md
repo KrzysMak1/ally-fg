@@ -1,4 +1,4 @@
-# Passive DRM context and bounded event relay (not built or enabled)
+# Passive DRM context and bounded event relay (compile-qualified, inactive)
 
 The [DRM request correlation prerequisite](DRM-REQUEST-CORRELATION.md)
 requires a real immutable request cookie, actual ioctl outcome and exact
@@ -13,16 +13,15 @@ source insertion point and bounded API-shaped owner/relay, not a scheduler.
 
 `gamescope-drm-passive-correlation.patch` applies to the actual pinned
 Stage0–9 source stack, adding only two helper headers and guarded DRM
-source insertions. It is not in the existing compile/apply stack or
-CMake/Meson flags. Every stock addition is behind
+source insertions. It is not in the default Stage0–9 compile/apply stack; a separate
+experimental profile supplies its guarded Meson flag. Every stock addition is behind
 `ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT`; stripping those blocks with the
-macro off recovers the exact original DRM source bytes. The separate
-future experimental build would additionally need
+macro off recovers the exact original DRM source bytes. Any future separately authorized runtime diagnostic would additionally need
 `ALLYFG_DRM_PASSIVE_CORRELATION=1`, actual Stage8 selected real provenance,
 non-modeset pageflip request, unpaused/up-to-date connector, exact current
-source stamp and exactly one ordinary DRM request framebuffer. Do not
-build/enable this mode for actual use before independent full backend
-compile, source review and authorized physical validation. This is not a
+source stamp and exactly one ordinary DRM request framebuffer. Do not enable this mode for actual use without independent source review
+and authorized physical validation. The separate macro-only full build
+has been completed; see below. This is not a
 new public launch setting or a production capability.
 
 For eligible request observation, the **actual** `m_FbIdsInRequest`
@@ -63,8 +62,8 @@ before diagnostic admission does not enable it. Capacity exhaustion does
 not overwrite an already used context. There is no automatic new relay,
 no advancement of an old epoch and no inferred connector/driver authority.
 The epochs are conservative local observation counters, not proof of
-physical connector state or absence of all hardware changes. No actual
-backend TU, runtime topology or real user_data substitution has been
+physical connector state or absence of all hardware changes. The backend translation unit is compile-qualified in the separate macro-on
+profile, but no runtime topology or real user_data substitution has been
 qualified yet.
 
 The event thread receives the actual callback's fd/frame/sec/usec/crtc_id
@@ -113,6 +112,15 @@ publication fixture whose only context publication edge is the atomic
 release/acquire pointer, checks early/late event/acceptance,
 known refusal retaining context, late event fault, mismatched fd, topology
 invalidation including first admission during a transition, no context reuse
-and capacity refusal. Neither a real ioctl,
-actual compositor/backend translation-unit compile, KMS/Wayland event nor
-physical device/driver/NPU is used.
+and capacity refusal. The neutral fixture itself uses neither a real
+ioctl, actual compositor execution, KMS/Wayland event nor physical
+NPU/device/driver.
+
+Separately, the hosted full Arch DRM-passive-macro-only build completed
+718/718 steps at ally-fg `460d8b6aa774eafec209db1407a58b38231de589`, [run 53216233160/job 164796199021](https://github.com/KrzysMak1/ally-fg/actions/runs/53216233160/job/164796199021). The actual compiler argv contained exactly one
+`-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT`; ELF SHA-256
+`ac641989fd88c6690f58d192d3c55b2314de367e04d9cb1d87fc7ddffe42f126`,
+Build ID `a510bbabe8c045c3e02efd2f1d543e1336c2076d`. Both shader headers
+matched standard Stage9; full [compile evidence](COMPILE-CI.md) records
+all three independent builds. No test ran the compositor, enabled the
+runtime diagnostic, issued real KMS ioctls or proved presentation.
