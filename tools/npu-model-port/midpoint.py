@@ -1,10 +1,11 @@
-"""Single-pair Linux qualification adapter. No playback or fallback."""
+"""Bounded Linux qualification adapter. No playback or fallback."""
 import argparse
 from dataclasses import dataclass, field
 import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import struct
 import sys
 from tempfile import TemporaryDirectory
@@ -42,14 +43,16 @@ def exact(stream, count):
     return data
 
 
-def prepare(stream):
-    inputs = {}
-    for key in ("a", "b"):
+MAX_PAIRS = 32
+
+
+def pairs(stream, count):
+    for index in range(count+1):
         magic, w, h, stride, size, pts = HEADER.unpack(exact(stream, HEADER.size))
         if (magic != b"AF01RGBA" or not 2 <= w <= 4096 or not 2 <= h <= 4096
                 or stride != w * 4 or size != h * stride or size > 32 << 20 or pts == 2**64-1):
             raise ValueError("Invalid AF01 header")
-        if key == "a":
+        if index == 0:
             width, height, start = w, h, pts
         elif (width, height) != (w, h) or not 2 <= pts-start <= 250_000_000:
             raise ValueError("Incompatible AF01 pair")
@@ -66,11 +69,38 @@ def prepare(stream):
             return left*(1-dx) + right*dx
 
         rgb = row(j)*(1-dy) + row(np.minimum(j+1, h-1))*dy
-        inputs[key] = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None] / 255).clip(0, 1)
+        current = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None] / 255).clip(0, 1)
         del rgba
-    if stream.read(1):
-        raise ValueError("Expected exactly two AF01 records")
-    return inputs, (w, h, start, pts)
+        if index == count and stream.read(1):
+            raise ValueError("Trailing AF01 data")
+        if index:
+            yield {"a": previous, "b": current}, (w, h, start, pts)
+        previous, start = current, pts
+
+
+def prepare(stream):
+    return next(pairs(stream, 1))
+
+
+def bounded_read(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("Expected bounded regular file")
+        data = f.read(info.st_size+1)
+        if len(data) != info.st_size:
+            raise ValueError("File size changed")
+        return data
+
+
+def evidence(path):
+    def unique(entries):
+        obj = dict(entries)
+        if len(obj) != len(entries):
+            raise ValueError("Ambiguous JSON evidence")
+        return obj
+    return json.loads(bounded_read(path, 16 << 20), object_pairs_hook=unique)
 
 
 def check_report(report):
@@ -91,8 +121,7 @@ def admit(model, root):
         raise RuntimeError("VitisAI unavailable. Refusing inference.")
     if os.getenv("XLNX_ONNX_EP_REPORT_FILE") != REPORT:
         raise RuntimeError("Set XLNX_ONNX_EP_REPORT_FILE=vitisai_ep_report.json before startup")
-    with Path(model).open("rb") as f:
-        data = f.read(64 << 20)
+    data = bounded_read(model, 64 << 20)
     if hashlib.sha256(data).hexdigest() != MODEL:
         raise ValueError("Unreviewed RIFE graph")
     options = ort.SessionOptions()
@@ -114,7 +143,7 @@ def admit(model, root):
     reports = list(root.rglob(REPORT))
     if len(reports) != 1 or reports[0].is_symlink():
         raise RuntimeError("Expected one fresh AMD compiler report")
-    check_report(json.loads(reports[0].read_bytes()))
+    check_report(evidence(reports[0]))
     for values, names in [(session.get_inputs(), [("a", 3), ("b", 3)]),
                           (session.get_outputs(), [("flow", 4), ("mask", 1)])]:
         if [(v.name, v.type, v.shape) for v in values] != [
@@ -134,26 +163,72 @@ def validate(flow, mask):
     flow.flags.writeable = mask.flags.writeable = False
 
 
-def midpoint(model, stream):
+def verify_runs(events, count):
+    check_profile(events)
+    windows, kernels = [], []
+    for event in events:
+        if event.get("cat") == "Session" and event.get("name") == "model_run":
+            target = windows
+        elif event.get("cat") == "Node" and event["name"].endswith("_kernel_time"):
+            target = kernels
+        else:
+            continue
+        start, duration = event.get("ts"), event.get("dur")
+        if (event.get("ph") != "X" or type(start) is not int or start < 0
+                or type(duration) is not int or duration <= 0):
+            raise RuntimeError("Malformed ORT timing evidence")
+        target.append((start, start+duration))
+    windows.sort()
+    if len(windows) != count or any(a[1] > b[0] for a, b in zip(windows, windows[1:])):
+        raise RuntimeError("Missing or overlapping ORT runs")
+    covered = set()
+    for start, end in kernels:
+        for i, (left, right) in enumerate(windows):
+            if left <= start and end <= right:
+                covered.add(i)
+                break
+        else:
+            raise RuntimeError("Kernel outside inference")
+    if len(covered) != count:
+        raise RuntimeError("Missing per-run VitisAI evidence")
+
+
+def midpoints(model, stream, count):
+    """Process count+1 consecutive AF01 frames atomically in one session."""
+    if type(count) is not int or not 1 <= count <= MAX_PAIRS:
+        raise ValueError("Invalid pair count")
+    pending = []
     with TemporaryDirectory(prefix="rife422-") as tmp:
         root = Path(tmp).resolve()
         session = admit(model, root)
-        inputs, meta = prepare(stream)
-        flow, mask = session.run(["flow", "mask"], inputs)
-        profile = Path(session.end_profiling()).resolve()
-        if profile.parent != root:
-            raise RuntimeError("Unexpected profile path")
-        check_profile(json.loads(profile.read_bytes()))
-        validate(flow, mask)
-        del session
-        return MotionV1(*meta, flow, mask)
+        try:
+            try:
+                for inputs, meta in pairs(stream, count):
+                    flow, mask = session.run(["flow", "mask"], inputs)
+                    validate(flow, mask)
+                    pending.append(MotionV1(*meta, flow, mask))
+            finally:
+                profile = Path(session.end_profiling())
+            if profile.parent != root or profile.is_symlink():
+                raise RuntimeError("Unexpected profile path")
+            verify_runs(evidence(profile), count)
+        finally:
+            del session
+    return tuple(pending)
+
+
+def midpoint(model, stream):
+    return midpoints(model, stream, 1)[0]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model")
+    parser.add_argument("--pairs", type=int, default=1)
+    args = parser.parse_args()
     try:
-        result = midpoint(parser.parse_args().model, sys.stdin.buffer)
+        results = midpoints(args.model, sys.stdin.buffer, args.pairs)
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         raise SystemExit(str(error))
-    print(json.dumps(dict(version=result.version, pts_ns=result.pts_ns, hardware_verified=False)))
+    for result in results:
+        print(json.dumps(dict(version=result.version, pts_ns=result.pts_ns, hardware_verified=False)))

@@ -1,6 +1,6 @@
 # Opt-in XDNA midpoint qualification
 
-This single-pair adapter compiles the reviewed 384×256 FP32 export with the
+This bounded adapter compiles the reviewed 384×256 FP32 export with the
 AMD BF16 path. It has no playback hook. Use a trusted local model matching
 the SHA-256 in midpoint.py. A new export with different bytes requires
 review before changing the pin.
@@ -40,7 +40,25 @@ A successful call only qualifies the software checks. Require independent
 XDNA activity attributable to this run, BF16 quality comparison and latency
 measurements before any live use. The cloud ORT lacked VitisAI, so actual
 compiler report generation, partitioning and hardware execution remain
-unverified. This cold compile per pair is unsuitable for playback.
+unverified. The adapter buffers results until profiling finishes, so it is
+for qualification only.
+
+## Sequential pairs
+
+Use `python midpoint.py lite.onnx --pairs 8 < nine-frames.af01` or call
+`midpoint.midpoints(model_path, stream, count)` with 1..32 pairs. Supply
+exactly count+1 consecutive frames followed by EOF. Each call creates one
+private session, compiles and checks assignment once, then runs adjacent
+pairs (A,B), (B,C), etc. Each frame is resized once. The initial geometry
+must hold throughout and the gap limit applies between neighbors. A new
+call starts fresh even after an error.
+
+One final ORT profile must contain exactly count nonoverlapping model_run
+intervals with positive durations and at least one VitisAI kernel fully
+inside each interval. Missing or ambiguous evidence, invalid fields and
+stream failures reject the entire batch. No early results are emitted.
+The returned tuple holds up to 60 MiB of motion arrays. Report and profile
+files are each capped at 16 MiB. Unsupported trace formats fail closed.
 
 ## In-process contract
 
