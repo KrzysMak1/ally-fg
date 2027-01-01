@@ -39,3 +39,19 @@ print(json.dumps(cases))`],{cwd:new URL('..',import.meta.url),encoding:'utf8'});
   const scenarios=JSON.parse(run.stdout);assert.equal(scenarios.length,16);
   for(const raw of scenarios) assert.deepEqual(parseStatus(raw,raw.settings_appid),raw);
 });
+
+test('optional owner report is bounded historical diagnostics only', () => {
+  const d={scope:'recent_owner_report_unverified_launch',phase:'npu_admission',age_ms:10,
+    physical_npu_verified:false,generated_present_verified:false,runtime_active:false};
+  const valid=parseStatus({...configured,owner_diagnostic:d},620);
+  assert.deepEqual(valid.owner_diagnostic,d);
+  assert.equal(valid.active_appid,null);assert.equal(valid.runtime_status,'hold');
+  for(const malformed of [{...d,scope:'current_launch'}, {...d,phase:'active'}, {...d,age_ms:5000},
+      {...d,age_ms:-1}, {...d,physical_npu_verified:true}, {...d,generated_present_verified:true},
+      {...d,runtime_active:true}, {...d,appid:620}, [], 'active']) {
+    assert.equal(parseStatus({...configured,owner_diagnostic:malformed},620).owner_diagnostic,null);
+  }
+  assert.equal(parseStatus({...configured,model:'dualpyr',owner_diagnostic:d},620).owner_diagnostic,null);
+  assert.equal(parseStatus({...configured,master_enabled:false,runtime_status:'disabled',
+    reason:'disabled_by_master',owner_diagnostic:d},620).owner_diagnostic,null);
+});

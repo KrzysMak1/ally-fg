@@ -54,6 +54,8 @@ class OwnerPreferenceReader:
         self.launch_watermark = 0
         self.last_revision = 0
         self.last_identity = None
+        self.last_directory_identity = None
+        self.last_lock_identity = None
         self.last_data = None
         self.last_snapshot = None
         self.poisoned = False
@@ -87,7 +89,8 @@ class OwnerPreferenceReader:
         stack.callback(os.close, dfd)
         lfd = os.open(LOCK, os.O_RDONLY | FD_FLAGS, dir_fd=dfd)
         stack.callback(os.close, lfd)
-        self.store._checked_file(lfd)
+        lock_info = self.store._checked_file(lfd)
+        directory_info = os.fstat(dfd)
         fcntl.flock(lfd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         data, identity = self.store._read(dfd, missing_ok=False, return_identity=True)
         revision = data["revision"]
@@ -104,6 +107,10 @@ class OwnerPreferenceReader:
             self.poisoned = True  # rollback or same-revision replacement
             return None
         self.last_revision, self.last_identity, self.last_data = revision, identity, encoded
+        # Diagnostic publisher may compare its own reopened directory and
+        # named lock against this exact held lease. No new authority.
+        self.last_directory_identity = (directory_info.st_dev, directory_info.st_ino)
+        self.last_lock_identity = (lock_info.st_dev, lock_info.st_ino)
         pref = data["games"].get(str(expected.appid), game())
         return PreferenceSnapshot(expected, revision, data["master_enabled"],
                                   pref["enabled"], pref["multiplier"], pref["model"])

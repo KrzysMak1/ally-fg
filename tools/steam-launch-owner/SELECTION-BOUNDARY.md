@@ -102,3 +102,29 @@ reentry and pending control readiness. No real Steam/player/window or
 model is accessed. The separate launch owner's actual pathname-socket
 acceptance remains HOLD on the restricted cloud runner; socketpair tests
 are not substitute evidence for it.
+
+
+## Optional HOLD-only status publication
+
+`OwnerDiagnosticPublisher` accepts only an exact issued `BoundaryStamp`
+through `SelectionBoundary.use(stamp, action)`. Within the held lease it
+checks exact launch/source, preference revision and directory, lock and
+settings file identities; publishes a bounded versioned diagnostic with
+boot/time and exact Linux time-namespace NSFS device/inode, immutable session/launch epoch/AppID and all activation,
+physical NPU and generated-present flags false. The phase is a review
+hint, not success. Diagnostic I/O failure does not poison the independent
+owner boundary. A failed post-write current check invalidates the exact
+own report. Explicit invalidation uses the existing lock exclusively and
+nonblocking, compares the exact directory/lock/report identity and
+does not remove another cooperative publication. It is not an atomic
+guarantee against arbitrary same-UID code ignoring the lock. A busy
+invalidation may be retried explicitly; expiry remains bounded.
+
+No actual owner hook, daemon, Steam IPC or hardware path is connected.
+Decky cannot independently verify the current launch epoch, so it displays
+only a recent matching report, never current FG readiness. Tests extend
+the neutral exact boundary fixture for publication, forged stamps,
+same-AppID relaunch, lock identity/contention, I/O failure and post-write
+revocation.
+
+Diagnostic freshness requires the actual `/proc/self/ns/time` descriptor (`NS_GET_NSTYPE` must be `CLONE_NEWTIME`), sampled unchanged around `CLOCK_MONOTONIC`, plus exact monotonic seconds/nanoseconds offset to distinguish recycled namespace identities. Linux exposes the child namespace's offsets in `/proc/self/timens_offsets`; `/proc/self/ns/time_for_children` must match the current namespace before and after the offset read (see [upstream kernel implementation](https://kernel.googlesource.com/pub/scm/linux/kernel/git/liveupdate/linux/+/refs/heads/kexec-next/kernel/time/namespace.c)). Missing or changed namespace or legacy diagnostic schema v1 suppresses the diagnostic; no same-boot-only fallback. Namespace identity is never exposed in the RPC projection. This is a local clock-domain check, not source or hardware attestation.

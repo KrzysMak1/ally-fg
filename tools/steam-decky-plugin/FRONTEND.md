@@ -115,3 +115,11 @@ for the actual Decky loader plugin; generated outputs/dependencies are
 not tracked. The backend and frontend are reviewed together before local
 installation/use. No actual Steam client, physical device, NPU inference
 or generated frame is tested by this build.
+
+
+Optional owner diagnostics are parsed independently of preferences, with
+bounded age, review phases and explicit false hardware/generated-present/
+active flags. Malformed or stale reports are hidden; the view labels them
+as historical and not verified current launch, and counts RPC latency
+against expiry. Model preference labels distinguish portable RIFE from
+original DualPyr with no qualified Linux model.
