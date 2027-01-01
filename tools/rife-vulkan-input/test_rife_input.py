@@ -18,6 +18,25 @@ SPV = os.environ.get("ALLY_RIFE_INPUT_SPV")
 N = 3 * 256 * 384
 
 
+def assert_validation_and_size(case, process, size):
+    case.assertEqual(process.returncode, 0, process.stderr.decode(errors="replace"))
+    case.assertNotIn(b"Validation Error", process.stderr)
+    case.assertNotIn(b"SYNC-HAZARD", process.stderr)
+    if os.environ.get("ALLY_RIFE_REQUIRE_VALIDATION") == "1":
+        case.assertIn(b"validation=explicit synchronization=enabled", process.stderr)
+    if len(process.stdout) != size:
+        # Diagnostic only. Do not repair or accept any extra bytes. The
+        # fixture produces only synthetic bytes; report a bounded printable
+        # ASCII beginning to identify a misrouted loader/layer message.
+        prefix = bytearray()
+        for value in process.stdout[:512]:
+            if value not in (9,10,13) and not 32 <= value <= 126:
+                break
+            prefix.append(value)
+        case.fail(f"fixture stdout length {len(process.stdout)} != {size}; printable prefix={bytes(prefix)!r}")
+
+
+
 def expected(w, h, alpha):
     y, x = np.indices((h, w), dtype=np.uint32)
     rgba = np.empty((h, w, 4), dtype=np.uint8)
@@ -71,9 +90,7 @@ class VulkanInput(unittest.TestCase):
     def run_case(self, w, h, fmt, alpha=0, spv=SPV):
         p = subprocess.run([BIN, spv, str(w), str(h), fmt, str(alpha)],
                            capture_output=True, timeout=30)
-        self.assertEqual(p.returncode, 0, p.stderr.decode(errors="replace"))
-        self.assertNotIn(b"Validation Error", p.stderr)
-        self.assertEqual(len(p.stdout), N*4)
+        assert_validation_and_size(self, p, N*4)
         actual = np.frombuffer(p.stdout, dtype=np.float32).reshape(3,256,384)
         self.assertTrue(np.isfinite(actual).all())
         return actual

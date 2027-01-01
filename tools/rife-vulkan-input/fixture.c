@@ -7,12 +7,38 @@
 #include <string.h>
 #include <stdbool.h>
 #include <math.h>
+#include <stdatomic.h>
 
 enum { W=384, H=256, N=3*W*H, BYTES=N*sizeof(float) };
 _Static_assert(sizeof(float)==4,"FLOAT32 fixture");
 typedef struct { VkBuffer b; VkDeviceMemory m; } Buf;
 static VkDevice dev;
 static VkPhysicalDeviceMemoryProperties memories;
+static atomic_uint validation_errors;
+static VKAPI_ATTR VkBool32 VKAPI_CALL validation_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    VkDebugUtilsMessageTypeFlagsEXT types,const VkDebugUtilsMessengerCallbackDataEXT *data,void *user){
+    (void)user;
+    const char *id=data&&data->pMessageIdName?data->pMessageIdName:"unknown";
+    const char *message=data&&data->pMessage?data->pMessage:"missing message";
+    const bool error=(severity&VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)||strstr(id,"SYNC-HAZARD")||strstr(message,"SYNC-HAZARD");
+    if(error)atomic_fetch_add(&validation_errors,1);
+    fprintf(stderr,"Vulkan %s severity=0x%x type=0x%x [%s]: %s\n",error?"Validation Error":"diagnostic",(unsigned)severity,(unsigned)types,id,message);
+    return VK_FALSE;
+}
+static bool instance_extension(const char *layer,const char *name){
+    uint32_t n=0;if(vkEnumerateInstanceExtensionProperties(layer,&n,NULL)!=VK_SUCCESS||!n||n>1024)return false;
+    VkExtensionProperties props[1024];
+    if(vkEnumerateInstanceExtensionProperties(layer,&n,props)!=VK_SUCCESS)return false;
+    for(uint32_t i=0;i<n;++i)if(!strcmp(props[i].extensionName,name))return true;
+    return false;
+}
+static bool validation_layer(void){
+    uint32_t n=0;if(vkEnumerateInstanceLayerProperties(&n,NULL)!=VK_SUCCESS||!n||n>128)return false;
+    VkLayerProperties props[128];if(vkEnumerateInstanceLayerProperties(&n,props)!=VK_SUCCESS)return false;
+    for(uint32_t i=0;i<n;++i)if(!strcmp(props[i].layerName,"VK_LAYER_KHRONOS_validation"))return true;
+    return false;
+}
+
 #define VK(call) do { VkResult r=(call); if(r!=VK_SUCCESS){fprintf(stderr,"%s: %d\n",#call,r);goto out;} }while(0)
 #define MUST(x) do { if(!(x)){fprintf(stderr,"%s failed\n",#x);goto out;} }while(0)
 
@@ -49,6 +75,7 @@ int main(int argc,char **argv){
     alpha=!strcmp(argv[5],"255")?255:0;
     VkFormat fmt=bgra?VK_FORMAT_B8G8R8A8_UNORM:VK_FORMAT_R8G8B8A8_UNORM;
     VkInstance instance=VK_NULL_HANDLE;VkPhysicalDevice phys=VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT messenger=VK_NULL_HANDLE;PFN_vkDestroyDebugUtilsMessengerEXT destroy_messenger=NULL;
     VkQueue queue=VK_NULL_HANDLE;uint32_t family=0;
     VkPhysicalDevice physical[64];VkQueueFamilyProperties families[64];
     VkImage image=VK_NULL_HANDLE;VkDeviceMemory imem=VK_NULL_HANDLE;VkImageView view=VK_NULL_HANDLE;
@@ -63,7 +90,30 @@ int main(int argc,char **argv){
     int rc=1;bool submitted=false;
     VkApplicationInfo ai={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="RIFE input fixture",.apiVersion=VK_API_VERSION_1_1};
     VkInstanceCreateInfo ii={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&ai};
+    const char *required=getenv("ALLY_RIFE_REQUIRE_VALIDATION"),*layer_env=getenv("VK_INSTANCE_LAYERS");
+    const bool validate=(required&&!strcmp(required,"1"))||(layer_env&&strstr(layer_env,"VK_LAYER_KHRONOS_validation"));
+    const char *layer="VK_LAYER_KHRONOS_validation";
+    const char *extensions[]={VK_EXT_DEBUG_UTILS_EXTENSION_NAME,VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME};
+    VkValidationFeatureEnableEXT sync=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeaturesEXT features={.sType=VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT,.enabledValidationFeatureCount=1,.pEnabledValidationFeatures=&sync};
+    VkDebugUtilsMessengerCreateInfoEXT debug={.sType=VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity=VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        .messageType=VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,.pfnUserCallback=validation_message};
+    if(validate){
+        MUST(validation_layer()&&instance_extension(NULL,extensions[0])&&instance_extension(layer,extensions[1]));
+        // pNext messenger catches instance creation/destruction diagnostics;
+        // persistent messenger below covers the entire ordinary Vulkan run.
+        debug.pNext=&features;ii.pNext=&debug;ii.enabledLayerCount=1;ii.ppEnabledLayerNames=&layer;
+        ii.enabledExtensionCount=2;ii.ppEnabledExtensionNames=extensions;
+    }
     VK(vkCreateInstance(&ii,NULL,&instance));
+    if(validate){
+        PFN_vkCreateDebugUtilsMessengerEXT create_messenger=(PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(instance,"vkCreateDebugUtilsMessengerEXT");
+        destroy_messenger=(PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(instance,"vkDestroyDebugUtilsMessengerEXT");
+        MUST(create_messenger&&destroy_messenger);debug.pNext=NULL;
+        VK(create_messenger(instance,&debug,NULL,&messenger));
+        fprintf(stderr,"validation=explicit synchronization=enabled\n");
+    }
     uint32_t count=0;VK(vkEnumeratePhysicalDevices(instance,&count,NULL));MUST(count&&count<=64);
     VK(vkEnumeratePhysicalDevices(instance,&count,physical));
     for(uint32_t i=0;i<count&&!phys;++i){
@@ -187,6 +237,7 @@ int main(int argc,char **argv){
     // destination. Fixture stdout contains only synthetic data.
     VK(vkResetCommandPool(dev,cp,0));
 #endif
+    MUST(!atomic_load(&validation_errors));
     VK(vkMapMemory(dev,dst.m,0,VK_WHOLE_SIZE,0,&p));
     for(unsigned i=0;i<N;++i)if(!isfinite(((float*)p)[i])||((float*)p)[i]<0||((float*)p)[i]>1){fprintf(stderr,"Invalid tensor element %u\n",i);vkUnmapMemory(dev,dst.m);p=NULL;goto out;}
 #ifdef ALLY_RIFE_COCOPY
@@ -215,6 +266,7 @@ out:
 #endif
         vkDestroyDevice(dev,NULL);
     }
+    if(messenger&&destroy_messenger)destroy_messenger(instance,messenger,NULL);
     if(instance)vkDestroyInstance(instance,NULL);
-    return rc;
+    return atomic_load(&validation_errors)?1:rc;
 }

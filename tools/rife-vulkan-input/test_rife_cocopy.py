@@ -3,7 +3,7 @@ import os
 import subprocess
 import unittest
 import numpy as np
-from test_rife_input import expected, N
+from test_rife_input import expected, N, assert_validation_and_size
 
 BIN = os.environ.get("ALLY_RIFE_COCOPY_FIXTURE")
 SPV = os.environ.get("ALLY_RIFE_INPUT_SPV")
@@ -17,12 +17,9 @@ class NativeAndReduced(unittest.TestCase):
                 with self.subTest(w=w, h=h, alpha=alpha):
                     p = subprocess.run([BIN, SPV, str(w), str(h), "bgra", str(alpha)],
                                        capture_output=True, timeout=30)
-                    self.assertEqual(p.returncode, 0, p.stderr.decode(errors="replace"))
-                    self.assertIn(b"type=4", p.stderr)  # VkPhysicalDeviceType CPU
-                    self.assertNotIn(b"Validation Error", p.stderr)
-                    self.assertNotIn(b"SYNC-HAZARD", p.stderr)
                     size = w*h*4
-                    self.assertEqual(len(p.stdout), size+N*4)
+                    assert_validation_and_size(self, p, size+N*4)
+                    self.assertIn(b"type=4", p.stderr)  # VkPhysicalDeviceType CPU
                     ref, rgba = expected(w, h, alpha)
                     self.assertEqual(p.stdout[:size], rgba[..., [2,1,0,3]].tobytes())
                     actual = np.frombuffer(p.stdout[size:], dtype="<f4").reshape(3,256,384)

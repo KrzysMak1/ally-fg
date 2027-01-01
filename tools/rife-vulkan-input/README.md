@@ -89,3 +89,15 @@ source lease or pre-handoff/backend reservation, stock Gamescope, physical
 GPU/XDNA or external model; the actual early private compound owner remains
 inactive. The fixture uses a bounded fence wait solely to verify its own
 software result, not a live scheduling mechanism.
+
+For validation-enabled fixture runs set `ALLY_RIFE_REQUIRE_VALIDATION=1`.
+The fixture explicitly enables the Khronos validation layer and synchronization
+validation through `VkValidationFeaturesEXT`, installs a debug-utils messenger
+for instance creation/destruction and a persistent messenger for the run, and
+routes all diagnostic messages (including loader/info/warning) to stderr.
+Errors and synchronization hazards fail the fixture; no diagnostic bytes are
+removed from stdout, whose length and synthetic tensor/native content remain
+strict. On a length mismatch, tests fail and report only a bounded printable
+ASCII prefix to diagnose a broken output channel. CI does not rely on the
+layer's version-dependent default logging destination. The legacy explicit
+`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` environment is also recognized.
