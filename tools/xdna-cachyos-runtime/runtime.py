@@ -33,6 +33,22 @@ def version_ok(release):
     return bool(version and tuple(map(int, version.groups())) >= (6, 10))
 
 
+def node_identity(node, sysfs_dev):
+    """Match the actual character-device major/minor to its sysfs accel entry."""
+    try:
+        info = node.stat()
+    except OSError:
+        return False, None, False
+    if not stat.S_ISCHR(info.st_mode):
+        return False, None, False
+    actual = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+    valid = sysfs_dev is not None and re.fullmatch(r"[0-9]+:[0-9]+", sysfs_dev)
+    if not valid:
+        return True, actual, False
+    major, minor = map(int, sysfs_dev.split(":"))
+    return True, actual, actual == f"{major}:{minor}"
+
+
 def device_info(root=Path("/"), access=os.access):
     devices = []
     for path in sorted((root / "sys/class/accel").glob("accel*")):
@@ -43,15 +59,14 @@ def device_info(root=Path("/"), access=os.access):
         link = dev / "driver"
         driver = link.resolve().name if link.is_symlink() else None
         node = root / "dev/accel" / path.name
-        try:
-            is_char = stat.S_ISCHR(node.stat().st_mode)
-        except OSError:
-            is_char = False
-        accessible = is_char and access(node, os.R_OK | os.W_OK)
+        sysfs_dev = read(path / "dev")
+        is_char, node_dev, matched = node_identity(node, sysfs_dev)
+        accessible = matched and access(node, os.R_OK | os.W_OK)
         devices.append(dict(node="/dev/accel/" + path.name, vendor=vendor, device=device,
                             revision=read(dev / "revision"), driver=driver,
-                            character_device=is_char, user_rw=accessible,
-                            amdxdna=(vendor == "0x1002" and device in PCI_IDS and driver == "amdxdna")))
+                            character_device=is_char, sysfs_device=sysfs_dev, node_device=node_dev,
+                            device_number_matches=matched, user_rw=accessible,
+                            amdxdna=(vendor == "0x1022" and device in PCI_IDS and driver == "amdxdna")))
     return devices
 
 
