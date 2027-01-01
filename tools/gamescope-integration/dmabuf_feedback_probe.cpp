@@ -1,5 +1,6 @@
 // Explicit connected Wayland FD only; collects default linux-dmabuf v4 feedback.
 #include "dmabuf_feedback.hpp"
+#include "dmabuf_feedback_json.hpp"
 #include <wayland-client.h>
 #include "linux-dmabuf-v1-client-protocol.h"
 #include <sys/socket.h>
@@ -16,10 +17,6 @@
 
 using namespace allyfg::dmabuf_feedback;
 namespace fs=std::filesystem;
-struct Device {
-    std::string node;
-    std::string physical;
-};
 static bool node_name(std::string_view name){
     if(name.starts_with("card"))name.remove_prefix(4);
     else if(name.starts_with("renderD"))name.remove_prefix(7);
@@ -47,24 +44,6 @@ static std::optional<Device> resolve_device(dev_t dev){
     fs::path physical=fs::canonical(node/"device",ec);
     if(ec||physical.empty()||!physical.string().starts_with("/sys/devices/"))return {};
     return Device{name,physical.string()};
-}
-static void quoted(std::string_view value){
-    static constexpr char hex[]="0123456789abcdef";
-    std::cout<<'"';
-    for(unsigned char c:value){
-        if(c=='"'||c=='\\')std::cout<<'\\'<<static_cast<char>(c);
-        else if(c<32||c>=127)std::cout<<"\\u00"<<hex[c>>4]<<hex[c&15];
-        else std::cout<<static_cast<char>(c);
-    }
-    std::cout<<'"';
-}
-static void print_device(dev_t raw,const std::optional<Device>& dev){
-    std::cout<<"{\"major\":"<<major(raw)<<",\"minor\":"<<minor(raw)<<",\"resolved\":"<<(dev?"true":"false");
-    if(dev){
-        std::cout<<",\"node\":";quoted(dev->node);
-        std::cout<<",\"physical_sysfs\":";quoted(dev->physical);
-    }
-    std::cout<<"}";
 }
 struct Client{
     Parser parser;
@@ -214,15 +193,15 @@ int main(int argc,char** argv){
             targets.push_back(std::move(device));
         }
         // Raw dev_t equality is not used as physical device evidence.
-        bool verified=all&&same;
+        bool local_resolved=all&&same;
         std::cout<<"{\"protocol_version\":4,\"scope\":\"default_feedback\",\"generation\":"
                  <<snapshot->generation<<",\"main_device\":";
-        print_device(snapshot->main,main);
+        print_device_json(std::cout,snapshot->main,main);
         std::cout<<",\"tranches\":[";
         for(size_t i=0;i<snapshot->tranches.size();++i){
             if(i)std::cout<<",";
             const auto& t=snapshot->tranches[i];
-            std::cout<<"{\"target\":";print_device(t.target,targets[i]);
+            std::cout<<"{\"target\":";print_device_json(std::cout,t.target,targets[i]);
             std::cout<<",\"flags\":"<<t.flags<<",\"formats\":[";
             for(size_t j=0;j<t.formats.size();++j){
                 if(j)std::cout<<",";
@@ -231,9 +210,13 @@ int main(int argc,char** argv){
             }
             std::cout<<"]}";
         }
-        std::cout<<"],\"feedback_collected\":true,\"device_identity_verified\":"
-                 <<(verified?"true":"false")<<",\"allocator_qualified\":false,\"import_verified\":false}\n";
-        return verified?0:1;
+        std::cout<<"],\"feedback_collected\":true,\"local_device_identity_resolved\":"
+                 <<(local_resolved?"true":"false")
+                 <<",\"peer_namespace_equivalence_verified\":false,\"device_identity_verified\":false"
+                   ",\"allocator_qualified\":false,\"import_verified\":false}\n";
+        // A connected FD can be forwarded. Local sysfs/device nodes alone
+        // cannot establish that the actual peer shares our device namespace.
+        return 1;
     }catch(...){
         std::cerr<<"HOLD: feedback diagnostic failed\n";return 1;
     }
