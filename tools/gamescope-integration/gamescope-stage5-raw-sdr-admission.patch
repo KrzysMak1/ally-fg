@@ -1,0 +1,125 @@
+diff --git a/src/AllyFG/raw_sdr_admission.hpp b/src/AllyFG/raw_sdr_admission.hpp
+new file mode 100644
+index 0000000..8028090
+--- /dev/null
++++ b/src/AllyFG/raw_sdr_admission.hpp
+@@ -0,0 +1,26 @@
++#pragma once
++#include <vulkan/vulkan.h>
++#include <optional>
++#include <cstdint>
++
++namespace allyfg::gamescope_integration {
++// This records the original selected commit's color declaration, not a
++// compositor view enum, and not a claim about a client's physical color.
++enum class RawColorOrigin : uint8_t { Unset, StockDefault, Swapchain };
++struct RawSdrEvidence {
++    VkColorSpaceKHR source=VK_COLOR_SPACE_MAX_ENUM_KHR;
++    RawColorOrigin origin=RawColorOrigin::Unset;
++    bool hdr_metadata=false;
++};
++inline RawSdrEvidence raw_source_color(std::optional<VkColorSpaceKHR> declared,bool hdr_metadata) noexcept {
++    return {declared.value_or(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR),
++            declared?RawColorOrigin::Swapchain:RawColorOrigin::StockDefault,hdr_metadata};
++}
++inline bool raw_sdr_admitted(VkFormat format,bool stock_linear_view,RawSdrEvidence color) noexcept {
++    // Pinned stock LINEAR means sampling the sRGB-decoding view of these
++    // raw encoded UNORM bytes; it does not mean the bytes are linear RGB.
++    return format==VK_FORMAT_B8G8R8A8_UNORM&&stock_linear_view&&!color.hdr_metadata&&
++           (color.origin==RawColorOrigin::StockDefault||color.origin==RawColorOrigin::Swapchain)&&
++           color.source==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++}
++}
+diff --git a/src/AllyFG/stock_downscale.hpp b/src/AllyFG/stock_downscale.hpp
+index fbaf708..5e6d028 100644
+--- a/src/AllyFG/stock_downscale.hpp
++++ b/src/AllyFG/stock_downscale.hpp
+@@ -110,7 +110,9 @@ public:
+             (proof->usage&VK_IMAGE_USAGE_SAMPLED_BIT)&&w>=2&&h>=2&&w<=1920&&h<=1080&&src->depth()==1&&
+             src->contentWidth()==w&&src->contentHeight()==h&&src->format()==VK_FORMAT_B8G8R8A8_UNORM&&src->transferSrc()&&
+             !src->outputImage()&&src->externalImage()&&!src->isYcbcr()&&src->GetBackendFb()&&
+-            src->allyFgSourceCommit==tag.commit_id&&layer.colorspace==GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB&&layer.opacity==1.0f&&
++            src->allyFgSourceCommit==tag.commit_id&&
++            raw_sdr_admitted(src->format(),layer.colorspace==GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR,tag.color)&&
++            !layer.hdr_metadata_blob&&layer.opacity==1.0f&&
+             cmd.queue()==g_device.queue()&&cmd.queueFamily()==g_device.queueFamily()&&
+             (src->queueFamily==VK_QUEUE_FAMILY_IGNORED||src->queueFamily==cmd.queueFamily());
+     }
+diff --git a/src/AllyFG/stock_snapshot.hpp b/src/AllyFG/stock_snapshot.hpp
+index 575c346..2a294d0 100644
+--- a/src/AllyFG/stock_snapshot.hpp
++++ b/src/AllyFG/stock_snapshot.hpp
+@@ -45,7 +45,9 @@ public:
+             src->contentWidth()!=w||src->contentHeight()!=h||
+             src->format()!=VK_FORMAT_B8G8R8A8_UNORM||!src->transferSrc()||
+             src->outputImage()||!src->externalImage()||src->isYcbcr()||
+-            !src->GetBackendFb()||src->allyFgSourceCommit!=tag.commit_id||layer.colorspace!=GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB||
++            !src->GetBackendFb()||src->allyFgSourceCommit!=tag.commit_id||
++            !raw_sdr_admitted(src->format(),layer.colorspace==GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR,tag.color)||
++            layer.hdr_metadata_blob||
+             layer.opacity!=1.0f||cmd.queue()!=g_device.queue()||cmd.queueFamily()!=g_device.queueFamily()||
+             (src->queueFamily!=VK_QUEUE_FAMILY_IGNORED&&src->queueFamily!=cmd.queueFamily())) return {};
+         const auto ticket=states_.reserve();
+diff --git a/src/commit.h b/src/commit.h
+index d833c03..94840e9 100644
+--- a/src/commit.h
++++ b/src/commit.h
+@@ -24,6 +24,12 @@ struct commit_t final : public gamescope::RcObject, public gamescope::IWaitable
+     ~commit_t();
+ 
+ 	GamescopeAppTextureColorspace colorspace() const;
++	allyfg::gamescope_integration::RawSdrEvidence AllyRawSourceColor() const
++	{
++		return allyfg::gamescope_integration::raw_source_color(
++			feedback ? std::optional<VkColorSpaceKHR>{ feedback->vk_colorspace } : std::nullopt,
++			feedback && bool(feedback->hdr_metadata_blob));
++	}
+ 
+ 	// For waitable:
+ 	int GetFD() final;
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index 6db8f07..3de61ec 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -22,6 +22,7 @@
+ #include "backend.h"
+ #include "AllyFG/present_identity.hpp"
+ #include "AllyFG/raw_image_capability.hpp"
++#include "AllyFG/raw_sdr_admission.hpp"
+ 
+ #include "shaders/descriptor_set_constants.h"
+ 
+@@ -313,6 +314,7 @@ struct FrameInfo_t
+ 		const CVulkanTexture* texture=nullptr;
+ 		std::weak_ptr<gamescope::CAcquireTimelinePoint> acquire;
+ 		std::weak_ptr<gamescope::CReleaseTimelinePoint> release;
++		allyfg::gamescope_integration::RawSdrEvidence color{};
+ 	} allyFgBase;
+ 	bool useFSRLayer0;
+ 	bool useNISLayer0;
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 5b6f2bb..ffc4cbe 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -2976,7 +2976,8 @@ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *
+ 		 lastCommit->pAcquirePoint && !lastCommit->allyFgReleasePoint.expired() )
+ 	{
+ 		frameInfo->allyFgBase = { allyTarget, w->seq, lastCommit->commitID, lastCommit->surf,
+-								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint };
++								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint,
++								  lastCommit->AllyRawSourceColor() };
+ 	}
+ 
+ 	const uint32_t allyPresentTarget = allyFgLiveBase ? allyfg::gamescope_integration::presentation_target_app() : 0;
+@@ -8990,8 +8991,9 @@ static gamescope::CommitQueue::SelectionResult handle_done_commit( steamcompmgr_
+ 			     !pAllyCommit->bOverrideContent && pAllyCommit->done &&
+ 			     !pAllyCommit->abandoned.load() && pAllyCommit->surf &&
+ 			     pAllyCommit->surf == w->main_surface() && pAllyCommit->vulkanTex &&
+-			     pAllyCommit->vulkanTex->format() == VK_FORMAT_B8G8R8A8_UNORM &&
+-			     pAllyCommit->colorspace() == GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB )
++			     allyfg::gamescope_integration::raw_sdr_admitted( pAllyCommit->vulkanTex->format(),
++				 pAllyCommit->colorspace() == GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR,
++				 pAllyCommit->AllyRawSourceColor() ) )
+ 			{
+ 				allyfg::gamescope_integration::observe_base_metadata( {
+ 					pAllyCommit->appID, pAllyCommit->vulkanTex->width(), pAllyCommit->vulkanTex->height(),

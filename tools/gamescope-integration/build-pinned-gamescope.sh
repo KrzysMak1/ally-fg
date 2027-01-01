@@ -85,6 +85,18 @@ for header in observer.hpp latest_worker.hpp pair_gate.hpp stock_snapshot.hpp sn
 done
 cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
 sha256sum "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
+# Stage5 overlays the stock snapshot/downscale admission predicates. Verify
+# all pristine Stage0–4 embedded headers above before applying the overlay.
+patch=gamescope-stage5-raw-sdr-admission.patch
+sha256sum "$integration/$patch"
+git -C "$source_tree" apply --check "$integration/$patch"
+git -C "$source_tree" apply "$integration/$patch"
+cmp "$integration/raw_sdr_admission.hpp" "$source_tree/src/AllyFG/raw_sdr_admission.hpp"
+# Stage6 changes only diagnostics and stock-output identity association.
+patch=gamescope-stage6-composite-feedback-identity.patch
+sha256sum "$integration/$patch"
+git -C "$source_tree" apply --check "$integration/$patch"
+git -C "$source_tree" apply "$integration/$patch"
 git -C "$source_tree" diff --check
 git -C "$source_tree" diff --stat
 

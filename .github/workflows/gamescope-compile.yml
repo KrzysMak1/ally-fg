@@ -17,6 +17,7 @@ on:
       - 'tools/gamescope-integration/present_identity.hpp'
       - 'tools/gamescope-integration/raw_image_capability.hpp'
       - 'tools/gamescope-integration/stock_downscale.hpp'
+      - 'tools/gamescope-integration/raw_sdr_admission.hpp'
       - 'tools/gamescope-integration/diagnostic_downscale.comp'
 
 permissions:
