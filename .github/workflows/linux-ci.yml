@@ -476,3 +476,9 @@ jobs:
           g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
             tools/gamescope-integration/test_early_private_copy.cpp -o "$RUNNER_TEMP/allyfg-early-private-copy"
           timeout 12 "$RUNNER_TEMP/allyfg-early-private-copy"
+      - name: Test inactive per-commit viewport metadata fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++23 -ffast-math -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_metadata.cpp -o "$RUNNER_TEMP/allyfg-viewport-metadata"
+          "$RUNNER_TEMP/allyfg-viewport-metadata"

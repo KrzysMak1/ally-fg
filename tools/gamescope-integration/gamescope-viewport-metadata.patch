@@ -1,0 +1,177 @@
+diff --git a/src/AllyFG/viewport_commit_metadata.hpp b/src/AllyFG/viewport_commit_metadata.hpp
+new file mode 100644
+index 0000000..f08ea60
+--- /dev/null
++++ b/src/AllyFG/viewport_commit_metadata.hpp
+@@ -0,0 +1,55 @@
++#pragma once
++#include <bit>
++#include <cstdint>
++#include <cstdlib>
++#include <type_traits>
++namespace allyfg::gamescope_integration {
++// Values only, no buffer/surface ownership, no rendering or admission.
++struct ViewportBox {double x=0,y=0,width=0,height=0;};
++struct ViewportSnapshot {
++    uint32_t surface_seq=0;
++    int32_t logical_width=0,logical_height=0,buffer_width=0,buffer_height=0,scale=0,transform=0;
++    bool has_source=false,has_destination=false;
++    ViewportBox source{},buffer_source{};
++    int32_t destination_width=0,destination_height=0;
++};
++class ViewportCommitMetadata {
++public:
++    ViewportCommitMetadata()=default;
++    bool valid()const noexcept{return valid_;}
++    const ViewportSnapshot& value()const noexcept{return snapshot_;}
++private:
++    explicit ViewportCommitMetadata(ViewportSnapshot s):valid_(true),snapshot_(s){}
++    bool valid_=false;ViewportSnapshot snapshot_{};
++    template<class State,class GetBox> friend ViewportCommitMetadata snapshot_viewport(const State&,int32_t,int32_t,GetBox) noexcept;
++};
++static_assert(std::is_trivially_copyable_v<ViewportCommitMetadata>);
++inline bool viewport_metadata_enabled() noexcept {
++    static const bool on=[] {const char* p=std::getenv("ALLYFG_VIEWPORT_METADATA");return p&&p[0]=='1'&&p[1]=='\0';}();return on;
++}
++inline bool viewport_finite(double n) noexcept {
++    static_assert(sizeof(double)==8);return (std::bit_cast<uint64_t>(n)&0x7ff0000000000000ull)!=0x7ff0000000000000ull;
++}
++inline bool viewport_box_valid(ViewportBox b,double w,double h) noexcept {
++    return viewport_finite(b.x)&&viewport_finite(b.y)&&viewport_finite(b.width)&&viewport_finite(b.height)&&
++        b.x>=0&&b.y>=0&&b.width>0&&b.height>0&&b.x<=w&&b.y<=h&&b.width<=w-b.x&&b.height<=h-b.y;
++}
++// State shape from pinned wlroots wlr_surface_state. GetBox must return
++// actual wlr_surface_get_buffer_source_box result on same owner thread.
++template<class State,class GetBox> ViewportCommitMetadata snapshot_viewport(const State& s,int32_t locked_width,int32_t locked_height,GetBox get_box) noexcept {
++    constexpr int bound=32768;
++    auto dimension=[](int v){return v>0&&v<=bound;};
++    const int transform=static_cast<int>(s.transform);
++    if(!dimension(s.width)||!dimension(s.height)||!dimension(s.buffer_width)||!dimension(s.buffer_height)||
++       s.buffer_width!=locked_width||s.buffer_height!=locked_height||s.scale<1||s.scale>64||transform<0||transform>7)return {};
++    ViewportSnapshot v{};v.surface_seq=s.seq;v.logical_width=s.width;v.logical_height=s.height;
++    v.buffer_width=s.buffer_width;v.buffer_height=s.buffer_height;v.scale=s.scale;v.transform=transform;
++    v.has_source=s.viewport.has_src;v.has_destination=s.viewport.has_dst;
++    if(v.has_source){v.source={s.viewport.src.x,s.viewport.src.y,s.viewport.src.width,s.viewport.src.height};
++        if(!viewport_box_valid(v.source,bound,bound))return {};}
++    if(v.has_destination){v.destination_width=s.viewport.dst_width;v.destination_height=s.viewport.dst_height;
++        if(!dimension(v.destination_width)||!dimension(v.destination_height)||v.destination_width!=v.logical_width||v.destination_height!=v.logical_height)return {};}
++    v.buffer_source=get_box();if(!viewport_box_valid(v.buffer_source,v.buffer_width,v.buffer_height))return {};
++    return ViewportCommitMetadata(v);
++}
++}
+diff --git a/src/commit.cpp b/src/commit.cpp
+index c0e7de8..5012946 100644
+--- a/src/commit.cpp
++++ b/src/commit.cpp
+@@ -7,7 +7,8 @@
+ 
+ extern gamescope::CAsyncWaiter<gamescope::Rc<commit_t>> g_ImageWaiter;
+ 
+-commit_t::commit_t()
++commit_t::commit_t( allyfg::gamescope_integration::ViewportCommitMetadata viewport )
++    : allyFgViewport( viewport )
+ {
+     static uint64_t maxCommmitID = 0;
+     commitID = ++maxCommmitID;
+diff --git a/src/commit.h b/src/commit.h
+index 94840e9..f902016 100644
+--- a/src/commit.h
++++ b/src/commit.h
+@@ -5,6 +5,7 @@
+ #include <optional>
+ #include "main.hpp"
+ #include "rendervulkan.hpp"
++#include "AllyFG/viewport_commit_metadata.hpp"
+ 
+ class CVulkanTexture;
+ 
+@@ -20,7 +21,8 @@ struct UpscaledTexture_t
+ 
+ struct commit_t final : public gamescope::RcObject, public gamescope::IWaitable
+ {
+-	commit_t();
++	explicit commit_t( allyfg::gamescope_integration::ViewportCommitMetadata viewport = {} );
++	const allyfg::gamescope_integration::ViewportCommitMetadata allyFgViewport;
+     ~commit_t();
+ 
+ 	GamescopeAppTextureColorspace colorspace() const;
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 6ab2686..cb6e101 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -1850,9 +1850,10 @@ import_commit (
+ 	std::shared_ptr<wlserver_vk_swapchain_feedback> swapchain_feedback,
+ 	std::vector<wlserver_presentation_feedback_ref> presentation_feedbacks,
+ 	gamescope::PresentTiming present_timing,
+-	bool fifo )
++	bool fifo,
++	allyfg::gamescope_integration::ViewportCommitMetadata viewport )
+ {
+-	gamescope::Rc<commit_t> commit = new commit_t;
++	gamescope::Rc<commit_t> commit = new commit_t( viewport );
+ 
+ 	commit->win_seq = w->seq;
+ 	commit->surf = surf;
+@@ -9557,7 +9558,8 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
+ 		std::move(reslistentry.feedback),
+ 		std::move(reslistentry.presentation_feedbacks),
+ 		std::move( reslistentry.present_timing ),
+-		reslistentry.fifo );
++		reslistentry.fifo,
++		reslistentry.allyFgViewport );
+ 
+ 
+ 	if ( newCommit == nullptr )
+@@ -9821,6 +9823,7 @@ static void check_new_non_toplevel_res()
+ 			commit.buf = std::shared_ptr<struct wlr_buffer>( entry.buf,
+ 				[]( struct wlr_buffer *pBuffer ) { wlr_buffer_unlock( pBuffer ); } );
+ 			commit.root = surface_commit_root( entry.surf );
++			commit.allyFgViewport = entry.allyFgViewport;
+ 
+ 			steamcompmgr_win_t *pRootWin = nullptr;
+ 			for ( const auto &xdg_win : g_steamcompmgr_xdg_wins )
+diff --git a/src/wlserver.cpp b/src/wlserver.cpp
+index 8bc0b6c..28854c7 100644
+--- a/src/wlserver.cpp
++++ b/src/wlserver.cpp
+@@ -185,6 +185,12 @@ ResListEntry_t PrepareCommit( struct wlr_surface *surf, struct wlr_buffer *buf )
+ 		std::move( pAcquirePoint ),
+ 		std::move( pReleasePoint ),
+ 	};
++	if ( allyfg::gamescope_integration::viewport_metadata_enabled() )
++		newEntry.allyFgViewport = allyfg::gamescope_integration::snapshot_viewport( surf->current, buf->width, buf->height, [surf] {
++			wlr_fbox box{};
++			wlr_surface_get_buffer_source_box( surf, &box );
++			return allyfg::gamescope_integration::ViewportBox{ box.x, box.y, box.width, box.height };
++		} );
+ 	newEntry.damageExtents = *pixman_region32_extents( &surf->buffer_damage );
+ 	if ( wl_surf->x11_surface && wl_surf->x11_surface->override_surface && wl_surf->x11_surface->override_surface != surf )
+ 	{
+diff --git a/src/wlserver.hpp b/src/wlserver.hpp
+index d8c07a3..31a1e92 100644
+--- a/src/wlserver.hpp
++++ b/src/wlserver.hpp
+@@ -24,6 +24,7 @@
+ #include "vulkan_include.h"
+ 
+ #include "steamcompmgr_shared.hpp"
++#include "AllyFG/viewport_commit_metadata.hpp"
+ 
+ #if HAVE_DRM
+ #define HAVE_SESSION 1
+@@ -52,6 +53,7 @@ struct ResListEntry_t {
+ 	std::shared_ptr<gamescope::CReleaseTimelinePoint> pReleasePoint;
+ 	pixman_box32_t damageExtents;
+ 	std::vector<pixman_box32_t> damage;
++	allyfg::gamescope_integration::ViewportCommitMetadata allyFgViewport{};
+ };
+ 
+ // A commit for a surface that is not a toplevel. These are composited as part
+@@ -64,6 +66,7 @@ struct NonToplevelCommit_t
+ 	uint64_t sequence;
+ 	std::vector<wlserver_presentation_feedback_ref> presentation_feedbacks;
+ 	std::shared_ptr<gamescope::CReleaseTimelinePoint> pReleasePoint;
++	allyfg::gamescope_integration::ViewportCommitMetadata allyFgViewport{};
+ };
+ 
+ struct wlserver_content_override;
