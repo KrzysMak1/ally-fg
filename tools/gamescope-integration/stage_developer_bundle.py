@@ -120,6 +120,18 @@ def log_digest(log,path):
     return actual,size
 
 
+def checked_subtree(path,pin,allowed=()):
+    if revision(path)!=pin:
+        raise ValueError("subtree revision mismatch")
+    def names(raw):
+        return {x.decode("utf-8") for x in raw.split(b"\0") if x}
+    changed=names(git(path,"diff","--name-only","--ignore-submodules=all","-z","HEAD"))
+    untracked=names(git(path,"ls-files","--others","--exclude-standard","-z"))
+    if not changed.issubset(allowed) or not untracked.issubset(allowed):
+        raise ValueError("unexpected subtree tracked/untracked source")
+    return True
+
+
 def check_patched_source(source,ally,private,expected,log,profile):
     if revision(source)!=UPSTREAM or revision(ally)!=expected:
         raise ValueError("source revision mismatch")
@@ -168,14 +180,12 @@ def check_patched_source(source,ally,private,expected,log,profile):
         postimages[rel]=digest(path)[0]
     for rel,pin in SUBMODULES.items():
         p=source/rel
-        if revision(p)!=pin or git(p,"diff","--name-only","HEAD","--ignore-submodules=all").strip():
-            raise ValueError("submodule revision/tracked source mismatch")
+        checked_subtree(p,pin)
     for name,pin in WRAPS.items():
         p=source/"subprojects"/name
-        if revision(p)!=pin or bounded_file(p/"meson.build",1<<20)!=bounded_file(source/"subprojects/packagefiles"/name/"meson.build",1<<20):
+        checked_subtree(p,pin,("meson.build",))
+        if bounded_file(p/"meson.build",1<<20)!=bounded_file(source/"subprojects/packagefiles"/name/"meson.build",1<<20):
             raise ValueError("wrap revision/overlay mismatch")
-        if any(x!=b"meson.build" for x in git(p,"diff","--name-only","HEAD").splitlines()):
-            raise ValueError("unexpected wrap tracked change")
     # New patch files and checked wrap directories are expected; reject other
     # nonignored untracked paths. Ignored build-generated content is not
     # attested; this is trusted retained source, not a hermetic compiler.
@@ -248,6 +258,20 @@ def elf_metadata(path,exe=False):
     return {**meta,"interpreter":interp,"build_id":build_id}
 
 
+def canonical_directory(path):
+    original=path.absolute()
+    cursor=Path("/")
+    for part in original.parts[1:]:
+        if part=="..":
+            cursor=cursor.parent
+        elif part!=".":
+            cursor=cursor/part
+            if cursor.is_symlink():raise ValueError("directory alias")
+    resolved=original.resolve(strict=True)
+    if resolved!=cursor or not resolved.is_dir():raise ValueError("noncanonical directory")
+    return resolved
+
+
 def local_dirs(path,build,meta):
     # Preserve build-relative directory hierarchy; refuse absolute/stale
     # paths, unspecified tokens and cwd-relative search paths.
@@ -261,8 +285,12 @@ def local_dirs(path,build,meta):
                 raise ValueError("nonrelocatable ELF search path")
             suffix=re.sub(r"^\$\{?ORIGIN\}?","",entry).lstrip("/")
             if "$" in suffix:raise ValueError("unknown runtime search token")
-            p=(path.parent/suffix).resolve(strict=True)
-            if not p.is_relative_to(build) or not p.is_dir():raise ValueError("runtime search escapes build")
+            lexical=Path(os.path.normpath(path.parent/suffix))
+            p=canonical_directory(path.parent/suffix)
+            # Preserve the ELF's actual lexical ORIGIN search. Collapsing
+            # a directory alias here would stage a different layout.
+            if p!=lexical or not p.is_relative_to(build) or not p.is_dir():
+                raise ValueError("runtime search escapes build or uses directory alias")
             if p not in result:result.append(p)
     return result
 
@@ -284,6 +312,9 @@ def closure(build,initial,hosts):
     # Follow the local build ELF RUNPATH/DT_NEEDED closure. Host libs are
     # validated candidate SONAMEs, never copied or executed. No loader cache,
     # symbol version/transitive host/dlopen/driver/ABI qualification.
+    for path,_ in initial:
+        if path.is_symlink() or path.parent.resolve(strict=True)!=path.parent:
+            raise ValueError("initial artifact uses symlink/parent alias")
     todo=list(initial);seen={};external={};expected_names={}
     while todo:
         path,exe=todo.pop(0)
@@ -365,13 +396,31 @@ def layer_manifest(path):
     return (json.dumps(value,indent=2,sort_keys=True)+"\n").encode()
 
 
+def private_directory(path):
+    info=path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o700:
+        raise ValueError("bundle directory is not private/current-user")
+
+
 class Stage:
     def __init__(self,path):
+        private_directory(path)
         self.path=path;self.files={};self.total=0
+    def parents(self,relative):
+        path=self.path
+        for part in Path(relative).parent.parts:
+            path=path/part
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            else:
+                path.chmod(0o700)
+            private_directory(path)
     def add(self,rel,source=None,data=None,executable=False):
         rel=str(safe_rel(rel))
         if rel in self.files or len(self.files)>=MAX_FILES:raise ValueError("duplicate/bounded staging path")
-        dest=self.path/rel;dest.parent.mkdir(parents=True,exist_ok=True)
+        dest=self.path/rel;self.parents(rel)
         if data is not None:
             if source is not None:raise ValueError("ambiguous input")
             expected=hashlib.sha256(data).hexdigest();size=len(data)
@@ -416,9 +465,11 @@ def stage_bundle(work,ally,expected,logpath,output,hosts,profile):
         raise ValueError("explicit absolute paths required")
     work=work.resolve(strict=True);ally=ally.resolve(strict=True)
     logpath=logpath.resolve(strict=True)
-    parent=output.parent.resolve(strict=True)
+    lexical_parent=Path(os.path.normpath(output.parent))
+    parent=canonical_directory(output.parent)
     output=parent/output.name
-    if not output.name or parent.stat().st_uid!=os.getuid() or os.path.lexists(output) or any(output.is_relative_to(Path(p)) for p in ("/usr","/etc","/bin","/lib","/sbin","/opt","/run")):
+    info=parent.lstat()
+    if (parent!=lexical_parent or not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)&0o022 or not output.name or os.path.lexists(output) or any(output.is_relative_to(Path(p)) for p in ("/usr","/etc","/bin","/lib","/sbin","/opt","/run"))):
         raise ValueError("new isolated user-owned output required")
     source=(work/"source").resolve(strict=True);build=(work/"build").resolve(strict=True)
     if source.parent!=work or build.parent!=work or output.is_relative_to(work) or output.is_relative_to(ally):raise ValueError("distinct output/source/build roots required")
@@ -440,6 +491,7 @@ def stage_bundle(work,ally,expected,logpath,output,hosts,profile):
     if len(file_records)!=1 or "BuildID[sha1]="+main["build_id"] not in file_records[0]:
         raise ValueError("compile log build ID mismatch")
     staging=Path(tempfile.mkdtemp(prefix=".allyfg-bundle-",dir=parent))
+    staging.chmod(0o700)
     published=False
     try:
         stage=Stage(staging)
@@ -486,38 +538,53 @@ def stage_bundle(work,ally,expected,logpath,output,hosts,profile):
 
 
 def verify(path):
-    path=path.resolve(strict=True)
-    data=json.loads(bounded_file(path/"manifest.json",1<<20),object_pairs_hook=unique)
-    if data.get("format")!="allyfg.gamescope.developer-bundle.v1" or type(data.get("files")) is not dict or not 1<=len(data["files"])<=MAX_FILES:raise ValueError("invalid bundle manifest")
+    path=canonical_directory(path)
+    private_directory(path)
+    manifest_path=path/"manifest.json"
+    mi=manifest_path.lstat()
+    if not stat.S_ISREG(mi.st_mode) or mi.st_uid!=os.getuid() or stat.S_IMODE(mi.st_mode)!=0o600:
+        raise ValueError("bundle manifest is not private/current-user regular file")
+    data=json.loads(bounded_file(manifest_path,1<<20),object_pairs_hook=unique)
+    if type(data) is not dict or data.get("format")!="allyfg.gamescope.developer-bundle.v1" or type(data.get("files")) is not dict or not 1<=len(data["files"])<=MAX_FILES:raise ValueError("invalid bundle manifest")
     for flag in ("binary_source_attestation","loader_resolution_verified","runtime_verified","model_inference_verified","hardware_verified","installed","activated"):
         if data.get(flag) is not False:raise ValueError("invalid bundle qualification flag")
     if data.get("stage_profile") not in ("0-7","0-8"):raise ValueError("invalid bundle profile")
+    if "manifest.json" in data["files"]:raise ValueError("manifest self-entry")
     expected=set(data["files"])|{"manifest.json"};found=set()
+    expected_dirs=set()
+    for rel in expected:
+        p=safe_rel(rel)
+        expected_dirs.update(str(parent) for parent in p.parents if parent!=Path("."))
+    found_dirs=set()
     # Do not silently skip symlink/special output during validation.
     stack=[(path,0)];entries_count=0
     while stack:
         folder,depth=stack.pop()
         if depth>32:raise ValueError("bundle depth bound")
+        private_directory(folder)
         with os.scandir(folder) as entries:
             for e in entries:
                 entries_count+=1
                 if entries_count>4096:raise ValueError("bundle inventory bound")
-                p=Path(e.path)
-                if e.is_symlink():raise ValueError("symlink in bundle")
-                if e.is_dir(follow_symlinks=False):stack.append((p,depth+1))
-                elif e.is_file(follow_symlinks=False):found.add(str(p.relative_to(path)))
+                p=Path(e.path);rel=str(p.relative_to(path));info=e.stat(follow_symlinks=False)
+                if info.st_uid!=os.getuid():raise ValueError("foreign-owned bundle entry")
+                if stat.S_ISLNK(info.st_mode):raise ValueError("symlink in bundle")
+                if stat.S_ISDIR(info.st_mode):
+                    if stat.S_IMODE(info.st_mode)!=0o700 or rel not in expected_dirs:
+                        raise ValueError("extra/nonprivate bundle directory")
+                    found_dirs.add(rel);stack.append((p,depth+1))
+                elif stat.S_ISREG(info.st_mode):found.add(rel)
                 else:raise ValueError("special bundle file")
                 if len(found)>MAX_FILES+1 or len(stack)>MAX_FILES:raise ValueError("bundle inventory bound")
-    if expected!=found:raise ValueError("bundle file set mismatch")
+    if expected!=found or expected_dirs!=found_dirs:raise ValueError("bundle file/directory set mismatch")
     total=0
     for rel,item in data["files"].items():
-        p=path/safe_rel(rel)
+        p=path/safe_rel(rel);info=p.lstat()
         if type(item) is not dict or set(item)!={"sha256","bytes","mode"} or item["mode"] not in (0o600,0o700):raise ValueError("invalid artifact manifest")
-        if digest(p)!=(item["sha256"],item["bytes"]) or stat.S_IMODE(p.stat().st_mode)!=item["mode"]:raise ValueError("bundle artifact mismatch")
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=item["mode"] or digest(p)!=(item["sha256"],item["bytes"]):raise ValueError("bundle artifact mismatch")
         total+=item["bytes"]
         if total>MAX_TOTAL:raise ValueError("bundle total bound")
     return data
-
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
