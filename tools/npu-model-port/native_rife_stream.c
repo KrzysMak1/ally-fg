@@ -10,7 +10,7 @@
 #include <string.h>
 #include <time.h>
 #include "onnxruntime_c_api.h"
-#ifdef __FAST_MATH__
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0)
 #error "Native field validation requires strict IEEE NaN semantics"
 #endif
 #if ORT_API_VERSION != 25
