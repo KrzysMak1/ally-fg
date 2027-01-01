@@ -109,6 +109,8 @@ def run_peer(binary,version=4,malformed=False):
         else:
             report=json.loads(out)
             assert report["protocol_version"]==4 and report["feedback_collected"]
+            assert not report["local_device_identity_resolved"]
+            assert not report["peer_namespace_equivalence_verified"]
             assert not report["device_identity_verified"]
             assert not report["allocator_qualified"] and not report["import_verified"]
             assert report["main_device"]==dict(major=511,minor=123,resolved=False)
