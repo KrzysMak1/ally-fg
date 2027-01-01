@@ -145,7 +145,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertFalse(self.boundary.use(stamp,self.use));self.assertTrue(self.boundary.poisoned)
         self.store.set_master(True,None);self.assertIsNone(self.boundary.snapshot());self.assertEqual(self.calls,1)
 
-    @patch("main.time_namespace_identity",return_value=(17,111))
+    @patch("main.time_namespace_identity",return_value=(17,111,0,0))
     def test_diagnostic_report_binds_exact_launch_revision_but_never_activates(self,_clock):
         stamp=self.enabled()
         publisher=OwnerDiagnosticPublisher(self.boundary)
@@ -156,8 +156,8 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual((record["steam_session"],record["launch_epoch"],record["appid"]),
                          (stamp.candidate.launch.steam_session,stamp.candidate.launch.launch_epoch,42))
         self.assertEqual(record["preference_revision"],stamp.settings_revision)
-        self.assertEqual(record["time_namespace"],[17,111])
-        with patch("main.time_namespace_identity",return_value=(17,222)):
+        self.assertEqual(record["time_namespace"],[17,111,0,0])
+        with patch("main.time_namespace_identity",return_value=(17,222,0,0)):
             self.assertIsNone(self.store.get_status(42)["owner_diagnostic"])
         status=self.store.get_status(42)
         self.assertIsNone(status["active_appid"]);self.assertEqual(status["runtime_status"],"hold")
@@ -177,7 +177,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertFalse(publisher.publish(stamp,"npu_admission"))
         self.assertFalse(path.exists())
         self.assertIsNone(self.store.get_status(42)["owner_diagnostic"])
-    @patch("main.time_namespace_identity",return_value=(17,111))
+    @patch("main.time_namespace_identity",return_value=(17,111,0,0))
     def test_diagnostic_failure_not_capture_authority_and_postcheck_cleanup(self,_clock):
         stamp=self.enabled()
         publisher=OwnerDiagnosticPublisher(self.boundary)
