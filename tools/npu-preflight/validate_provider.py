@@ -77,16 +77,21 @@ def require_provider(info):
         raise ValueError("strict admission requires ORT 1.x >= 1.25")
 
 
-def admit(ort, name, blob):
+def valid_registration(session):
+    # ORT may register CPU automatically. Assignment is checked separately.
+    return session.get_providers() in ([EP], [EP, "CPUExecutionProvider"])
+
+
+def admitted_session(ort, name, blob):
     if not hasattr(ort.InferenceSession, "get_provider_graph_assignment_info"):
         raise ValueError("ORT assignment recording unavailable")
     options = ort.SessionOptions()
     for key in (STRICT, RECORD):
         options.add_session_config_entry(key, "1")
     session = ort.InferenceSession(blob, sess_options=options, providers=[EP],
-                                   enable_fallback=False)
+                                   enable_fallback=False, read_config_from_model=False)
     session.disable_fallback()
-    if session.get_providers() != [EP]:
+    if not valid_registration(session):
         raise ValueError("unexpected session provider or fallback")
     for key in (STRICT, RECORD):
         if session.get_session_options().get_session_config_entry(key) != "1":
@@ -96,7 +101,11 @@ def admit(ort, name, blob):
     groups = list(session.get_provider_graph_assignment_info())
     if not groups or any(g.ep_name != EP or not g.get_nodes() for g in groups):
         raise ValueError("missing or non-VitisAI graph assignment")
-    return sum(len(g.get_nodes()) for g in groups)
+    return session, sum(len(g.get_nodes()) for g in groups)
+
+
+def admit(ort, name, blob):
+    return admitted_session(ort, name, blob)[1]
 
 
 def main():

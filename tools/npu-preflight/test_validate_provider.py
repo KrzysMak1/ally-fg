@@ -77,16 +77,20 @@ class TestAdmission(unittest.TestCase):
         for key in (v.STRICT, v.RECORD):
             options.add_session_config_entry.assert_any_call(key, "1")
         ort.InferenceSession.assert_called_once_with(
-            b"fixture", sess_options=options, providers=[v.EP], enable_fallback=False)
+            b"fixture", sess_options=options, providers=[v.EP], enable_fallback=False,
+            read_config_from_model=False)
         session.disable_fallback.assert_called_once()
         session.run.assert_not_called()
 
     def test_fallback_and_missing_assignment(self):
         ort, session = mock_runtime()
         session.get_providers.return_value = [v.EP, CPU]
-        with self.assertRaisesRegex(ValueError, "fallback"):
-            v.admit(ort, NAME, b"fixture")
-        session.get_providers.return_value = [v.EP]
+        self.assertEqual(v.admit(ort, NAME, b"fixture"), 1)
+        for providers in ([CPU], [CPU, v.EP], [v.EP, "OtherEP"], [v.EP, CPU, "OtherEP"]):
+            session.get_providers.return_value = providers
+            with self.assertRaisesRegex(ValueError, "fallback"):
+                v.admit(ort, NAME, b"fixture")
+        session.get_providers.return_value = [v.EP, CPU]
         for groups in ([], [NS(ep_name=CPU)], [NS(ep_name=v.EP, get_nodes=lambda: [])]):
             session.get_provider_graph_assignment_info.return_value = groups
             with self.assertRaisesRegex(ValueError, "assignment"):

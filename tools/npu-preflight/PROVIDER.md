@@ -37,8 +37,9 @@ based on the [1.25 Python API implementation](https://github.com/microsoft/onnxr
 This is a tool compatibility floor, not an AMD support guarantee. It disables
 Python retry and sets [ORT session options](https://github.com/microsoft/onnxruntime/blob/v1.25.0/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h)
 to disable CPU EP fallback and record assignments. Missing assignment data,
-additional session providers, non-VitisAI assignments or changed interfaces
-fail admission. This deliberately rejects even mixed graphs with CPU glue.
+unexpected registrations, non-VitisAI assignments or changed interfaces
+fail admission. ORT may register CPU after VitisAI by default. No CPU
+assignment is accepted. Model-supplied session settings are disabled. This deliberately rejects even mixed graphs with CPU glue.
 
 No inference or profiling runs. Recorded assignments describe the ORT
 partition. They cannot exclude CPU work inside VitisAI itself. AMD's Linux
