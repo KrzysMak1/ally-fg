@@ -1,12 +1,16 @@
 # Stage 7: same-stock-command RIFE FP32 input diagnostic
 
-**Source candidate only; actual full pinned build and nested runtime
-remain HOLD until separately verified.** This is a separate optional
+**Source and actual full pinned build qualified; nested/physical runtime
+remains HOLD until separately verified.** This is a separate optional
 capture diagnostic on the exact Stage 0–6 Gamescope source stack
 (`7b1e43e0d713808195b561b1544a9c37ad6ad2a0`). No generated presentation,
 NPU handoff, capture export, model execution or CPU/GPU model fallback.
 No physical GPU, display or handheld was used in validating this
 source patch. The ordinary stock real-only compositor path remains.
+Actual Stage 0–7 full Arch build/link passed 718/718 steps at
+`234bbb45727bd8729c01d933044196dcfa7fed01`, [CI run 53205943572/job 164763582147](https://github.com/KrzysMak1/ally-fg/actions/runs/53205943572/job/164763582147).
+See [compile evidence](COMPILE-CI.md) for executable and generated header
+fingerprints. No real compositor or NPU execution was performed.
 
 The exact shader is
 [tools/rife-vulkan-input/rife_input.comp](../rife-vulkan-input/rife_input.comp)
@@ -85,8 +89,8 @@ generation/geometry or scheduling authority.
 
 ## Verification
 
-The Stage7 patch contains five stock source paths. The pinned source
-test applies all seven previous stage checks in order and the Stage7
+The Stage7 patch contains five stock source paths. Independent source
+checks passed 38/38. The pinned source test applies all seven previous stage checks in order and the Stage7
 overlay, compares the exact shader/profile and unchanged DualPyr
 shader, verifies actual stock submit/GC reset/metadata order and
 no extra queue submit/wait. The real API-shaped mock runs the original
@@ -116,8 +120,8 @@ results.
 The isolated actual Arch compile workflow now checks/applies Stage7,
 compares the new embedded header/shader and old untouched shader, and
 requires both actual Meson-generated shader headers before claiming a
-new stock build. Prior actual Stage0–6 success is not a Stage7
-compile result. Real explicit-sync nested capture, exact independent
+new stock build. The separate Stage 0–7 compile is now confirmed in the
+actual job above. Real explicit-sync nested capture, exact independent
 full-resolution A/B retention and typed reduced-slot/current-pair
 handoff remain separate prerequisites; no production worker or display
 activation follows from this source patch.
