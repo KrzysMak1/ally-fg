@@ -68,3 +68,42 @@ across pairs, remove strict validation, change deadlines, or assume a
 real NPU speedup. Any later batching experiment must independently measure
 the complete real evidence path and preserve every individual acceptance
 boundary.
+
+## SHA-256 provider and chunk size: HOLD replacement
+
+`source_hash.rs` independently hashes two immutable 1920x1080 BGRA8
+patterns (8,294,400 bytes each). It compares the existing Rust sha2
+dependency with the same OpenSSL EVP context/init/update/final sequence
+used by the C++ boundary, one-shot input versus 64KiB updates. No hashes
+are merged or skipped. Each attempt computes two separate SHA-256
+digests and validates both against the reference; the two different
+pattern digests also matched an independent Python hashlib calculation.
+64 counterbalanced timed attempts per mode, two separate batches:
+
+| Mode | Batch 1 median / p95 | Batch 2 median / p95 |
+|---|---:|---:|
+| Rust sha2 full | 7.619 / 8.084 ms | 7.632 / 8.179 ms |
+| OpenSSL EVP full | 7.690 / 8.293 ms | 7.681 / 8.134 ms |
+| Rust sha2 64KiB | 7.664 / 8.150 ms | 7.700 / 8.139 ms |
+| OpenSSL EVP 64KiB | 7.678 / 8.154 ms | 7.652 / 7.991 ms |
+
+Cloud CPU advertised SHA instructions; OpenSSL 3.5.10 and the same
+cached release sha2 dependency were used. All 512 timed attempts matched
+both exact digests. Results do not show a stable provider or chunk-size
+advantage, and the isolated microbenchmark cannot predict ROG hardware
+or complete receipt-to-render performance. Keep the existing independent
+implementations; do not introduce Rust OpenSSL linkage solely for this.
+
+Optional developer-only reproduction against already compiled matching
+sha2 release dependency and its transitive dependency directory:
+
+```sh
+rustc --edition=2021 -C opt-level=3 -L dependency="$RUST_DEPS" \
+    --extern sha2="$SHA2_RLIB" tools/rife-neutral-bench/source_hash.rs \
+    -o /tmp/ally-rife-source-hash
+timeout 30 /tmp/ally-rife-source-hash
+```
+
+The benchmark itself links trusted local system libcrypto. It is not
+part of the renderer/controller build, changes no production dependency
+or cryptographic gate, and emits only synthetic hashes and timings.
