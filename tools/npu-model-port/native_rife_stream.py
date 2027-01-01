@@ -75,13 +75,17 @@ def profile_record(root,generation,pair):
     return dict(name=name,sha256=hashlib.sha256(raw).hexdigest())
 
 
-def input_bytes(a,b):
+def validate_input_arrays(a,b):
     import numpy as np
     for value in (a,b):
         if (value.shape!=(1,3,H,W) or value.dtype!=np.float32
                 or not value.flags.c_contiguous or not np.isfinite(value).all()
                 or value.min()<0 or value.max()>1):
             raise ValueError("Invalid reduced RGB input")
+
+
+def input_bytes(a,b):
+    validate_input_arrays(a,b)
     return a.astype("<f4",copy=False).tobytes()+b.astype("<f4",copy=False).tobytes()
 
 

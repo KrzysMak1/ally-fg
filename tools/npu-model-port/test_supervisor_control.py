@@ -309,5 +309,18 @@ class TestControl(unittest.TestCase):
                 f.cleanup()
 
 
+class InputValidationOnly(unittest.TestCase):
+    def test_arrays_validate_without_serialization(self):
+        valid=np.zeros(2*sc.FRAME_BYTES//4,dtype="<f4")
+        valid[-1]=1.0
+        with patch.object(sc.native,"input_bytes",side_effect=AssertionError("unexpected serialization")):
+            a,b=sc._arrays(valid.tobytes())
+            self.assertFalse(a.flags.writeable)
+            self.assertFalse(b.flags.writeable)
+            self.assertEqual(float(b.reshape(-1)[-1]),1.0)
+            for bad in (np.nan,np.inf,-0.01,1.01):
+                valid[-1]=bad
+                with self.assertRaises(ValueError):sc._arrays(valid.tobytes())
+
 if __name__=="__main__":
     unittest.main()

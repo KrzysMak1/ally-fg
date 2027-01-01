@@ -228,7 +228,7 @@ def _arrays(payload):
     values = np.frombuffer(payload, dtype="<f4")
     a = values[:FRAME_BYTES//4].reshape(1, 3, native.H, native.W)
     b = values[FRAME_BYTES//4:].reshape(1, 3, native.H, native.W)
-    native.input_bytes(a, b)
+    native.validate_input_arrays(a, b)
     return a, b
 
 
