@@ -182,6 +182,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
+          command -v glslangValidator
+          command -v spirv-val
           dir="$RUNNER_TEMP/rife-vulkan-input"
           mkdir -p "$dir"
           glslangValidator -V --target-env vulkan1.1 -o "$dir/rife-input.spv" tools/rife-vulkan-input/rife_input.comp
