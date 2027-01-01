@@ -65,6 +65,11 @@ The tests never load or run that graph.
   then [1,1,256,384] mask. Host memory is only staging for the admitted
   VitisAI session, not a CPU motion-estimation backend. Native and Python
   validate finite flow within one grid span per axis and mask in [0,1].
+  Before **every** Run, native staging is poisoned element by element with
+  NaN (strict IEEE semantics; fast-math is rejected at compile time), so
+  an untouched or partially overwritten field cannot masquerade as valid
+  zero flow/mask or stale prior output. Native also checks that the actual
+  output handles remain exactly the preallocated flow/mask handles.
 * Native uses fresh RunOptions and a distinct per-run profile prefix
   `rife_<generation>_<pair>` under the same private cache. Session-level
   profiling remains off. The candidate is sent to the private supervisor
@@ -106,7 +111,20 @@ python3 -B -m unittest -v test_native_rife_stream
 
 Tests use mocked child responses and neutral tensors, actual strict
 midpoint per-run trace parsing on synthetic events, and no AMD SDK.
-They reject wrong identity, invalid fields, mixed/missing/invalid trace
+A separate neutral C test uses the exact native field validation helper,
+showing that the old zero-fill strategy accepts untouched fields (RED
+control), whereas NaN poisoning rejects untouched/partial/stale fields
+and accepts complete finite output with the expected handles (GREEN):
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -pedantic -isystem "$HEADERS" \\
+    tools/npu-model-port/test_native_rife_stream_output.c -lm -o /tmp/native-rife-stream-output-test
+/tmp/native-rife-stream-output-test
+```
+
+This test includes the validation implementation but executes no ORT
+library, Run, model or device. The Python tests reject wrong identity,
+invalid fields, mixed/missing/invalid trace
 evidence, changed compiler report, deadline expiry, invalid input and
 missing provider/admission evidence before any model read/GO.
 
