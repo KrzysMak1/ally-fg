@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as work:
     ally.mkdir()
     for name in ("rife_full_diagnostic.hpp", "stock_rife_full_source.hpp", "rife_stage4_adapter.hpp",
                  "raw_image_capability.hpp", "raw_sdr_admission.hpp", "snapshot_slots.hpp",
-                 "pair_gate.hpp", "rife_reduced_pair.hpp", "rife_capture_profile.hpp"):
+                 "pair_gate.hpp", "rife_reduced_pair.hpp", "rife_capture_profile.hpp", "latest_worker.hpp"):
         shutil.copyfile(integration / name, ally / name)
     # Exact same Vulkan API-shaped declarations as Stage9's separately
     # tested native copy fixture; no real GPU or compositor symbols linked.
@@ -40,12 +40,12 @@ with tempfile.TemporaryDirectory() as work:
     control.mkdir(parents=True)
     (root / "tools/gamescope-integration").symlink_to(ally, target_is_directory=True)
     shutil.copytree(here.parent / "include", control.parent / "include")
-    for name in ("neutral_control.hpp", "diagnostic_authority.hpp"):
+    for name in ("neutral_control.hpp", "diagnostic_authority.hpp", "diagnostic_lifecycle.hpp"):
         shutil.copyfile(here / name, control / name)
     main = root / "exact.cpp"
     main.write_text("""
 #define ALLYFG_EXPLICIT_NEUTRAL_CONTROL_TEST 1
-#include "diagnostic_authority.hpp"
+#include "diagnostic_lifecycle.hpp"
 #include "AllyFG/rife_full_diagnostic.hpp"
 // Instantiate the actual offer template on the actual Stage9 view.
 allyfg::rife_neutral_control::OfferStatus exact_stage9_offer(
@@ -63,8 +63,15 @@ allyfg::rife_neutral_control::OfferStatus exact_stage9_map_offer(
     auto key=authority.map(view.reduced,diagnostic_expiry);
     return key?bridge.offer(view,*key):allyfg::rife_neutral_control::OfferStatus::Stale;
 }
+// Actual Stage9 worker callback-shaped lifecycle offer, no actual owner.
+allyfg::rife_neutral_control::OfferStatus exact_stage9_lifecycle_offer(
+    allyfg::rife_neutral_control::DiagnosticLifecycle& lifecycle,
+    const allyfg::gamescope_integration::RifeFullDiagnosticView& view,
+    uint64_t diagnostic_expiry) noexcept {
+    return lifecycle.offer(view,diagnostic_expiry);
+}
 """)
     subprocess.run(["g++", "-std=c++23", "-fno-exceptions", "-ffast-math",
                     "-Wall", "-Wextra", "-Werror", "-pedantic", "-I", HEADERS,
                     "-I", str(control), "-c", str(main), "-o", str(root / "exact.o")], check=True)
-print("Exact Stage9 RifeFullDiagnosticView mapper/bridge compatibility: PASS (compile only)")
+print("Exact Stage9 RifeFullDiagnosticView mapper/bridge/lifecycle compatibility: PASS (compile only)")

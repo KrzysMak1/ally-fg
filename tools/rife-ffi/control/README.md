@@ -189,3 +189,58 @@ expiry, current C superseding B, external authority revocation and
 revocation during a current snapshot. The compile-only Stage9 fixture
 instantiates the exact `RifeFullDiagnosticView` mapper→offer type.
 No device, subprocess, model, frames or output is activated by these tests.
+
+## Explicit neutral diagnostic lifecycle (Stage12 standalone source seam)
+
+`DiagnosticLifecycle` owns one separate checked pthread and connects the
+actual Stage9 worker callback shape to `DiagnosticAuthority::map` and
+Stage10's synchronous owned mailbox offer. It is built only by explicitly
+neutral test translation units, with the same mandatory test macro. It
+is not an enabled Gamescope hook. The pinned Stage9 source still has no
+trusted live selection/session owner that could legitimately instantiate
+this object; its static capture env flags and AppID are **not** authority.
+No new environment toggle, production library selection or stock build
+link dependency is added. Real Steam ownership/publication is separate.
+
+The future **non-render** owner supplies an explicit immutable diagnostic
+session, actual `RifeCaptureEpochTracker`, external thread-safe bounded
+current callback/context and trusted absolute neutral library path, then
+calls `start`. No caller can select a different fixture or model. The
+worker alone constructs, starts, polls, consumes, finishes, cancels and
+destroys the FFI bridge. While admitting/idle it independently checks
+session validity; loss cancels without any captured pair. It admits at
+most one accepted pair, then permanently closes input, discards exact
+validated neutral fields and reports only a count and actual terminal /
+destroy status. No caller receives raw pixels or model fields.
+
+At the future `StockComputeCapture<Rife>::consume` owned Stage9 callback,
+`offer(view, diagnostic_expiry)` is nonwaiting and invokes only the
+mapper and bounded synchronous Stage10 CPU copies; `Busy`, `Stale` or
+`Closed` must be diagnostic drops, not changes to stock checksum or
+presentation. Pointer publication, startup cancellation, active producer
+and permanent closure share one atomic gate; the worker never destroys
+its bridge before the in-progress offer leaves. The host must revoke and
+call `request_cancel` on authority loss, join the existing capture
+producer before `shutdown_after_producer_join`, and keep the external
+tracker/context and lifecycle object alive until both have quiesced.
+
+Cleanup retries once on explicit `CLEANUP_PENDING`; a five-second
+control polling budget and bounded destroy retries end in quarantine if
+exact process retirement is not established. This is not a hard
+pthread-join timeout: the trusted in-process library and callbacks must
+return, and an active capture callback must drain. Do not detach or
+force-cancel a thread with borrowed context. A quarantined live library
+is retained by the existing bridge rather than declaring success.
+`PANIC_CONSUMED` and `OK` are distinguishable actual destroy statuses;
+only actual retired process + consumed handle can be `Retired`.
+
+Strict lifecycle tests use the already built neutral fixture Rust library
+and its real private process supervisor, with no device or model: checked
+pthread denial, symbol-less default library rejection, startup cancellation,
+idle external authority loss, actual Stage9-shaped owned pair copy,
+one accepted offer, actual no-cancel neutral receipt within the original
+250ms real-monotonic pair budget and subsequent terminal COMPLETE (no
+timing retries), explicit cancellation,
+active-producer drain under
+revocation and terminal retirement. The
+compile-only test instantiates `offer` with exact Stage9 full view.

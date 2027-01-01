@@ -1,0 +1,158 @@
+#pragma once
+#include "diagnostic_authority.hpp"
+#include "../../gamescope-integration/latest_worker.hpp"
+#include <chrono>
+
+namespace allyfg::rife_neutral_control {
+enum class LifecyclePhase {Fresh,Starting,Running,Stopping,Rejected,Retired,Quarantined};
+// Explicit neutral-test only. The real selection owner supplies and keeps
+// alive the tracker, immutable session and independent authority callback.
+// This object never discovers a window, mints authority, or presents output.
+class DiagnosticLifecycle {
+public:
+    DiagnosticLifecycle(const gs::RifeCaptureEpochTracker& tracker,DiagnosticSession session,
+                        DiagnosticAuthority::Current current,void* context) noexcept:
+        owner_(std::this_thread::get_id()),session_(session),context_(context),current_(current),
+        authority_(tracker,session,&check_authority,&clock,this){}
+    DiagnosticLifecycle(const DiagnosticLifecycle&)=delete;
+    DiagnosticLifecycle& operator=(const DiagnosticLifecycle&)=delete;
+    // Host contract: stop/join the sole capture producer before destruction.
+    ~DiagnosticLifecycle(){request_cancel();worker_.join();}
+    // Explicit owner only, OFF render thread. Library is trusted local test
+    // build, never client/env-selected. One start, no fallback or restart.
+    bool start(const char* trusted_absolute_library,gs::CheckedWorker::Create create=&pthread_create) noexcept {
+        if(std::this_thread::get_id()!=owner_||phase_.load()!=LifecyclePhase::Fresh)return false;
+        phase_.store(LifecyclePhase::Rejected);
+        if(!trusted_absolute_library||trusted_absolute_library[0]!='/'||!create||
+           !current_||!authority_.session_current()){request_cancel();return false;}
+        const auto n=strnlen(trusted_absolute_library,path_.size());
+        if(!n||n==path_.size()){request_cancel();return false;}
+        std::memcpy(path_.data(),trusted_absolute_library,n+1);
+        phase_.store(LifecyclePhase::Starting);
+        if(!worker_.start([](void* p){static_cast<DiagnosticLifecycle*>(p)->run();},this,create)){
+            request_cancel();phase_.store(LifecyclePhase::Rejected);return false;
+        }
+        return true;
+    }
+    LifecyclePhase phase() const noexcept {return phase_.load();}
+    uint64_t completed() const noexcept {return completed_.load();} // neutral metadata count, no fields
+    uint32_t terminal_phase() const noexcept {return terminal_.load();}
+    int32_t destroy_status() const noexcept {return destroy_status_.load();}
+    // Existing Stage9 capture worker only. Borrowed spans remain valid until
+    // offer returns, which synchronously copies them using Stage10. No FFI,
+    // mutex, waiting, allocation or foreign callback on the render thread.
+    template<class FullView>
+    OfferStatus offer(const FullView& view,uint64_t diagnostic_expiry) noexcept {
+        unsigned expected=open;
+        if(!gate_.compare_exchange_strong(expected,active))return expected&closed?OfferStatus::Closed:OfferStatus::Busy;
+        struct Guard {std::atomic<unsigned>& gate;~Guard(){gate.fetch_and(~active);}} guard{gate_};
+        if(stopping_.load()||!bridge_)return OfferStatus::Closed;
+        auto key=authority_.map(view.reduced,diagnostic_expiry);
+        if(!key)return OfferStatus::Stale;
+        const auto status=bridge_->offer(view,*key);
+        // One accepted pair per explicit session. Seal while the sole
+        // producer still owns the gate, before any subsequent offer.
+        if(status==OfferStatus::Accepted)close();
+        return status;
+    }
+    // Any thread. Closing and publication share the same atomic gate; a
+    // stop racing startup cannot reopen admission. No pointer dereference.
+    void request_cancel() noexcept {
+        stopping_.store(true);authority_.revoke();close();
+    }
+    // Explicit owner, OFF render thread, after capture worker join. A
+    // trusted callback/library may still delay pthread join; never detach
+    // or claim a hard wall-clock timeout for in-process code.
+    bool shutdown_after_producer_join() noexcept {
+        if(std::this_thread::get_id()!=owner_)return false;
+        request_cancel();worker_.join();
+        return phase()==LifecyclePhase::Rejected||phase()==LifecyclePhase::Retired||phase()==LifecyclePhase::Fresh;
+    }
+private:
+    static constexpr unsigned open=0,active=1,closed=2,starting=4;
+    static constexpr uint64_t cleanup_ns=5'000'000'000ull;
+    static_assert(std::atomic<unsigned>::is_always_lock_free);
+    static bool check_authority(void* p,const DiagnosticSession& s) noexcept {
+        auto& self=*static_cast<DiagnosticLifecycle*>(p);
+        return !self.stopping_.load()&&self.current_&&self.current_(self.context_,s)&&!self.stopping_.load();
+    }
+    static uint64_t clock(void*) noexcept {return monotonic_ns();}
+    void close() noexcept {gate_.fetch_or(closed);}
+    // Closed is permanent, and an in-progress producer is guaranteed to
+    // leave before its borrowed pointer can become invalid. No detach.
+    void drain_producer() noexcept {
+        close();while(gate_.load()&active)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        bridge_=nullptr;
+    }
+    static bool discard_result(void*,const DiagnosticView& result) noexcept {
+        return result.evidence.hardware_verified==0; // no caller output or field export
+    }
+    void run() noexcept {
+        NeutralControlBridge bridge(&DiagnosticAuthority::callback,&authority_);
+        if(!authority_.session_current()||!bridge.start(path_.data(),session_.generation,session_.revocation,
+           ALLY_RIFE_FIXTURE_NORMAL,session_.expiry)){
+            close();phase_.store(bridge.handle_live()?LifecyclePhase::Quarantined:LifecyclePhase::Rejected);return;
+        }
+        uint64_t cleanup_at=0;
+        bool opened=false,finished_pair=false,finish_sent=false,cleanup_retry=false;
+        for(;;){
+            if(!authority_.session_current()||stopping_.load()){
+                request_cancel();bridge.request_cancel();phase_.store(LifecyclePhase::Stopping);
+            }
+            const auto state=bridge.step();
+            if(state==ControlPhase::Quarantined){drain_producer();phase_.store(LifecyclePhase::Quarantined);return;}
+            if(state==ControlPhase::Retired){
+                drain_producer();terminal_.store(bridge.terminal_phase());
+                // No producer can still refer to the stack's bridge.
+                for(unsigned attempt=0;attempt<32&&bridge.handle_live();++attempt){
+                    const bool consumed=bridge.destroy_retired();destroy_status_.store(bridge.destroy_status());
+                    if(consumed)break;
+                    if(bridge.phase()!=ControlPhase::Retired)break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                phase_.store(bridge.handle_live()?LifecyclePhase::Quarantined:LifecyclePhase::Retired);return;
+            }
+            if(state==ControlPhase::Canceling||state==ControlPhase::CleanupPending){
+                request_cancel();bridge.request_cancel();
+                if(state==ControlPhase::CleanupPending&&!cleanup_retry){cleanup_retry=true;(void)bridge.retry_cleanup();}
+            }
+            if(stopping_.load()){
+                phase_.store(LifecyclePhase::Stopping);const auto now=monotonic_ns();
+                if(!cleanup_at)cleanup_at=now;
+                if(!now||now<cleanup_at||now-cleanup_at>=cleanup_ns){
+                    drain_producer();phase_.store(LifecyclePhase::Quarantined);return;
+                }
+            }else if(state==ControlPhase::Idle&&!opened){
+                bridge_=&bridge;unsigned expected=starting;
+                if(gate_.compare_exchange_strong(expected,open)){
+                    opened=true;phase_.store(LifecyclePhase::Running);
+                }else{bridge_=nullptr;request_cancel();bridge.request_cancel();}
+            }else if(state==ControlPhase::ResultReady&&!finished_pair){
+                // One diagnostic result only; Stage10 independently proves
+                // exact current receipt and numeric payload, then discard.
+                close();if(bridge.consume(&discard_result,nullptr)){
+                    completed_.store(1);finished_pair=true;
+                }else{request_cancel();bridge.request_cancel();}
+            }else if(state==ControlPhase::Idle&&finished_pair&&!finish_sent){
+                if(bridge.finish(session_.expiry))finish_sent=true;
+                else{request_cancel();bridge.request_cancel();}
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    const std::thread::id owner_;
+    const DiagnosticSession session_;
+    void* const context_;
+    const DiagnosticAuthority::Current current_;
+    DiagnosticAuthority authority_;
+    std::array<char,4096> path_{};
+    std::atomic<LifecyclePhase> phase_{LifecyclePhase::Fresh};
+    std::atomic<bool> stopping_{false};
+    std::atomic<unsigned> gate_{starting};
+    std::atomic<uint64_t> completed_{0};
+    std::atomic<uint32_t> terminal_{0};
+    std::atomic<int32_t> destroy_status_{ALLY_RIFE_EMPTY};
+    NeutralControlBridge* bridge_=nullptr; // publication/close via gate, not independent lifetime
+    gs::CheckedWorker worker_; // joins before state destruction
+};
+}
