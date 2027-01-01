@@ -1,0 +1,66 @@
+# Pinned Gamescope compile-only CI
+
+The [Gamescope pinned compositor compile workflow](../../.github/workflows/gamescope-compile.yml)
+is a separate qualification from the existing local source/mock tests. It
+runs the genuine patched compositor and WSI build on a standard public
+GitHub hosted Linux runner, in a disposable Arch base-devel container.
+It does **not** install or launch Gamescope, bind DRM or Wayland, start
+a session, run an NPU model or validate actual GPU capture/presentation.
+A green compile would still leave those runtime and hardware gates open.
+
+The job is manually dispatchable, or runs on main pushes changing the
+actual Gamescope integration source/patches or compile workflow/script.
+It cancels superseded builds on the same ref, has a 45-minute limit, uses
+read-only repository permissions and no secrets, and skips private
+repositories. Per [GitHub's billing documentation](https://docs.github.com/en/actions/concepts/billing-and-usage),
+standard runners on public repositories are free; this workflow selects
+only the standard `ubuntu-latest` runner and uploads no artifacts/cache.
+
+The exact [upstream Arch CI workflow](https://github.com/ValveSoftware/gamescope/blob/7b1e43e0d713808195b561b1544a9c37ad6ad2a0/.github/workflows/main.yml)
+uses an Arch base-devel container, current pacman packages, and GCC
+with `--werror --auto-features=enabled`. The no-VR variant disables input
+emulation and OpenVR. Our compile script verifies the exact upstream
+commit and six relevant gitlinks individually; the unused OpenVR gitlink
+is verified but never fetched. It does not recursively initialize
+unrelated ReShade dependencies. The exact upstream GLM/stb wrap commits
+and applied Meson overlay files are checked, and configure uses
+`--wrap-mode=nodownload` plus forced source fallbacks for libliftoff,
+vkroots, wlroots and libdisplay-info. No silently different version is
+used for those source dependencies. The other distro dependency
+versions are logged; Arch's rolling package set and its image tag are
+not a bit-for-bit reproducible package snapshot.
+
+Pinned upstream source hashes are verified using the existing probe,
+then stage 0 and stock-command stage 1 patches are checked and applied.
+The embedded headers must match the standalone sources. No redundant
+source/mock test suite is executed by this compile job. Meson builds the
+ordinary full no-VR compositor configuration (DRM/Wayland/WSI/PipeWire)
+with the source's actual C++23 and no-exceptions build flags. Input
+emulation, benchmarks, OpenVR and executable unit tests are omitted for
+this compile-only qualification. Source or dependency failures fail the
+job; Meson and compiler output stays in the job log including tail
+diagnostics on failure. No successful binary is claimed before the job
+actually builds the executable.
+
+The WSI layer requires Vulkan-Headers >=1.4.335. The pinned source also
+requires Wayland server >=1.23, libdrm >=2.4.113, wlroots 0.20.x,
+libdisplay-info 0.4.x, libliftoff 0.5.x and libavif >=1.0.
+The [official Arch wlroots0.20 package](https://archlinux.org/packages/extra/x86_64/wlroots0.20/),
+[libdisplay-info package](https://archlinux.org/packages/extra/x86_64/libdisplay-info/)
+and [Vulkan headers package](https://archlinux.org/packages/extra/any/vulkan-headers/)
+were checked as compatible major versions at workflow preparation;
+the actual runner's resolver and Meson checks remain authoritative.
+
+For a separate disposable Arch build environment that already has the
+workflow's packages, the same source-build entry point is:
+
+```bash
+bash tools/gamescope-integration/build-pinned-gamescope.sh
+```
+
+This command downloads the pinned source/dependencies and compiles into
+a new temp directory; don't run it against an installed compositor.
+It requires sufficient disk and network access. The workflow does not
+test actual display, NPU, release timeline lifetimes, or scanout. A
+subsequent nested compositor run with validation layers and controlled
+explicit-sync frames is an independent gate. See [STOCK-SNAPSHOT.md](STOCK-SNAPSHOT.md).

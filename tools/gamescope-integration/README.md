@@ -121,6 +121,13 @@ the actual Vulkan declarations and API-shaped mocked objects.
 No full Gamescope compile, real readback, NPU inference or presentation
 has been qualified.
 
+## Actual compositor compile gate
+
+[Compile-only CI](COMPILE-CI.md) uses a separate public hosted Arch
+container workflow for the genuine pinned no-VR Gamescope source build.
+It is not a substitute for the nested explicit-sync fixture or hardware
+qualification; the workflow definition alone does not establish a pass.
+
 ## Repeat local tests
 
 ```sh

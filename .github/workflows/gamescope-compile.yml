@@ -1,0 +1,62 @@
+name: Gamescope pinned compositor compile
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/gamescope-compile.yml'
+      - 'tools/gamescope-integration/build-pinned-gamescope.sh'
+      - 'tools/gamescope-integration/probe.py'
+      - 'tools/gamescope-integration/gamescope-stage*.patch'
+      - 'tools/gamescope-integration/observer.hpp'
+      - 'tools/gamescope-integration/latest_worker.hpp'
+      - 'tools/gamescope-integration/pair_gate.hpp'
+      - 'tools/gamescope-integration/stock_snapshot.hpp'
+      - 'tools/gamescope-integration/snapshot_slots.hpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gamescope-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    # Standard public runner only. If repository visibility changes, skip
+    # rather than consuming private repository minutes.
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Matches the pinned upstream Arch CI scheme, not the host computer.
+      - name: Prepare disposable Arch build container
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman -Syu --needed --noconfirm \
+            git meson ninja clang glslang file python libcap wlroots0.20 sdl2 \
+            vulkan-headers vulkan-icd-loader libx11 libxmu libxcomposite \
+            libxrender libxres libxtst libxkbcommon libdrm libinput \
+            wayland-protocols benchmark xorg-xwayland pipewire cmake \
+            libavif libheif aom rav1e libdecor libxdamage luajit catch2 \
+            wayland pkgconf libxcursor libxext libxfixes libxxf86vm libxi \
+            pixman systemd-libs seatd lcms2 xcb-util-wm libdisplay-info hwdata
+          # Only the disposable container's downloaded package cache.
+          pacman -Scc --noconfirm
+          cat /etc/os-release
+          pacman -Q
+          df -h .
+
+      - name: Checkout Ally-FG source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Compile real pinned Gamescope (no VR, no installation)
+        run: bash tools/gamescope-integration/build-pinned-gamescope.sh

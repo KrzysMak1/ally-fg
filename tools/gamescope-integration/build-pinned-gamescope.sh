@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Compile-only on a disposable standard public GitHub runner's Arch container.
+# No install, application launch, real device, NPU, secrets, or GPU required.
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+integration="$root/tools/gamescope-integration"
+pin=7b1e43e0d713808195b561b1544a9c37ad6ad2a0
+work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ally-gamescope-build.XXXXXX")"
+source_tree="$work/source"
+build_tree="$work/build"
+logs="$work/logs"
+mkdir -p "$logs"
+
+# The job console is the retained compile log. Avoid artifacts/cache storage.
+# Retain the exact dependency/configuration error on setup or compile failure.
+on_exit() {
+    local rc=$?
+    if (( rc != 0 )); then
+        printf 'Gamescope compile FAILED (%d); no runtime result.\n' "$rc" >&2
+        if [[ -f "$build_tree/meson-logs/meson-log.txt" ]]; then
+            printf '\n==== Meson configuration diagnostic (last 250 lines) ====\n' >&2
+            tail -n 250 "$build_tree/meson-logs/meson-log.txt" >&2
+        fi
+        if [[ -f "$logs/compile.log" ]]; then
+            printf '\n==== Compile diagnostic (last 150 lines) ====\n' >&2
+            tail -n 150 "$logs/compile.log" >&2
+        fi
+    fi
+}
+trap on_exit EXIT
+
+printf 'Ally-FG commit: '
+git -C "$root" rev-parse HEAD
+printf 'Gamescope commit: %s\n' "$pin"
+gcc --version | head -n 1
+g++ --version | head -n 1
+meson --version
+ninja --version
+shader_compiler="$(command -v glslang || command -v glslangValidator)"
+"$shader_compiler" --version
+df -h "$work"
+
+# Fetch only the exact upstream commit, not full history or a different release.
+git init "$source_tree"
+git -C "$source_tree" remote add origin https://github.com/ValveSoftware/gamescope.git
+git -C "$source_tree" fetch --no-tags --depth=1 origin "$pin"
+git -C "$source_tree" checkout --detach FETCH_HEAD
+test "$(git -C "$source_tree" rev-parse HEAD)" = "$pin"
+
+# Confirm the exact gitlinks, then initialize only those relevant to this
+# non-VR compositor. OpenVR alone contains ~495 MiB of tracked blobs and
+# the unneeded ReShade nested gitlinks are deliberately not initialized.
+declare -A submodules=(
+    [src/reshade]=696b14cd6006ae9ca174e6164450619ace043283
+    [thirdparty/SPIRV-Headers]=d790ced752b5bfc06b6988baadef6eb2d16bdf96
+    [subprojects/wlroots]=d783533489e1f75d6886c2ab5c5960090ef268f8
+    [subprojects/libdisplay-info]=c67a3e9bedb05ab61c7443704a1a107e76254595
+    [subprojects/libliftoff]=47b903e6a0c018852ff327ececba2e9ad8c62c37
+    [subprojects/vkroots]=20733b938267dcac60f6ac105dbb757f9cc8df9c
+)
+for path in "${!submodules[@]}"; do
+    expected="${submodules[$path]}"
+    entry="$(git -C "$source_tree" ls-tree HEAD -- "$path")"
+    [[ "$entry" == "160000 commit $expected"$'\t'"$path" ]]
+    git -C "$source_tree" submodule update --init --depth 1 -- "$path"
+    test "$(git -C "$source_tree/$path" rev-parse HEAD)" = "$expected"
+    printf 'Pinned gitlink %s %s\n' "$path" "$expected"
+done
+test "$(git -C "$source_tree" ls-tree HEAD -- subprojects/openvr)" = \
+    "160000 commit ff87f683f41fe26cc9353dd9d9d7028357fd8e1a"$'\t'"subprojects/openvr"
+git -C "$source_tree" submodule status
+
+# The reviewed inputs (31 hashes, including actual Meson flags) must match
+# pristine upstream. This is a source admission step, not a second mock CI.
+python3 "$integration/probe.py" --source-tree "$source_tree"
+for patch in gamescope-stage0-observer.patch gamescope-stage1-stock-snapshot.patch; do
+    sha256sum "$integration/$patch"
+    git -C "$source_tree" apply --check "$integration/$patch"
+    git -C "$source_tree" apply "$integration/$patch"
+done
+for header in observer.hpp latest_worker.hpp pair_gate.hpp stock_snapshot.hpp snapshot_slots.hpp; do
+    cmp "$integration/$header" "$source_tree/src/AllyFG/$header"
+done
+git -C "$source_tree" diff --check
+git -C "$source_tree" diff --stat
+
+# Resolve the exact pinned GLM and stb wrap sources and apply the upstream
+# packagefiles Meson overlays. The rest of the compile cannot fetch wraps.
+(
+    cd "$source_tree"
+    meson subprojects download glm stb
+)
+test "$(git -C "$source_tree/subprojects/glm" rev-parse HEAD)" = 0af55ccecd98d4e5a8d1fad7de25ba429d60e863
+test "$(git -C "$source_tree/subprojects/stb" rev-parse HEAD)" = 5736b15f7ea0ffb08dd38af21067c314d6a3aae9
+for wrap in glm stb; do
+    cmp "$source_tree/subprojects/packagefiles/$wrap/meson.build" "$source_tree/subprojects/$wrap/meson.build"
+    printf 'Pinned wrap %s %s\n' "$wrap" "$(git -C "$source_tree/subprojects/$wrap" rev-parse HEAD)"
+done
+
+# Upstream CI compiles with --werror and disables libeis input emulation.
+# Keep the real Gamescope executable, DRM/Wayland/WSI and PipeWire source;
+# OpenVR and executable unit tests are omitted for compile-only qualification.
+# Force the source-pinned fallbacks instead of quietly substituting different
+# system implementations for those gitlinks. Dependency failure is a failure.
+CC=gcc CXX=g++ meson setup "$build_tree" "$source_tree" \
+    --wrap-mode=nodownload --werror --auto-features=enabled \
+    -Dinput_emulation=disabled -Denable_openvr_support=false \
+    -Denable_gamescope=true -Denable_gamescope_wsi_layer=true \
+    -Denable_tests=false -Dbenchmark=disabled \
+    -Dforce_fallback_for=libliftoff,vkroots,wlroots-0.20,libdisplay-info \
+    2>&1 | tee "$logs/setup.log"
+meson configure "$build_tree"
+meson compile -C "$build_tree" -j2 2>&1 | tee "$logs/compile.log"
+test -s "$build_tree/src/gamescope"
+file "$build_tree/src/gamescope"
+sha256sum "$build_tree/src/gamescope"
+df -h "$work"
+printf 'PASS: full pinned Gamescope no-VR source compile only. No installation or runtime qualification.\n'
