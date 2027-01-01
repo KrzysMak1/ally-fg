@@ -38,9 +38,11 @@ eight Stage 0–4 embedded headers and the embedded compute shader must
 match the standalone sources exactly before applying the Stage 5 raw
 SDR correction (new admission header also compared exactly), then
 Stage 6 stock composite feedback identity overlay, then the Stage 7
-separate RIFE aligned-corner input diagnostic. All eight patches are
-applied with checks in order. Stage 2 metadata, Stage 3 per-image format
-and Stage 4/7 compute gates remain explicit opt-in. Both distinct compute
+separate RIFE aligned-corner input diagnostic, Stage 8 private reduced
+pair/atomic focus revocation and Stage 9 full native plus reduced A/B
+ownership diagnostic. All ten patches are applied with checks in order.
+Stage 2 metadata, Stage 3 per-image format and Stage 4/7/8/9 diagnostic
+gates remain explicit opt-in. Both distinct compute
 shaders are compiled by the actual Meson generator, and their generated
 C headers are checked for presence and hashed after the full build. No hardware
 capture or inference is executed by this compile job. Stage 2's stock
@@ -97,14 +99,41 @@ these diagnostic fixtures or run the compositor, model or hardware.
 
 Stage 8 is a separate [reduced-pair source candidate](STOCK-RIFE-REDUCED-PAIR.md).
 The compile script applies it after Stage7 and compares the exact embedded owned-pair header.
-Full Stage0–8 build qualification remains pending; the prior 718/718 success is not a Stage8 build.
+**Stage 0–8 actual full Arch compile and link passed** at ally-fg
+`e41d11a9513863f265ed729efc42d32517dd6f82`, public run
+[53207521365/job 164768550157](https://github.com/KrzysMak1/ally-fg/actions/runs/53207521365/job/164768550157),
+718/718 steps. ELF SHA-256
+`dc6966d19b15949bd179086bed4961a8f7a72788af28828261e359d904270a3a`,
+Build ID `557da7086b039e6e41aed55019440f02128dff52`. Both generated shader
+headers matched the prior compile. Separate pinned-source checks passed
+43/43; no physical NPU or compositor execution.
+
+Stage 9 adds the separate [full native/reduced pair diagnostic](RIFE-STAGE9-FULL-DIAGNOSTIC.md), exact patch SHA-256
+`20367c52a7d47bcaf5d8933ba9459dd10d66c3d7d59eeb8efa057d145327cc4b`.
+The script compares the exact three new embedded headers and unchanged
+Stage8 metadata and both shaders. **Stage 0–9 actual full Arch compile
+and link passed** at ally-fg `3b3fc1e174478beb06abf558cc15f7acf3e5ef3e`
+(tree `5e47b75894e5f18aaf935faf2ffd0e07089a6300`), public run
+[53208312578/job 164771067928](https://github.com/KrzysMak1/ally-fg/actions/runs/53208312578/job/164771067928),
+718/718 steps. ELF SHA-256
+`d8f84816f8e902faca12ce155585c7a47cc312523bc353d6d11d967bd184b45b`,
+Build ID `bdd0a0d05f02a9cc402a5729e7216bedda2ad8e7`.
+Same actual Meson-generated DualPyr shader-header SHA-256
+`048cda7aa76e7a533337637c1b0fbd026d8358df438b0a693ad6b3ebc327c9e6`
+and RIFE shader-header SHA-256
+`5f3c05446ea79ac8b24eac6d408aba7061613d9ef633836b99df0f81c6d506ee`.
+Independent exact source tests passed 47/47; separate actual software shader
+qualification remains 6/6 for the identical shader. No actual game capture,
+Steam/Decky integration, model, physical hardware or generated presentation
+was executed by the compile job.
 
 These are exact source/build qualifications only. Stage 3's evidence
 gate is not proof of actual DMA-BUF importer behavior or target driver
 support; Stage 5/6 color and feedback association does not establish
 actual capture or generated presentation. Stage 7's private reduced-only
 input diagnostic is not full-resolution A/B retention or an NPU handoff.
-Later standalone allocator,
+Stage 8/9 add private owned pair and full native source diagnostics; their
+checksum data is not a production worker handoff. Later standalone allocator,
 worker, coordinator and renderer components are not part of this stock
 compositor compile authority. No redundant
 source/mock test suite is executed by this compile job. Meson builds the
