@@ -73,6 +73,15 @@ public:
         return state_;
     }
 
+    // Feedback/device/generation change invalidates an unattached result.
+    // Pending params are still retained until exact terminal drain.
+    void invalidate_unattached() noexcept {
+        if(state_==State::Pending) state_=State::ExpiredPending;
+        else if(state_==State::Ready){
+            wl_buffer_destroy(buffer_);buffer_=nullptr;state_=State::Expired;
+        }
+    }
+
     // Event-loop owner reports fatal transport/protocol failure. No wire
     // requests/handovers now; pending object is not assumed retired until
     // actual display disconnect or an exact terminal callback, if dispatched.

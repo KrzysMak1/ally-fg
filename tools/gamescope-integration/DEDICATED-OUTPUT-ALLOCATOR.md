@@ -112,3 +112,5 @@ serial, incorrect target node, UUID, enabled extensions and nonempty
 destination checks reject before allocation. The C header also
 compiles under strict C++23, allowing a future C++ control adapter.
 The actual cloud preflight retains HOLD and makes no GPU resource call.
+
+The inactive coordinator that binds this allocation to the exact asynchronous import and future pool registration is documented in [DEDICATED-IMPORT-COORDINATOR.md](DEDICATED-IMPORT-COORDINATOR.md). It does not activate allocation, GPU recording or presentation in Gamescope.

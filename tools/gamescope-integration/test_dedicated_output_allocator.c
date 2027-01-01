@@ -123,18 +123,33 @@ static VKAPI_ATTR VkResult VKAPI_CALL get_fd(VkDevice d,const VkMemoryGetFdInfoK
     if(fault==17){*out=-1;return VK_SUCCESS;}
     if(fault==27){*out=INT32_MAX;return VK_SUCCESS;}
     export_fd=memfd_create("neutral-vulkan-export-fault",0);assert(export_fd>=0);
-    assert(ftruncate(export_fd,fault==18?32:64)==0);*out=export_fd;return VK_SUCCESS;
+    assert(ftruncate(export_fd,fault==18?32:64)==0&&pwrite(export_fd,"X",1,0)==1);*out=export_fd;return VK_SUCCESS;
 }
 static AllyOutputDispatch dispatch={
     enum_ext,properties,formats,query_image,memory_props,
     create_image,destroy_image,actual_modifier,requirements,allocate,free_mem,bind,layout,create_view,destroy_view,get_fd
 };
-int main(void)
+static AllyOutputEvidence test_evidence(void)
 {
     AllyOutputEvidence evidence={.physical=gpu,.logical=device,.connection_epoch=11,.feedback_serial=22,
         .drm_format=ALLY_OUTPUT_ARGB8888,.modifier=0,.main_node={226,0},.target_node={226,128},
         .logical_api_version=VK_API_VERSION_1_3,.enabled_external_extensions=ALLY_OUTPUT_REQUIRED_LOGICAL_EXTENSIONS};
-    memset(evidence.device_uuid,9,VK_UUID_SIZE);
+    memset(evidence.device_uuid,9,VK_UUID_SIZE);return evidence;
+}
+#ifdef ALLY_ALLOCATOR_TEST_FIXTURE_ONLY
+const AllyOutputDispatch *ally_test_dispatch(void){return &dispatch;}
+AllyOutputEvidence ally_test_evidence(void){return test_evidence();}
+int ally_test_live_resources(void){return images+memory+views;}
+int ally_test_export_fd(void){return export_fd;}
+int ally_test_create_calls(void){return creates;}
+void ally_test_reset(int injected_fault){
+    assert(!images&&!memory&&!views);
+    fault=injected_fault;creates=images=memory=views=export_calls=stage=0;export_fd=-1;
+}
+#else
+int main(void)
+{
+    AllyOutputEvidence evidence=test_evidence();
     for(fault=0;fault<=27;++fault){
         creates=images=memory=views=export_calls=stage=0;export_fd=-1;
         AllyDedicatedOutput output=ALLY_DEDICATED_OUTPUT_EMPTY;
@@ -174,3 +189,5 @@ int main(void)
     assert(ally_output_allocate_unsubmitted(&dispatch,&evidence,11,22,4,4,&out)==ALLY_ALLOC_ARGUMENT_HOLD);
     assert(!creates);
 }
+
+#endif
