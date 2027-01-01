@@ -383,6 +383,10 @@ jobs:
           export ALLY_VULKAN_HEADERS=/usr/include
           cd "$GITHUB_WORKSPACE"
           python3 -B -m unittest discover -s tools/gamescope-integration -v
+          python3 -B tools/gamescope-integration/verify_native_launch_peer.py
+          g++ -std=c++23 -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_native_launch_peer.cpp \
+            $(pkg-config --cflags --libs wayland-server) -o "$RUNNER_TEMP/ally-native-launch-peer"
+          timeout 12 "$RUNNER_TEMP/ally-native-launch-peer"
       - name: Compile and test pure Gamescope handoff policy
         shell: bash
         run: |
