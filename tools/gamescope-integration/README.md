@@ -26,7 +26,7 @@ upstream notices on any derivative source or binaries. This directory does
 not bundle the compositor or protocol XML; the patch contains minimal
 upstream context and its notice is included in UPSTREAM-NOTICE.txt.
 
-`probe.py --source-tree` checks the hashes of 27 reviewed source files,
+`probe.py --source-tree` checks the hashes of 31 reviewed source files,
 then parses the actual private PipeWire and swapchain XML contracts.
 This verifies exact reviewed inputs, **not an entire repository, a package
 build, or the user's installed version**. A newer/distro-patched revision
@@ -111,14 +111,25 @@ Gamescope compile or live compositor run has not been performed.**
 See [INTEGRATION.md](INTEGRATION.md) for the next exact source seams,
 GPU lifetime and actual VRR/presentation requirements.
 
+## Stage-1 experimental stock-command snapshot
+
+See [STOCK-SNAPSHOT.md](STOCK-SNAPSHOT.md). The incremental source patch
+records a bounded diagnostic GPU readback in the existing ordinary real
+base composition command, not a second client-buffer read/submission.
+It is separately default-off and checked only against pinned source,
+the actual Vulkan declarations and API-shaped mocked objects.
+No full Gamescope compile, real readback, NPU inference or presentation
+has been qualified.
+
 ## Repeat local tests
 
 ```sh
 # Tests of synthetic saved inventory; add source env to check actual pinned source.
 GAMESCOPE_SOURCE_DIR=/path/to/reviewed/gamescope \
+    ALLY_VULKAN_HEADERS=/usr/include \
     python3 -m unittest discover -s tools/gamescope-integration -v
 
-for name in pair_gate latest_worker observer; do
+for name in pair_gate latest_worker observer snapshot_slots; do
     g++ -std=c++20 -fno-exceptions -ffast-math -pthread -Wall -Wextra -Werror -pedantic \
         "tools/gamescope-integration/test_${name}.cpp" -o "/tmp/allyfg-${name}-test"
     "/tmp/allyfg-${name}-test"

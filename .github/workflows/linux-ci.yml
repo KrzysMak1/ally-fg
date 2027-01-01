@@ -148,7 +148,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify pinned upstream source and stage-zero patch
+      - name: Install Vulkan headers for source-only snapshot fixtures
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan-dev
+      - name: Verify pinned upstream source and both experimental patches
         shell: bash
         run: |
           set -euo pipefail
@@ -158,13 +160,15 @@ jobs:
           echo "2f7e4622f47a3bf5426e0cc589bfa47577c48252c6c1df1deb9bc88bb3124371  gamescope.tar.gz" | sha256sum -c -
           tar --extract --gzip --no-same-owner --file gamescope.tar.gz
           export GAMESCOPE_SOURCE_DIR="$RUNNER_TEMP/gamescope-$rev"
+          test -r /usr/include/vulkan/vulkan.h
+          export ALLY_VULKAN_HEADERS=/usr/include
           cd "$GITHUB_WORKSPACE"
           python3 -B -m unittest discover -s tools/gamescope-integration -v
       - name: Compile and test pure Gamescope handoff policy
         shell: bash
         run: |
           set -euo pipefail
-          for name in pair_gate latest_worker observer; do
-            g++ -std=c++20 -pthread -Wall -Wextra -Werror -pedantic "tools/gamescope-integration/test_$name.cpp" -o "$RUNNER_TEMP/allyfg-$name-test"
+          for name in pair_gate latest_worker observer snapshot_slots; do
+            g++ -std=c++20 -fno-exceptions -ffast-math -pthread -Wall -Wextra -Werror -pedantic "tools/gamescope-integration/test_$name.cpp" -o "$RUNNER_TEMP/allyfg-$name-test"
             "$RUNNER_TEMP/allyfg-$name-test"
           done

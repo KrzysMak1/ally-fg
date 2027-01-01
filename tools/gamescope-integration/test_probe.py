@@ -95,6 +95,27 @@ class PinnedSourceTest(unittest.TestCase):
                 self.assertEqual((root/"src/AllyFG"/name).read_bytes(),(HERE/name).read_bytes())
             self.assertIn(b"observe_base_metadata", (root/"src/steamcompmgr.cpp").read_bytes())
 
+    @unittest.skipUnless(shutil.which("git"),"requires git apply")
+    def test_stock_stage1_patch_applies_and_embeds_exact_headers(self):
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            (root/"src").mkdir()
+            for name in ("steamcompmgr.cpp","rendervulkan.cpp","rendervulkan.hpp","commit.h"):
+                (root/"src"/name).write_bytes((Path(SOURCE)/"src"/name).read_bytes())
+            for name in ("gamescope-stage0-observer.patch","gamescope-stage1-stock-snapshot.patch"):
+                patch=HERE/name
+                subprocess.run(["git","apply","--check",str(patch)],cwd=root,check=True)
+                subprocess.run(["git","apply",str(patch)],cwd=root,check=True)
+            for name in ("stock_snapshot.hpp","snapshot_slots.hpp"):
+                self.assertEqual((root/"src/AllyFG"/name).read_bytes(),(HERE/name).read_bytes())
+            render=(root/"src/rendervulkan.cpp").read_text()
+            self.assertIn("cmdBuffer->allyFgTransferWait ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT",render)
+            self.assertIn("snapshot_submitted(*allySnapshot,sequence)",render)
+            self.assertLess(render.index("resetCmdBuffers(currentSeqNo)"),render.index("snapshot_note_completed(currentSeqNo)"))
+            header=(root/"src/AllyFG/stock_snapshot.hpp").read_text()
+            for forbidden in ("QueueSubmit(","WaitForFences(","vkWaitSemaphores(","AllocateCommandBuffers("):
+                self.assertNotIn(forbidden,header)
+
     @unittest.skipUnless(shutil.which("g++"),"requires C++20 compiler")
     def test_pinned_no_exceptions_observer_and_worker(self):
         meson=(Path(SOURCE)/"meson.build").read_text()
