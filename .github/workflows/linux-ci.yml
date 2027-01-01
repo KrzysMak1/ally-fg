@@ -1,0 +1,39 @@
+name: Linux foundation CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run Linux unit tests
+        run: cargo test --release --locked
+      - name: Build experimental Linux CLI
+        run: cargo build --release --locked
+      - name: Smoke test CLI (no GPU or NPU required)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=target/release/ally_fg
+          "$bin" --help | grep -F 'Usage:'
+          "$bin" --version | grep -F '(Linux)'
+          "$bin" status | grep -F 'frame pacing:'
+          "$bin" pace 3 100 160 | grep -Fx 'generated_deadlines_ns=180,200'
+          result=0
+          "$bin" pace 2 160 100 || result=$?
+          test "$result" -eq 2
