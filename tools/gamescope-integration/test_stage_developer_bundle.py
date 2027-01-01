@@ -62,6 +62,29 @@ class Local(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name).resolve()
 
+    def test_subtree_untracked_files_rejected(self):
+        subtree=self.root/"subtree";init(subtree)
+        write(subtree/"source.c",b"fixture\n")
+        local_git(subtree,"add",".");local_git(subtree,"commit","-qm","fixture")
+        pin=bundle.revision(subtree)
+        self.assertTrue(bundle.checked_subtree(subtree,pin))
+        extra=write(subtree/"unexpected.c",b"unexpected\n")
+        with self.assertRaises(ValueError):bundle.checked_subtree(subtree,pin)
+        extra.unlink()
+        overlay=write(subtree/"meson.build",b"trusted overlay fixture\n")
+        self.assertTrue(bundle.checked_subtree(subtree,pin,("meson.build",)))
+        overlay.unlink()
+    def test_directory_alias_and_initial_executable_symlink_rejected(self):
+        build=self.root/"build";src=build/"src";real=build/"subprojects"/"real"
+        src.mkdir(parents=True);real.mkdir(parents=True)
+        (src/"alias").symlink_to(real,target_is_directory=True)
+        for rpath in ("$ORIGIN/alias","$ORIGIN/alias/../real"):
+            with self.assertRaises(ValueError):
+                bundle.local_dirs(src/"game",build,{"runpath":rpath,"rpath":None})
+        self.assertEqual(bundle.local_dirs(src/"game",build,{"runpath":"$ORIGIN/../subprojects/real","rpath":None}),[real])
+        shutil.copyfile("/usr/bin/true",src/"real")
+        (src/"game").symlink_to(src/"real")
+        with self.assertRaises(ValueError):bundle.closure(build,[(src/"game",True)],HOSTS)
     def test_exact_patched_source_replay_no_source_index_changes(self):
         source=self.root/"source";ally=self.root/"ally";private=self.root/"private"
         init(source);init(ally);private.mkdir()
@@ -105,13 +128,13 @@ class Local(unittest.TestCase):
         with self.assertRaises(ValueError):bundle.closure(build,[(main,True)],HOSTS)
 
     def test_stage_verify_atomic_publish_and_no_overwrite(self):
-        staging=self.root/"staging";staging.mkdir()
+        staging=self.root/"staging";staging.mkdir(mode=0o700);staging.chmod(0o700)
         stage=bundle.Stage(staging)
         stage.add("runtime/src/gamescope-allyfg",source=Path("/usr/bin/true"),executable=True)
         stage.add("share/gamescope/scripts/synthetic.lua",data=b"neutral\n")
         record={"format":"allyfg.gamescope.developer-bundle.v1","stage_profile":"0-7","files":stage.files}
         record.update({x:False for x in ("binary_source_attestation","loader_resolution_verified","runtime_verified","model_inference_verified","hardware_verified","installed","activated")})
-        write(staging/"manifest.json",json.dumps(record).encode())
+        write(staging/"manifest.json",json.dumps(record).encode()).chmod(0o600)
         bundle.verify(staging)
         self.assertEqual(stat.S_IMODE((staging/"runtime/src/gamescope-allyfg").stat().st_mode),0o700)
         target=self.root/"output";target.mkdir();sentinel=write(target/"keep",b"unchanged")
@@ -122,6 +145,33 @@ class Local(unittest.TestCase):
         self.assertFalse(staging.exists());bundle.verify(output)
         (output/"share/gamescope/scripts/synthetic.lua").write_bytes(b"tampered\n")
         with self.assertRaises(ValueError):bundle.verify(output)
+
+    def test_bundle_private_root_manifest_dirs_and_exact_directory_set(self):
+        root=self.root/"bundle";root.mkdir(mode=0o700);root.chmod(0o700)
+        stage=bundle.Stage(root)
+        stage.add("runtime/src/neutral",data=b"synthetic\n")
+        record={"format":"allyfg.gamescope.developer-bundle.v1","stage_profile":"0-7","files":stage.files}
+        record.update({x:False for x in ("binary_source_attestation","loader_resolution_verified","runtime_verified","model_inference_verified","hardware_verified","installed","activated")})
+        manifest=write(root/"manifest.json",json.dumps(record).encode());manifest.chmod(0o600)
+        # Set known-valid fixture baseline even against the previous stager,
+        # so the negative mode checks independently reproduce its old gap.
+        (root/"runtime").chmod(0o700);(root/"runtime/src").chmod(0o700)
+        bundle.verify(root)
+        with patch.object(bundle.os,"getuid",return_value=os.getuid()+1):
+            with self.assertRaises(ValueError):bundle.verify(root)
+        for p,mode,restore in ((root,0o755,0o700),(root/"runtime",0o755,0o700),
+                               (manifest,0o644,0o600),(root/"runtime/src/neutral",0o644,0o600)):
+            p.chmod(mode)
+            with self.assertRaises(ValueError):bundle.verify(root)
+            p.chmod(restore);bundle.verify(root)
+        empty=root/"extra";empty.mkdir(mode=0o700)
+        with self.assertRaises(ValueError):bundle.verify(root)
+        empty.rmdir();bundle.verify(root)
+        alias=self.root/"alias";alias.symlink_to(root,target_is_directory=True)
+        with self.assertRaises(ValueError):bundle.verify(alias)
+        other=self.root/"manifest-copy";other.write_bytes(manifest.read_bytes());other.chmod(0o600)
+        manifest.unlink();manifest.symlink_to(other)
+        with self.assertRaises(ValueError):bundle.verify(root)
 
     @unittest.skipUnless(HOSTS and shutil.which("cc") and os.getuid()!=0,"local normal-user ELF fixture")
     def test_full_neutral_staging_and_failed_publication_cleanup(self):
