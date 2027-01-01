@@ -6,3 +6,4 @@ gamescope-stage3-raw-sample-capability.patch whitespace=-blank-at-eol,-space-bef
 gamescope-stage4-stock-downscale.patch whitespace=-blank-at-eol,-space-before-tab
 gamescope-stage5-raw-sdr-admission.patch whitespace=-blank-at-eol,-space-before-tab
 gamescope-stage6-composite-feedback-identity.patch whitespace=-blank-at-eol,-space-before-tab
+gamescope-stage7-rife-input.patch whitespace=-blank-at-eol,-space-before-tab

@@ -1,0 +1,332 @@
+diff --git a/src/AllyFG/rife_capture_profile.hpp b/src/AllyFG/rife_capture_profile.hpp
+new file mode 100644
+index 0000000..09fc2ab
+--- /dev/null
++++ b/src/AllyFG/rife_capture_profile.hpp
+@@ -0,0 +1,17 @@
++#pragma once
++#include <cstdint>
++
++namespace allyfg::gamescope_integration {
++// Exact shader profile of tools/rife-vulkan-input/rife_input.comp.
++// Not interchangeable with the original DualPyr packed BGRA8 filter.
++inline constexpr uint64_t rife_capture_bytes=384ull*256ull*3ull*4ull;
++inline constexpr uint32_t rife_capture_local_size=16;
++inline constexpr uint32_t rife_capture_groups_x=384/rife_capture_local_size;
++inline constexpr uint32_t rife_capture_groups_y=256/rife_capture_local_size;
++static_assert(rife_capture_bytes==1179648&&rife_capture_groups_x==24&&rife_capture_groups_y==16);
++// Inspect IEEE binary32 bits instead of floating-point isfinite, which
++// would not be a valid guard with the actual stock -ffast-math flags.
++inline constexpr bool rife_capture_word_valid(uint32_t bits) noexcept {
++    return (bits&0x80000000u)?bits==0x80000000u:bits<=0x3f800000u;
++}
++}
+diff --git a/src/AllyFG/stock_downscale.hpp b/src/AllyFG/stock_downscale.hpp
+index cb95640..d7736fa 100644
+--- a/src/AllyFG/stock_downscale.hpp
++++ b/src/AllyFG/stock_downscale.hpp
+@@ -2,29 +2,44 @@
+ // Proposed diagnostic-only compute in the ordinary stock command.
+ #include "stock_snapshot.hpp"
+ #include <bit>
++#include <cstring>
++#include "rife_capture_profile.hpp"
+ 
+ namespace allyfg::gamescope_integration {
+ inline uint32_t downscale_requested_app_id() {
+     static const auto target=parse_observe_app_id(std::getenv("ALLYFG_DOWNSCALE_APPID"));
+     return target;
+ }
++inline uint32_t rife_requested_app_id() {
++    static const auto target=parse_observe_app_id(std::getenv("ALLYFG_RIFE_INPUT_APPID"));
++    return target;
++}
+ inline uint32_t downscale_target_app_id() {
+-    return !snapshot_target_app_id()&&raw_image_capability_enabled()?downscale_requested_app_id():0;
++    return !snapshot_target_app_id()&&!rife_requested_app_id()&&raw_image_capability_enabled()?downscale_requested_app_id():0;
++}
++inline uint32_t rife_target_app_id() {
++    return !snapshot_target_app_id()&&!downscale_requested_app_id()&&raw_image_capability_enabled()?rife_requested_app_id():0;
++}
++inline uint32_t compute_target_app_id() {
++    return downscale_target_app_id()?downscale_target_app_id():rife_target_app_id();
+ }
+ inline uint32_t capture_target_app_id() {
+-    // Do not run two capture modes, even for the same selected AppID.
+-    if(snapshot_target_app_id()&&downscale_requested_app_id())return 0;
+-    return snapshot_target_app_id()?snapshot_target_app_id():downscale_target_app_id();
++    // All three capture modes are mutually exclusive, even for one AppID.
++    if(snapshot_target_app_id()&&(downscale_requested_app_id()||rife_requested_app_id()))return 0;
++    return snapshot_target_app_id()?snapshot_target_app_id():compute_target_app_id();
+ }
+ 
+-class StockDownscale {
++template<bool Rife> class StockComputeCapture {
+ public:
+     static_assert(SnapshotSlots::count==2);
+-    static constexpr VkDeviceSize bytes=384ull*256ull*4ull;
++    static constexpr VkDeviceSize bytes=Rife?rife_capture_bytes:384ull*256ull*4ull;
++    static constexpr uint32_t local_size=Rife?rife_capture_local_size:8;
++    static constexpr uint32_t groups_x=Rife?rife_capture_groups_x:48;
++    static constexpr uint32_t groups_y=Rife?rife_capture_groups_y:32;
+     static constexpr VkDeviceSize max_allocation=2ull*1024ull*1024ull;
+-    StockDownscale()=default;
+-    StockDownscale(const StockDownscale&)=delete;
+-    StockDownscale& operator=(const StockDownscale&)=delete;
++    StockComputeCapture()=default;
++    StockComputeCapture(const StockComputeCapture&)=delete;
++    StockComputeCapture& operator=(const StockComputeCapture&)=delete;
+ 
+     bool init(const uint32_t* code,size_t code_bytes,PFN_vkGetPhysicalDeviceExternalSemaphoreProperties external_properties,
+               CheckedWorker::Create create=&pthread_create) {
+@@ -47,7 +62,7 @@ public:
+         if(!destroy_shader_||!device_supported()||!external_timeline_supported(external_properties))return false;
+ 
+         VkSamplerCreateInfo si{};si.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+-        si.magFilter=si.minFilter=VK_FILTER_LINEAR;si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
++        si.magFilter=si.minFilter=Rife?VK_FILTER_NEAREST:VK_FILTER_LINEAR;si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
+         si.addressModeU=si.addressModeV=si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+         VkSampler sampler=VK_NULL_HANDLE;
+         if(vk.CreateSampler(device,&si,nullptr,&sampler)!=VK_SUCCESS||!sampler)return false;
+@@ -95,11 +110,11 @@ public:
+             write.dstSet=s.set;write.dstBinding=1;write.descriptorCount=1;write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+             write.pBufferInfo=&buffer;vk.UpdateDescriptorSets(device,1,&write,0,nullptr);
+         }
+-        return worker_.start([](void* self){static_cast<StockDownscale*>(self)->consume();},this,create);
++        return worker_.start([](void* self){static_cast<StockComputeCapture*>(self)->consume();},this,create);
+     }
+ 
+     static bool source_admitted(CVulkanCmdBuffer& cmd,const FrameInfo_t::AllyFgBase& tag,const FrameInfo_t::Layer_t& layer) {
+-        if(!tag.app_id||tag.app_id!=downscale_target_app_id()||!tag.window_seq||!tag.commit_id||!tag.surface||
++        if(!tag.app_id||tag.app_id!=(Rife?rife_target_app_id():downscale_target_app_id())||!tag.window_seq||!tag.commit_id||!tag.surface||
+            !layer.tex||tag.texture!=layer.tex.get()||tag.acquire.expired()||tag.release.expired())return false;
+         auto* src=layer.tex.get();const auto w=src->width(),h=src->height();
+         const auto& proof=src->AllyRawSampleCapability();
+@@ -154,7 +169,7 @@ public:
+         cmd.prepareSrcImage(source);cmd.insertBarrier();
+         vk.CmdBindPipeline(cmd.rawBuffer(),VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_);
+         vk.CmdBindDescriptorSets(cmd.rawBuffer(),VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout_,0,1,&s.set,0,nullptr);
+-        vk.CmdDispatch(cmd.rawBuffer(),48,32,1);
++        vk.CmdDispatch(cmd.rawBuffer(),groups_x,groups_y,1);
+         VkBufferMemoryBarrier barrier{};barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+         barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+         barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+@@ -187,9 +202,13 @@ public:
+         }
+     }
+     uint64_t diagnostic_count() const {return count_.load(std::memory_order_acquire);}
++    bool diagnostic_fault() const {return worker_fault_.load(std::memory_order_acquire);}
+     bool shutdown() {
+         disabled_=true;worker_.request_stop();wake_.notify_all();worker_.join();
+-        std::fprintf(stderr,"AllyFG stock downscale (diagnostic only): completed=%llu\n",static_cast<unsigned long long>(diagnostic_count()));
++        if constexpr(Rife)
++            std::fprintf(stderr,"AllyFG stock RIFE input (diagnostic only): completed=%llu\n",static_cast<unsigned long long>(diagnostic_count()));
++        else
++            std::fprintf(stderr,"AllyFG stock downscale (diagnostic only): completed=%llu\n",static_cast<unsigned long long>(diagnostic_count()));
+         if(quarantined_||worker_fault_.load(std::memory_order_acquire))return false;
+         for(size_t i=0;i<storage_.size();++i){
+             auto st=states_.state(i);
+@@ -199,7 +218,7 @@ public:
+         }
+         return true;
+     }
+-    ~StockDownscale(){
++    ~StockComputeCapture(){
+         auto& vk=g_device.vk;const auto device=g_device.device();
+         if(pool_)vk.DestroyDescriptorPool(device,pool_,nullptr);
+         for(auto& s:storage_){
+@@ -222,9 +241,9 @@ private:
+     bool device_supported(){
+         auto& vk=g_device.vk;VkPhysicalDeviceProperties props{};
+         vk.GetPhysicalDeviceProperties(g_device.physDev(),&props);const auto& l=props.limits;
+-        if(l.maxStorageBufferRange<bytes||l.maxComputeWorkGroupCount[0]<48||l.maxComputeWorkGroupCount[1]<32||
+-           l.maxComputeWorkGroupCount[2]<1||l.maxComputeWorkGroupSize[0]<8||l.maxComputeWorkGroupSize[1]<8||
+-           l.maxComputeWorkGroupSize[2]<1||l.maxComputeWorkGroupInvocations<64)return false;
++        if(l.maxStorageBufferRange<bytes||l.maxComputeWorkGroupCount[0]<groups_x||l.maxComputeWorkGroupCount[1]<groups_y||
++           l.maxComputeWorkGroupCount[2]<1||l.maxComputeWorkGroupSize[0]<local_size||l.maxComputeWorkGroupSize[1]<local_size||
++           l.maxComputeWorkGroupSize[2]<1||l.maxComputeWorkGroupInvocations<local_size*local_size)return false;
+         uint32_t count=0;vk.GetPhysicalDeviceQueueFamilyProperties(g_device.physDev(),&count,nullptr);
+         std::array<VkQueueFamilyProperties,64> q{};if(count>q.size()||g_device.queueFamily()>=count)return false;
+         vk.GetPhysicalDeviceQueueFamilyProperties(g_device.physDev(),&count,q.data());
+@@ -289,6 +308,14 @@ private:
+             if(!ticket){std::unique_lock lock(wake_mutex_);(void)wake_.wait_for(lock,std::chrono::milliseconds(10),
+                             [this]{return worker_.stopping()||states_.has_ready();});continue;}
+             const auto* p=static_cast<const uint8_t*>(storage_[ticket->index].mapped);
++            if constexpr(Rife){
++                for(VkDeviceSize i=0;i<bytes;i+=sizeof(uint32_t)){
++                    uint32_t word=0;std::memcpy(&word,p+i,sizeof(word));
++                    if(!rife_capture_word_valid(word)){
++                        worker_fault_.store(true,std::memory_order_release);return;
++                    }
++                }
++            }
+             uint64_t checksum=14695981039346656037ull;
+             for(VkDeviceSize i=0;i<bytes;++i)checksum=(checksum^p[i])*1099511628211ull;
+             checksum_.store(checksum,std::memory_order_relaxed);count_.fetch_add(1,std::memory_order_release);
+@@ -305,25 +332,55 @@ private:
+     std::atomic_bool worker_fault_{false};
+     std::atomic<uint64_t> checksum_{0},count_{0};std::mutex wake_mutex_;std::condition_variable wake_;CheckedWorker worker_;
+ };
++using StockDownscale=StockComputeCapture<false>;
++using RifeStockDownscale=StockComputeCapture<true>;
+ inline StockDownscale*& stock_downscale_instance(){static StockDownscale* p=nullptr;return p;}
+-inline std::optional<SnapshotSlots::Ticket> downscale_record(CVulkanCmdBuffer& cmd,const FrameInfo_t::AllyFgBase& tag,
+-        const FrameInfo_t::Layer_t& layer,const uint32_t* code,size_t code_bytes,
++inline RifeStockDownscale*& stock_rife_instance(){static RifeStockDownscale* p=nullptr;return p;}
++template<class Capture>
++inline std::optional<SnapshotSlots::Ticket> compute_record(Capture*& p,CVulkanCmdBuffer& cmd,
++        const FrameInfo_t::AllyFgBase& tag,const FrameInfo_t::Layer_t& layer,const uint32_t* code,size_t code_bytes,
+         PFN_vkGetInstanceProcAddr loader,VkInstance instance){
+-    if(!StockDownscale::source_admitted(cmd,tag,layer))return {};
++    if(!Capture::source_admitted(cmd,tag,layer))return {};
+     static bool failed=false;if(failed)return {};
+-    auto*& p=stock_downscale_instance();
+     if(!p){
+         auto query=loader&&instance?reinterpret_cast<PFN_vkGetPhysicalDeviceExternalSemaphoreProperties>(
+             loader(instance,"vkGetPhysicalDeviceExternalSemaphoreProperties")):nullptr;
+-        std::unique_ptr<StockDownscale> candidate(new(std::nothrow) StockDownscale());
++        std::unique_ptr<Capture> candidate(new(std::nothrow) Capture());
+         if(!candidate||!candidate->init(code,code_bytes,query)){failed=true;return {};}
+         p=candidate.release();}
+     return p->record(cmd,tag,layer);
+ }
+-inline bool downscale_submitted(SnapshotSlots::Ticket t,uint64_t seq){if(auto* p=stock_downscale_instance())return p->submitted(t,seq);return false;}
+-inline void downscale_note_completed(uint64_t seq){if(auto* p=stock_downscale_instance())p->note_completed(seq);}
++inline std::optional<SnapshotSlots::Ticket> downscale_record(CVulkanCmdBuffer& cmd,const FrameInfo_t::AllyFgBase& tag,
++        const FrameInfo_t::Layer_t& layer,const uint32_t* code,size_t code_bytes,
++        PFN_vkGetInstanceProcAddr loader,VkInstance instance){
++    return compute_record(stock_downscale_instance(),cmd,tag,layer,code,code_bytes,loader,instance);
++}
++inline std::optional<SnapshotSlots::Ticket> rife_record(CVulkanCmdBuffer& cmd,const FrameInfo_t::AllyFgBase& tag,
++        const FrameInfo_t::Layer_t& layer,const uint32_t* code,size_t code_bytes,
++        PFN_vkGetInstanceProcAddr loader,VkInstance instance){
++    return compute_record(stock_rife_instance(),cmd,tag,layer,code,code_bytes,loader,instance);
++}
++inline bool downscale_submitted(SnapshotSlots::Ticket t,uint64_t seq){
++    // Process-static mutually exclusive gates keep the ticket's pool exact.
++    if(rife_target_app_id()){
++        if(auto* p=stock_rife_instance())return p->submitted(t,seq);
++    }else if(downscale_target_app_id()){
++        if(auto* p=stock_downscale_instance())return p->submitted(t,seq);
++    }
++    return false;
++}
++inline void downscale_note_completed(uint64_t seq){
++    if(auto* p=stock_downscale_instance())p->note_completed(seq);
++    if(auto* p=stock_rife_instance())p->note_completed(seq);
++}
+ inline void capture_poll(uint32_t app,uint64_t window,const wlr_surface* surface){
+-    snapshot_poll(app,window,surface);if(auto* p=stock_downscale_instance())p->poll(app,window,surface);
++    snapshot_poll(app,window,surface);
++    if(auto* p=stock_downscale_instance())p->poll(app,window,surface);
++    if(auto* p=stock_rife_instance())p->poll(app,window,surface);
++}
++inline void capture_shutdown(){
++    snapshot_shutdown();
++    auto*& p=stock_downscale_instance();if(p&&p->shutdown()){delete p;p=nullptr;}
++    auto*& r=stock_rife_instance();if(r&&r->shutdown()){delete r;r=nullptr;}
+ }
+-inline void capture_shutdown(){snapshot_shutdown();auto*& p=stock_downscale_instance();if(p&&p->shutdown()){delete p;p=nullptr;}}
+ }
+diff --git a/src/meson.build b/src/meson.build
+index 5c39b3a..f6ead18 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -70,6 +70,7 @@ endif
+ 
+ shader_src = [
+   'shaders/cs_allyfg_diagnostic_downscale.comp',
++  'shaders/cs_allyfg_rife_input.comp',
+   'shaders/cs_composite_blit.comp',
+   'shaders/cs_composite_blur.comp',
+   'shaders/cs_composite_blur_cond.comp',
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index 8805da4..8020fd1 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -35,6 +35,7 @@
+ #include "rendervulkan.hpp"
+ #include "AllyFG/stock_downscale.hpp"
+ #include "cs_allyfg_diagnostic_downscale.h"
++#include "cs_allyfg_rife_input.h"
+ #include "main.hpp"
+ #include "steamcompmgr.hpp"
+ #include "log.hpp"
+@@ -1437,7 +1438,7 @@ void CVulkanDevice::garbageCollect( void )
+ 	{
+ 		allyfg::gamescope_integration::snapshot_note_completed(currentSeqNo);
+ 	}
+-	if ( allyfg::gamescope_integration::downscale_target_app_id() )
++	if ( allyfg::gamescope_integration::compute_target_app_id() )
+ 	{
+ 		allyfg::gamescope_integration::downscale_note_completed(currentSeqNo);
+ 	}
+@@ -4584,6 +4585,13 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 				cs_allyfg_diagnostic_downscale, sizeof(cs_allyfg_diagnostic_downscale),
+ 				g_pfn_vkGetInstanceProcAddr, g_device.instance());
+ 		}
++		else if ( allyfg::gamescope_integration::rife_target_app_id() )
++		{
++			allyDownscale = allyfg::gamescope_integration::rife_record(*cmdBuffer,
++				frameInfo->allyFgBase, frameInfo->layers.get(0),
++				cs_allyfg_rife_input, sizeof(cs_allyfg_rife_input),
++				g_pfn_vkGetInstanceProcAddr, g_device.instance());
++		}
+ 		else
+ 		{
+ 			allySnapshot = allyfg::gamescope_integration::snapshot_record(*cmdBuffer,frameInfo->allyFgBase,frameInfo->layers.get(0));
+diff --git a/src/shaders/cs_allyfg_rife_input.comp b/src/shaders/cs_allyfg_rife_input.comp
+new file mode 100644
+index 0000000..5fe6805
+--- /dev/null
++++ b/src/shaders/cs_allyfg_rife_input.comp
+@@ -0,0 +1,49 @@
++#version 450
++// RIFE midpoint.py: align corners, bilinear, raw sRGB-encoded UNORM bytes
++// (no sRGB transfer), planar normalized R, G, B. Not DualPyr downscale.
++layout(local_size_x=16, local_size_y=16) in;
++layout(set=0,binding=0) uniform sampler2D source_frame;
++layout(set=0,binding=1,std430) writeonly buffer Tensor { float rgb[]; } result;
++const uvec2 target=uvec2(384,256);
++// Round the exact rational to IEEE float32 (NumPy linspace's float32
++// coordinate). Two <=16-bit remainder stages avoid shaderInt64 and
++// avoid implementation-dependent floating division accuracy at large extents.
++float aligned(uint n,uint d) {
++    if(n==0u) return 0.0;
++    int e=findMSB(n)-findMSB(d);
++    if(e>=0 ? n<(d<<e) : (n<<(-e))<d) --e;
++    uint shift=uint(23-e), s1=min(shift,16u), s2=shift-s1;
++    uint q=n/d, r=n%d;
++    uint a=r<<s1;
++    q=(q<<s1)+a/d;
++    r=a%d;
++    a=r<<s2;
++    q=(q<<s2)+a/d;
++    r=a%d;
++    if(2u*r>d || (2u*r==d && (q&1u)!=0u)) ++q;
++    return uintBitsToFloat((uint(e+127)<<23)+(q-(1u<<23)));
++}
++void main() {
++    uvec2 p=gl_GlobalInvocationID.xy;
++    if(any(greaterThanEqual(p,target))) return;
++    uvec2 extent=uvec2(textureSize(source_frame,0));
++    // Integer numerator is exactly representable in float for the admitted
++    // <=4096 source extent; avoid intermediate rounded reciprocal step.
++    uvec2 n0=p*(extent-uvec2(1));
++    precise vec2 xy=vec2(aligned(n0.x,383u),aligned(n0.y,255u));
++    ivec2 lo=ivec2(xy);
++    ivec2 hi=min(lo+1,ivec2(extent)-1);
++    precise vec2 t=xy-vec2(lo);
++    // Vulkan B8G8R8A8_UNORM and R8G8B8A8_UNORM identity views both
++    // return shader RGBA component order. Alpha is never input to RIFE.
++    precise vec3 left=texelFetch(source_frame,lo,0).rgb*(1.0-t.x)
++                    +texelFetch(source_frame,ivec2(hi.x,lo.y),0).rgb*t.x;
++    precise vec3 right=texelFetch(source_frame,ivec2(lo.x,hi.y),0).rgb*(1.0-t.x)
++                     +texelFetch(source_frame,hi,0).rgb*t.x;
++    precise vec3 v=left*(1.0-t.y)+right*t.y;
++    uint i=p.y*target.x+p.x;
++    uint n=target.x*target.y;
++    result.rgb[i]=clamp(v.r,0.0,1.0);
++    result.rgb[n+i]=clamp(v.g,0.0,1.0);
++    result.rgb[2*n+i]=clamp(v.b,0.0,1.0);
++}

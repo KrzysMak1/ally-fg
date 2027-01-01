@@ -19,6 +19,8 @@ on:
       - 'tools/gamescope-integration/stock_downscale.hpp'
       - 'tools/gamescope-integration/raw_sdr_admission.hpp'
       - 'tools/gamescope-integration/diagnostic_downscale.comp'
+      - 'tools/gamescope-integration/rife_capture_profile.hpp'
+      - 'tools/rife-vulkan-input/rife_input.comp'
 
 permissions:
   contents: read

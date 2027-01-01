@@ -75,6 +75,13 @@ Build ID `399573f8f1522cfc4b728192300f4fabfa1c551c`, actual Meson-generated
 shader header SHA-256
 `048cda7aa76e7a533337637c1b0fbd026d8358df438b0a693ad6b3ebc327c9e6`.
 
+Stage 7 is a separate [RIFE input source candidate](STOCK-RIFE-INPUT.md).
+The updated compile script applies it after Stage 6, compares the exact
+new profile/header and shader and the unchanged original DualPyr
+shader, then requires both actual Meson-generated headers. Full
+Stage 0–7 build qualification remains pending; the prior 717/717
+Stage 0–6 success is not evidence for the new source.
+
 These are exact source/build qualifications only. Stage 3's evidence
 gate is not proof of actual DMA-BUF importer behavior or target driver
 support; Stage 5/6 color and feedback association does not establish

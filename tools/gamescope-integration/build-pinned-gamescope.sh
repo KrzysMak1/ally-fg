@@ -97,6 +97,15 @@ patch=gamescope-stage6-composite-feedback-identity.patch
 sha256sum "$integration/$patch"
 git -C "$source_tree" apply --check "$integration/$patch"
 git -C "$source_tree" apply "$integration/$patch"
+# Stage7 adds the exact distinct RIFE FP32 input shader and capture profile.
+patch=gamescope-stage7-rife-input.patch
+sha256sum "$integration/$patch"
+git -C "$source_tree" apply --check "$integration/$patch"
+git -C "$source_tree" apply "$integration/$patch"
+cmp "$integration/rife_capture_profile.hpp" "$source_tree/src/AllyFG/rife_capture_profile.hpp"
+cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
+cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
+sha256sum "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
 git -C "$source_tree" diff --check
 git -C "$source_tree" diff --stat
 
@@ -127,14 +136,16 @@ CC=gcc CXX=g++ meson setup "$build_tree" "$source_tree" \
     2>&1 | tee "$logs/setup.log"
 meson configure "$build_tree"
 meson compile -C "$build_tree" -j2 2>&1 | tee "$logs/compile.log"
-# Meson's real shader generator must produce the header included by the
-# compiled Stage4 translation unit. Its hash is evidence for this compiler
-# run, not compared against a different local glslang version.
-mapfile -d '' -t shader_headers < <(find "$build_tree" -type f -name cs_allyfg_diagnostic_downscale.h -print0)
-test "${#shader_headers[@]}" -eq 1
-test -s "${shader_headers[0]}"
-grep -F 'cs_allyfg_diagnostic_downscale' "${shader_headers[0]}" >/dev/null
-sha256sum "${shader_headers[0]}"
+# Meson's real shader generator must produce both exact named headers.
+# Their hashes are evidence for this compiler run, not compared against
+# a different local glslang version.
+for shader in cs_allyfg_diagnostic_downscale cs_allyfg_rife_input; do
+    mapfile -d '' -t shader_headers < <(find "$build_tree" -type f -name "$shader.h" -print0)
+    test "${#shader_headers[@]}" -eq 1
+    test -s "${shader_headers[0]}"
+    grep -F "$shader" "${shader_headers[0]}" >/dev/null
+    sha256sum "${shader_headers[0]}"
+done
 test -s "$build_tree/src/gamescope"
 file "$build_tree/src/gamescope"
 sha256sum "$build_tree/src/gamescope"
