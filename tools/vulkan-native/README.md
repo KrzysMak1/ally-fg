@@ -38,15 +38,36 @@ geometry for its lifetime. Construct a replacement before swapping it in
 and drop the old pass on geometry changes, including equal-byte reshapes.
 Raw byte slices cannot convey stride or detect such reshapes.
 
-Params stores source width and height as floats in uRes at bytes 0–7.
+DualPyr Params stores source width and height as floats in uRes at bytes 0–7.
 There is no invSize field. The original shaders stretch the full normalized
-UV domain to 384×256 without cropping or letterboxing. Motion remains
+UV domain to 384×256 without cropping or letterboxing. DualPyr motion remains
 192×128. The shader converts displacement to UV using its fixed model scale.
 At 720p and 1080p the downscale reference averages four bilinear samples at
 quarter and three-quarter offsets per destination axis. Fractional sampling
 can differ by one 8-bit level from the floating-point reference. The original
 768×512 fixture samples exact source centers. Fence tests inject timeout and
 device-loss return values into the completion logic without hanging a GPU.
+
+## RIFE midpoint
+
+RifeMidpoint::new takes the shared vs_main, validated rife_compose fragment
+entry main and an explicit FrameExtent with both axes at least two. The pass
+uses bindings 0 and 1 for native BGRA8 A and B, 2 for interleaved RGBA32F
+Ax/Ay/Bx/By and 3 for R32F mask. Only A and B use the linear clamp sampler
+at binding 7. There is no uniform buffer. The shader fetches model texels
+directly and interpolates with aligned corners.
+
+Supply tightly packed little-endian 384×256 fields through RifeInputs.
+The flow limit is ±1,000,000 model pixels per lane, matching pack_fields.py.
+Mask is the final A weight in [0,1]. The caller must verify NPU provenance,
+frame pairing and interleaving before rendering. Planar NCHW has the same
+byte length and cannot be detected by value checks. This backend has no
+phase control, sigmoid, inference or DualPyr conversion.
+
+The opt-in RIFE test uses synthetic fields at 720p and 1080p. It checks
+both endpoints, a midpoint and opposing signed displacements with a mask
+ramp across both axes. The reference allows one level of rounding for RGB
+and requires opaque alpha.
 
 ## Reproduce from the repository root
 
@@ -56,6 +77,8 @@ restrict execution to software. The command below assumes the Khronos
 validation layer is installed.
 
 ```sh
+export RIFE_SPV_DIR="$PWD/tools/vulkan-native/target/rife"
+python3 tools/rife-renderer/compile_rife.py --output "$RIFE_SPV_DIR"
 export ALLY_SPV_DIR="$PWD/tools/vulkan-native/target/spv"
 python3 tools/vulkan-shaders/compile_shaders.py --output "$ALLY_SPV_DIR"
 cd tools/vulkan-native

@@ -1,6 +1,8 @@
 //! Synchronous, bounded offscreen shader passes.
 use ash::{vk::*, Device, Entry, Instance};
 use std::error::Error;
+mod rife;
+pub use rife::*;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const WIDTH: u32 = 768;
@@ -364,6 +366,15 @@ impl Gpu {
             {
                 continue;
             }
+            // RIFE fields use texelFetch. Only native frames and DualPyr
+            // half-float textures need linear filtering.
+            if specs.iter().any(|s| {
+                !i.get_physical_device_format_properties(p, s.format)
+                    .optimal_tiling_features
+                    .contains(FormatFeatureFlags::TRANSFER_DST | FormatFeatureFlags::SAMPLED_IMAGE)
+            }) {
+                continue;
+            }
             let limits = i.get_physical_device_properties(p).limits;
             let w = output.extent.width;
             let h = output.extent.height;
@@ -525,7 +536,7 @@ struct Pass {
     fence: Fence,
     gpu: Gpu,
     uploads: Vec<Host>,
-    params: Host,
+    params: Option<Host>,
     readback: Host,
     cmd: CommandBuffer,
 }
@@ -547,7 +558,12 @@ impl Pass {
                 ImageUsageFlags::TRANSFER_DST | ImageUsageFlags::SAMPLED,
             )?);
         }
-        let params = g.host(320, BufferUsageFlags::UNIFORM_BUFFER)?;
+        // RIFE has no binding 8. All original HLSL passes retain their layout.
+        let params = if entry == c"main" {
+            None
+        } else {
+            Some(g.host(320, BufferUsageFlags::UNIFORM_BUFFER)?)
+        };
         let readback = g.host(output.size, BufferUsageFlags::TRANSFER_DST)?;
         let target = g.texture(
             output,
@@ -573,7 +589,8 @@ impl Pass {
         let count = inputs.len() as u32;
         let bindings: Vec<_> = (0..count)
             .map(|n| (n, sampled))
-            .chain([(7, DescriptorType::SAMPLER), (8, uniform)])
+            .chain([(7, DescriptorType::SAMPLER)])
+            .chain(params.map(|_| (8, uniform)))
             .map(|(binding, ty)| {
                 DescriptorSetLayoutBinding::default()
                     .binding(binding)
@@ -598,7 +615,7 @@ impl Pass {
         let pool = d.create_descriptor_pool(
             &DescriptorPoolCreateInfo::default()
                 .max_sets(1)
-                .pool_sizes(&sizes),
+                .pool_sizes(&sizes[..2 + usize::from(params.is_some())]),
             None,
         )?;
         g.cleanup
@@ -617,9 +634,11 @@ impl Pass {
             })
             .collect();
         let si = [DescriptorImageInfo::default().sampler(sampler)];
-        let bi = [DescriptorBufferInfo::default()
-            .buffer(params.buffer)
-            .range(320)];
+        let bi = params.map(|params| {
+            [DescriptorBufferInfo::default()
+                .buffer(params.buffer)
+                .range(320)]
+        });
         let writes: Vec<_> = bindings
             .iter()
             .map(|v| {
@@ -629,7 +648,7 @@ impl Pass {
                     .descriptor_type(v.descriptor_type);
                 match v.binding {
                     7 => write.image_info(&si),
-                    8 => write.buffer_info(&bi),
+                    8 => write.buffer_info(bi.as_ref().expect("binding 8 requires Params")),
                     n => write.image_info(&infos[n as usize]),
                 }
             })
@@ -854,7 +873,7 @@ impl Pass {
                 .uploads
                 .iter()
                 .zip(data.iter().copied())
-                .chain([(&self.params, &params[..])])
+                .chain(self.params.as_ref().map(|buf| (buf, &params[..])))
             {
                 let ptr = d.map_memory(buf.memory, 0, buf.size as u64, MemoryMapFlags::empty())?;
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast(), buf.size);
