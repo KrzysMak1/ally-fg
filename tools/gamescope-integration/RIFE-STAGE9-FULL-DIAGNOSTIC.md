@@ -127,5 +127,10 @@ GPU commands or contact a real display. The proposed standard public compile-onl
 Stage8, compares exact embedded helper headers and unchanged Stage8
 metadata and both shaders, then builds real pinned Gamescope. No
 installation, runtime, paid runner, secret or target device is involved.
-A full real compile result and controlled real nested GPU/clock/ownership
-test remain separate qualification gates; no production activation.
+**Actual full Stage0–9 Arch compile/link passed 718/718** at ally-fg
+`3b3fc1e174478beb06abf558cc15f7acf3e5ef3e`, [run 53208312578/job 164771067928](https://github.com/KrzysMak1/ally-fg/actions/runs/53208312578/job/164771067928).
+Exact Stage9 patch SHA-256 `20367c52a7d47bcaf5d8933ba9459dd10d66c3d7d59eeb8efa057d145327cc4b`.
+Independent source tests 47/47. [Compile evidence](COMPILE-CI.md) records
+actual ELF and unchanged generated shader-header hashes. Controlled real
+nested GPU/clock/ownership, NPU and causal scheduler tests remain separate
+HOLD qualification gates; no production activation.
