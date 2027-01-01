@@ -71,7 +71,8 @@ cleanup checks:
 
 | Observation | Median | p95 |
 |---|---:|---:|
-| Stage10 ready | 64.337 ms | 86.625 ms |
+| Stage10 ready | 63.743 ms | 86.048 ms |
+| Stage10 completed/consumed | 64.337 ms | 86.625 ms |
 | Stage12 completed count | 62.765 ms | 84.553 ms |
 
 These are different observation points, not a controlled end-to-end comparison.
