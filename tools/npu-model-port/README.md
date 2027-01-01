@@ -48,25 +48,76 @@ each offset pair by ((width-1)/383,(height-1)/255) before gathering from
 the original frames. Native composition needs separate visual validation.
 Do not apply DualPyr half-flow or logit processing, or bind to its ABI.
 
-## Hardware gate
+## Hardware gate: compile and qualify using AMD's Linux SDK
 
-Use a separate matching AMD Ryzen AI Python environment with VitisAI EP
-on [STX/KRK or newer](https://ryzenai.docs.amd.com/en/latest/modelrun.html).
-Run the following on the target with the generated file only.
+Use a separate matching AMD Ryzen AI 1.9 Python 3.12 environment with
+VitisAI EP on [STX/KRK or newer](https://ryzenai.docs.amd.com/en/latest/modelrun.html).
+See [CachyOS runtime preparation](../xdna-cachyos-runtime) for prerequisites
+and the distinction between the AMD-supported Ubuntu userspace and the
+experimental native Arch or container route. The offline CPU ORT from
+export validation must not be used here.
+
+AMD's [loading models](https://ryzenai.docs.amd.com/en/latest/modelrun.html#loading-models)
+guide describes compilation during creation of an ORT InferenceSession
+with the VitisAI provider; this workflow does not need a separate compiler
+executable or an INT8 quantizer. FP32 ONNX is the input to the BF16 path.
+The [optional BF16 compiler configuration](https://ryzenai.docs.amd.com/en/latest/modelrun.html#config-file-options)
+defaults to VAIML, optimization level 1 and automatic data layout. This
+adapter uses that SDK default; it does not supply an arbitrary custom
+configuration, INT8 `target=X2`, or a Windows EP context.
+
+Use the actual qualification helper directly from the repository root
+on the target, with the trusted local AMD SDK activated, XRT on PATH
+and a verified hardware PCI BDF:
 
 ```sh
-python probe.py lite.onnx
+export XLNX_ONNX_EP_REPORT_FILE=vitisai_ep_report.json
+/path/to/vendor/venv/bin/python tools/xdna-hardware-evidence/qualify_rife.py \
+  --model /path/to/lite.onnx --bdf YOUR_BDF --abi format --pairs 16 \
+  --output rife-xdna-summary.json
 ```
 
+Use `--abi json` instead if that selector is advertised by the installed
+`xrt-smi examine --help`. See [qualification instructions](../xdna-hardware-evidence/QUALIFY-RIFE.md)
+for time/memory bounds and physical XDNA evidence. This is explicit,
+local developer execution, not a dry run or a game launcher.
+
+The helper reuses `midpoint.admit()`: it verifies the exact exported
+ONNX bytes and creates the VitisAI session with a new temporary cache
+directory, `cache_key=rife422`, and `enable_cache_file_io_in_mem=0`.
+It requests only VitisAI and disables CPU assignment, constructor retry,
+model-supplied configuration and inference retry. The compiler's
+[operator assignment report](https://ryzenai.docs.amd.com/en/latest/modelrun.html#operator-assignment-report)
+is generated in that fresh cache via the filename environment variable
+and checked before the first inference. It requires positive total
+node counts, all assigned to the NPU, no CPU or VITIS_EP_CPU nodes.
+The exact report digest is checked again after the measured runs. No
+imported report, reused cache or external EPContext is accepted as
+fresh admission; temporary compiler and profiling files are removed.
+
 The [operator table](https://ryzenai.docs.amd.com/en/latest/ops_support.html)
-indicates broad BF16 coverage only. Check compiler logs for full BF16 offload,
-especially the 12 border GridSample nodes, CRD DepthToSpace, Resize and
-ConvTranspose. The probe requests only VitisAI and disables CPU assignment, constructor retry,
-model-supplied configuration and inference retry. ORT can register CPU after
-VitisAI by default. Any CPU node, unknown kernel provider or missing kernel
-evidence fails the probe. Run `python -m unittest -v test_probe` with ORT
-1.23.2 to check these gates without loading weights. A profile cannot
-prove physical placement inside an EP. Require matching hardware counters,
-compiler assignment evidence, BF16 comparison against the offline reference
-and measured latency before enabling. If any evidence is missing or mixed,
-keep interpolation disabled. No CPU or GPU inference fallback.
+indicates broad BF16 coverage only. Check compiler diagnostics for the
+12 border GridSample nodes, CRD DepthToSpace, Resize and ConvTranspose
+if compilation refuses all-NPU placement. Do not select CPU/GPU
+inference to work around an unsupported operator. The qualified path
+requires exclusive per-run VitisAI profiling and attributable XDNA
+hardware command deltas. A compiler report and profile cannot prove
+every internal operation physically ran on NPU. The saved summary
+does not qualify BF16 numerical accuracy, game latency/quality or live
+presentation. Any missing or mixed evidence means interpolation remains
+disabled.
+
+The original `probe.py` is only a provider/profile diagnostic: it
+does not check the pinned model digest, fresh compiler report or XDNA
+context counters. Do not use it as an admission test. Run
+`python -m unittest -v test_probe` with ORT 1.23.2 for its mock tests
+without loading weights. The qualification helper has separate
+[synthetic tests](../xdna-hardware-evidence/QUALIFY-RIFE.md#one-command-rife-midpoint-hardware-qualification).
+
+AMD's [cache guidance](https://ryzenai.docs.amd.com/en/latest/modelrun.html#vitisai-ep-cache)
+requires avoiding reuse across VitisAI/driver changes. No deployment
+cache or EPContext is published by this workflow; a future persistent
+cache must bind the graph, compiler/configuration, provider, driver,
+firmware and hardware target and have separate reload validation.
+No physical compilation or inference was completed in development
+without the actual vendor runtime and hardware.
