@@ -1,0 +1,2 @@
+# Embedded unified patch requires literal context prefixes and upstream tab indentation.
+gamescope-stage0-observer.patch whitespace=-blank-at-eol,-space-before-tab

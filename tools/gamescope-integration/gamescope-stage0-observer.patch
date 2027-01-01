@@ -1,0 +1,326 @@
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -95,6 +95,7 @@
+ #include "Script/Script.h"
+ #include "refresh_rate.h"
+ #include "commit.h"
++#include "AllyFG/observer.hpp"
+ #include "reshade_effect_manager.hpp"
+ #include "BufferMemo.h"
+ #include "vrclient_detect.h"
+@@ -8945,6 +8946,26 @@
+ 
+ 			pFocus->pFocusWindowEngine = w->engineName;
+ 			pFocus->nFocusWindowPid = w->pid;
++
++			// AllyFG stage-0 observer: no capture, model or synthetic presentation.
++			// Observe only explicitly selected, real acquired main-surface base commits.
++			const auto &pAllyCommit = *selected;
++			if ( allyfg::gamescope_integration::observe_target_app_id() != 0 &&
++			     allyfg::gamescope_integration::observe_target_app_id() == pAllyCommit->appID &&
++			     pAllyCommit->appID == w->appID &&
++			     pFocus == GetCurrentFocus() && !cv_paint_debug_pause_base_plane &&
++			     !is_fading_out( pFocus ) && !window_is_steam( w ) &&
++			     !w->isOverlay && !w->isExternalOverlay && !w->isSteamStreamingClientVideo &&
++			     !pAllyCommit->bOverrideContent && pAllyCommit->done &&
++			     !pAllyCommit->abandoned.load() && pAllyCommit->surf &&
++			     pAllyCommit->surf == w->main_surface() && pAllyCommit->vulkanTex &&
++			     pAllyCommit->vulkanTex->format() == VK_FORMAT_B8G8R8A8_UNORM &&
++			     pAllyCommit->colorspace() == GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB )
++			{
++				allyfg::gamescope_integration::observe_base_metadata( {
++					pAllyCommit->appID, pAllyCommit->vulkanTex->width(), pAllyCommit->vulkanTex->height(),
++					pAllyCommit->win_seq, pAllyCommit->commitID, now } );
++			}
+ 		}
+ 
+ 		if ( w == pFocus->overrideWindow ||
+--- /dev/null
++++ b/src/AllyFG/observer.hpp
+@@ -0,0 +1,60 @@
++#pragma once
++#include "latest_worker.hpp"
++#include <charconv>
++#include <cstdint>
++#include <cstdlib>
++#include <cstdio>
++#include <string_view>
++
++// Stage-0 diagnostic only: bounded metadata observation of a real compositor
++// base commit. No pixels, no NPU execution, no generated texture or frame
++// replacement, no private protocol calls. Disabled unless the compositor owner
++// explicitly supplies a nonzero AppID at launch.
++namespace allyfg::gamescope_integration {
++
++inline std::uint32_t parse_observe_app_id(const char* text) {
++    if (!text) return 0;
++    std::string_view input{text};
++    std::uint32_t value=0;
++    const auto parsed=std::from_chars(input.data(),input.data()+input.size(),value);
++    if (parsed.ec!=std::errc{}||parsed.ptr!=input.data()+input.size()) return 0;
++    return value;
++}
++
++struct Observation {
++    std::uint32_t app_id=0,width=0,height=0;
++    std::uint64_t window_seq=0,commit_id=0,ready_ns=0;
++};
++
++inline bool eligible_observation(std::uint32_t target,const Observation& o) {
++    return target&&o.app_id==target&&o.window_seq&&o.commit_id&&o.ready_ns&&
++        o.width>=2&&o.height>=2&&o.width<=1920&&o.height<=1080;
++}
++
++inline std::uint32_t observe_target_app_id() {
++    static const std::uint32_t target=parse_observe_app_id(std::getenv("ALLYFG_OBSERVE_APPID"));
++    return target;
++}
++
++inline void observe_base_metadata(const Observation& observation) {
++    const std::uint32_t target=observe_target_app_id();
++    if (!eligible_observation(target,observation)) return;
++    // Construct the worker lazily only for an explicitly selected eligible app.
++    // The test/observer handler emits metadata only, never model outputs.
++    static LatestWorker<Observation,Observation> worker(
++        [](Observation o,std::stop_token)->std::optional<Observation> {
++            // At most occasional diagnostics; no compositor/render-thread I/O.
++            static std::uint64_t observed=0;
++            if (++observed==1||observed%120==0) {
++                std::fprintf(stderr,
++                    "AllyFG observer (metadata only): app=%u window=%llu commit=%llu size=%ux%u ready_ns=%llu\n",
++                    o.app_id,static_cast<unsigned long long>(o.window_seq),
++                    static_cast<unsigned long long>(o.commit_id),o.width,o.height,
++                    static_cast<unsigned long long>(o.ready_ns));
++            }
++            return std::nullopt;
++        });
++    (void)worker.submit(observation); // Busy/newer data may drop this observation.
++}
++
++} // namespace allyfg::gamescope_integration
+--- /dev/null
++++ b/src/AllyFG/latest_worker.hpp
+@@ -0,0 +1,88 @@
++#pragma once
++#include <condition_variable>
++#include <cstdint>
++#include <functional>
++#include <limits>
++#include <mutex>
++#include <optional>
++#include <stop_token>
++#include <thread>
++#include <utility>
++
++// Reusable bounded handoff reference for compositor-owned work outside the
++// render thread. No inference backend or actual compositor connection here.
++namespace allyfg::gamescope_integration {
++
++template<class Job,class Output>
++class LatestWorker {
++public:
++    using Handler=std::function<std::optional<Output>(Job,std::stop_token)>;
++    explicit LatestWorker(Handler handler)
++        :handler_(std::move(handler)),worker_([this](std::stop_token stop){run(stop);}) {}
++    ~LatestWorker() {
++        worker_.request_stop();
++        wake_.notify_all();
++        // jthread joins before members are destroyed. A production NPU child
++        // must have an independently bounded request/termination path.
++    }
++    LatestWorker(const LatestWorker&)=delete;
++    LatestWorker& operator=(const LatestWorker&)=delete;
++
++    // Compositor side: try-lock only, latest pending replaces older pending.
++    // Use bounded lightweight jobs/results; expensive destructor/allocations
++    // are not appropriate for a compositor timing-critical caller.
++    bool submit(Job job) {
++        std::unique_lock lock(mutex_,std::try_to_lock);
++        if (!lock||serial_==std::numeric_limits<std::uint64_t>::max()) return false;
++        ++serial_;
++        pending_.emplace(Envelope{serial_,std::move(job)});
++        completed_.reset();
++        lock.unlock();
++        wake_.notify_one();
++        return true;
++    }
++
++    std::optional<Output> take() {
++        std::unique_lock lock(mutex_,std::try_to_lock);
++        if (!lock||!completed_) return {};
++        auto result=std::move(completed_);
++        completed_.reset();
++        return result;
++    }
++
++private:
++    struct Envelope { std::uint64_t serial; Job job; };
++    void run(std::stop_token stop) {
++        while (!stop.stop_requested()) {
++            std::optional<Envelope> job;
++            {
++                std::unique_lock lock(mutex_);
++                if (!wake_.wait(lock,stop,[this]{return pending_.has_value();})) return;
++                if (stop.stop_requested()) return;
++                job=std::move(pending_);
++                pending_.reset();
++            }
++            std::optional<Output> output;
++            // A failed worker cannot manufacture usable motion; the caller
++            // sees no generated result and must enforce its own deadline.
++            try { output=handler_(std::move(job->job),stop); }
++            catch (...) { output.reset(); }
++            {
++                std::lock_guard lock(mutex_);
++                if (!stop.stop_requested()&&job->serial==serial_&&output)
++                    completed_=std::move(output);
++            }
++        }
++    }
++
++    Handler handler_;
++    std::mutex mutex_;
++    std::condition_variable_any wake_;
++    std::uint64_t serial_=0;
++    std::optional<Envelope> pending_;
++    std::optional<Output> completed_;
++    // Last member: joins before destroying mutex, handoff state and handler.
++    std::jthread worker_;
++};
++
++} // namespace allyfg::gamescope_integration
+--- /dev/null
++++ b/src/AllyFG/pair_gate.hpp
+@@ -0,0 +1,132 @@
++#pragma once
++#include <cstdint>
++#include <limits>
++#include <optional>
++
++// Proposed compositor-thread-owned admission/selection contract. This is not
++// a Wayland protocol or an installed Gamescope hook. It neither estimates
++// motion nor schedules physical flips.
++namespace allyfg::gamescope_integration {
++
++struct Domain {
++    std::uint32_t app_id=0;
++    std::uint64_t window_seq=0;
++    // Compositor-issued lifetime tokens: never use raw pointer values as
++    // stable cross-thread tokens. Change on surface, geometry or display reset.
++    std::uint64_t surface_epoch=0,geometry_epoch=0,display_epoch=0;
++    std::uint32_t width=0,height=0;
++    bool sdr_bgra8=false;
++    friend bool operator==(const Domain&,const Domain&)=default;
++};
++
++struct RealCommit {
++    Domain domain{};
++    std::uint64_t commit_id=0,ready_ns=0;
++    bool from_real_surface=false,done=false,abandoned=false,base_plane=false;
++};
++
++struct PairTicket {
++    std::uint64_t epoch=0,a_id=0,b_id=0,a_ns=0,b_ns=0,midpoint_ns=0,deadline_ns=0;
++    friend bool operator==(const PairTicket&,const PairTicket&)=default;
++};
++
++class PairGate {
++public:
++    // The verified NPU flag must come from the trusted owner-side hardware
++    // admission, not a worker claim. Disarm on NPU failure or focus loss.
++    void select(Domain domain,bool verified_npu) {
++        const bool eligible=verified_npu&&valid_domain(domain)&&!exhausted_;
++        if (eligible&&selected_&&*selected_==domain) return;
++        if (!eligible&&!selected_) return;
++        if (!advance_epoch()) return;
++        selected_=eligible?std::optional<Domain>{domain}:std::nullopt;
++    }
++    void disarm() { select({},false); }
++
++    // Only selected genuinely acquired/done base-plane commits qualify.
++    // Use CLOCK_MONOTONIC ready/latch time, not synthetic PTS or app Wall time.
++    // deadline_ns is the caller's independently computed presentation deadline.
++    std::optional<PairTicket> observe(const RealCommit& frame,std::uint64_t deadline_ns) {
++        if (!eligible_frame(frame)) return {};
++        if (frame.commit_id<=last_seen_id_) return {}; // duplicates/stale on this epoch
++        last_seen_id_=frame.commit_id;
++        pending_.reset(); ready_=false; // Newer real commit supersedes old midpoint.
++        if (frame.ready_ns<=last_valid_ready_ns_) {
++            // Clock regression must not lower the timestamp watermark or allow
++            // interpolating across a discontinuity. Seed a new anchor only
++            // after the old high-water timestamp has been exceeded.
++            anchor_.reset();
++            return {};
++        }
++        last_valid_ready_ns_=frame.ready_ns;
++        auto previous=anchor_;
++        anchor_=frame;
++        if (!previous||deadline_ns<=frame.ready_ns) return {};
++        const auto gap=frame.ready_ns-previous->ready_ns;
++        if (gap<2||gap>kMaxGapNs) return {};
++        pending_=PairTicket{epoch_,previous->commit_id,frame.commit_id,previous->ready_ns,
++                            frame.ready_ns,previous->ready_ns+gap/2,deadline_ns};
++        return pending_;
++    }
++
++    // Results are handed to this method on the compositor thread from a bounded
++    // synchronized worker handoff. The ticket is compared exactly.
++    bool finish(const PairTicket& ticket,bool valid_fields,bool verified_npu,std::uint64_t now_ns) {
++        if (!pending_||*pending_!=ticket||ready_) return false;
++        if (!valid_fields||!verified_npu||now_ns<ticket.b_ns||now_ns>ticket.deadline_ns) {
++            pending_.reset(); ready_=false; return false;
++        }
++        ready_=true;
++        return true;
++    }
++
++    // last_real_presented must be a compositor/connector-observed real frame,
++    // NOT HeldCommits or guessed app feedback. This prevents a midpoint
++    // from being shown behind an already displayed B. The caller still owns
++    // correct A/M/B scheduling, actual Present and buffer lifetimes.
++    std::optional<PairTicket> take(std::uint64_t now_ns,const RealCommit& last_real_presented,
++                                   bool connector_flip_ready,unsigned presents_in_flight) {
++        if (!pending_||!ready_) return {};
++        if (now_ns<pending_->b_ns||now_ns>pending_->deadline_ns) {
++            pending_.reset();ready_=false;return {};
++        }
++        if (!eligible_frame(last_real_presented)) return {};
++        if (last_real_presented.commit_id>pending_->a_id) {
++            pending_.reset();ready_=false;return {}; // never show historical midpoint
++        }
++        if (last_real_presented.commit_id!=pending_->a_id||
++            last_real_presented.ready_ns!=pending_->a_ns||
++            !connector_flip_ready||presents_in_flight!=0) return {};
++        auto result=pending_;
++        pending_.reset();ready_=false; // A failed Present drops this generated image.
++        return result;
++    }
++
++private:
++    // Matches the current offline RIFE profile, not a permanent device limit.
++    static constexpr std::uint64_t kMaxGapNs=250'000'000;
++    static bool valid_domain(const Domain& d) {
++        return d.app_id&&d.window_seq&&d.surface_epoch&&d.geometry_epoch&&d.display_epoch&&d.sdr_bgra8&&
++               d.width>=2&&d.height>=2&&d.width<=1920&&d.height<=1080;
++    }
++    bool eligible_frame(const RealCommit& f) const {
++        return selected_&&*selected_==f.domain&&f.from_real_surface&&f.done&&!f.abandoned&&
++               f.base_plane&&f.commit_id&&f.ready_ns;
++    }
++    bool advance_epoch() {
++        selected_.reset();anchor_.reset();pending_.reset();ready_=false;
++        last_seen_id_=0;last_valid_ready_ns_=0;
++        if (epoch_==std::numeric_limits<std::uint64_t>::max()) {
++            exhausted_=true;return false;
++        }
++        ++epoch_;
++        return true;
++    }
++    std::uint64_t epoch_=0,last_seen_id_=0,last_valid_ready_ns_=0;
++    bool ready_=false,exhausted_=false;
++    std::optional<Domain> selected_;
++    std::optional<RealCommit> anchor_;
++    std::optional<PairTicket> pending_;
++};
++
++} // namespace allyfg::gamescope_integration
