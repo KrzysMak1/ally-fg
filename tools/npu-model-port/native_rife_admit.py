@@ -183,15 +183,51 @@ def terminate_owned_group(child):
     return child.wait(timeout=30)
 
 
-def supervise(child,root,model,compile_timeout):
+def vaiml_bytes(level):
+    if type(level) is not int or level not in (1,2,3):
+        raise ValueError("Unsupported VAIML level")
+    passes=[dict(name="init",plugin="vaip-pass_init"),
+            dict(name="vaiml_partition",plugin="vaip-pass_vaiml_partition",
+                 vaiml_config=dict(optimize_level=level,preferred_data_storage="auto"))]
+    doc={"passes":passes,"target":"VAIML",
+         "targets":[{"name":"VAIML","pass":["init","vaiml_partition"]}]}
+    return (json.dumps(doc,separators=(",",":"))+"\n").encode()
+
+
+def profile_guard(child,root,level):
+    if level is None:
+        return None
+    expected=vaiml_bytes(level)
+    marker(child.stdout,f"VAIML{level}\n".encode(),30)
+
+    def verify():
+        if bounded_read(root/"rife_vaiml.json",1024)!=expected:
+            raise ValueError("Unexpected VAIML configuration")
+    return verify
+
+
+def profile_result(root,level):
+    if level is None:
+        return {}
+    expected=vaiml_bytes(level)
+    if bounded_read(root/"rife_vaiml.json",1024)!=expected:
+        raise ValueError("VAIML configuration changed during teardown")
+    return dict(requested_vaiml_level=level,config_sha256=hashlib.sha256(expected).hexdigest(),
+                compiler_options_effective_verified=False)
+
+
+def supervise(child,root,model,compile_timeout,*,level=None):
     """The real child owns admission; no frame/socket API is exposed here."""
+    verify=profile_guard(child,root,level)
     marker(child.stdout,b"READY\n",30)
+    if verify: verify()
     data=pinned_model(model)
     write_all(child.stdin,struct.pack("<Q",len(data)),60)
     write_all(child.stdin,data,60)
     del data
     marker(child.stdout,b"ADMITTED\n",compile_timeout)
     before=report_summary(root)
+    if verify: verify()
     write_all(child.stdin,b"stop\n",15)
     child.stdin.close()
     marker(child.stdout,b"DONE\n",30)
@@ -200,7 +236,9 @@ def supervise(child,root,model,compile_timeout):
     return before
 
 
-def run(binary,library,model,compile_timeout):
+def run(binary,library,model,compile_timeout,*,level=None):
+    if level is not None:
+        vaiml_bytes(level)
     if (not binary.is_absolute() or not library.is_absolute()
             or type(compile_timeout) is not int or not 1<=compile_timeout<=3600):
         raise ValueError("Explicit trusted paths and bounded compile timeout required")
@@ -213,11 +251,12 @@ def run(binary,library,model,compile_timeout):
         env[name]=value
     with tempfile.TemporaryDirectory(prefix="ally-rife-native-admit-") as tmp:
         root=Path(tmp).resolve()
-        child=subprocess.Popen([str(binary),"--admit-trusted-vitisai-only",str(library),str(root)],
+        child=subprocess.Popen([str(binary),"--admit-trusted-vitisai-only",str(library),str(root)]
+                               + ([] if level is None else [f"--vaiml-level={level}"]),
                                stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,
                                env=env,start_new_session=True)
         try:
-            before=supervise(child,root,model,compile_timeout)
+            before=supervise(child,root,model,compile_timeout,level=level)
         finally:
             # Even on success, eliminate any private descendants before
             # reaping the leader. No poll/wait or PID reuse window above.
@@ -231,7 +270,7 @@ def run(binary,library,model,compile_timeout):
         if report_summary(root)!=before:
             raise ValueError("Compiler report changed during teardown")
         return dict(status="native_vitisai_session_admission_only",model_sha256=PINNED,
-                    compiler=before,graph_assignment="exclusive_vitisai",
+                    **profile_result(root,level),compiler=before,graph_assignment="exclusive_vitisai",
                     model_inference_run=False,hardware_verified=False,
                     streaming_qualified=False,live_pipeline_verified=False)
 
@@ -242,9 +281,10 @@ def main():
     parser.add_argument("--trusted-vitisai-library",required=True,type=Path)
     parser.add_argument("--model",required=True,type=Path)
     parser.add_argument("--compile-timeout",type=int,default=1800)
+    parser.add_argument("--vaiml-level",type=int,choices=(1,2,3))
     args=parser.parse_args()
     try:
-        result=run(args.binary,args.trusted_vitisai_library,args.model,args.compile_timeout)
+        result=run(args.binary,args.trusted_vitisai_library,args.model,args.compile_timeout,level=args.vaiml_level)
         print(json.dumps(result))
     except (OSError,ValueError,RuntimeError,TimeoutError,KeyError,TypeError,
             subprocess.TimeoutExpired,ImportError) as error:
