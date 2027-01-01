@@ -1,6 +1,7 @@
 """Inactive Linux pathname-listener prerequisite; NOT an X11 auth or launch API."""
 import os
 import errno
+import fcntl
 import threading
 import socket
 import stat
@@ -71,6 +72,9 @@ class PrivateListener:
         self._listener = None
         self._revoked = True
         self._closed = None
+        self._handoff_spent = False
+        self._staged_handoff = None
+        self._handoff_quarantined = False
         self._directory = self._bound = ""
         self._dir_id = self._node_id = self._fd_id = None
 
@@ -193,8 +197,36 @@ class PrivateListener:
             self._revoked = True
         raise ListenerHold("listener lease unavailable or revoked")
 
+    def prepare_neutral_handoff(self):
+        """One neutral/test-only duplicate, never a real launch authorization."""
+        self._require_owner()
+        if self._handoff_spent or self._handoff_quarantined:
+            raise ListenerHold("listener handoff already spent or quarantined")
+        original = self.borrow_fd()
+        self._handoff_spent = True  # even duplication failure is terminal
+        # F_DUPFD_CLOEXEC is atomic with FD allocation. Parent and duplicate
+        # remain CLOEXEC, and no global inheritable/OFD flags are changed.
+        duplicate = fcntl.fcntl(original, fcntl.F_DUPFD_CLOEXEC, 3)
+        try:
+            grant = _NeutralHandoff(self, duplicate)
+        except BaseException:
+            # Fresh FD, never exposed; close directly if wrapper allocation
+            # itself fails. No replacement attempt.
+            os.close(duplicate)
+            raise
+        self._staged_handoff = grant
+        try:
+            grant._validate()
+        except BaseException:
+            grant.close()
+            raise
+        return grant
+
     def accept_same_uid(self):
         """Neutral test only. Caller owns accepted FD; UID is NOT game identity."""
+        self._require_owner()
+        if self._staged_handoff is not None or self._handoff_quarantined:
+            raise ListenerHold("listener staged or quarantined")
         self.borrow_fd()
         conn, _ = self._listener.accept()  # nonblocking, no retry/poll loop
         try:
@@ -216,6 +248,8 @@ class PrivateListener:
         node or failed cleanup is not an invitation to retry another lease.
         """
         self._require_owner()
+        if self._staged_handoff is not None or self._handoff_quarantined:
+            raise ListenerHold("listener handoff outstanding or quarantined")
         if self._closed is not None:
             return self._closed
         self._revoked = True
@@ -258,4 +292,74 @@ class PrivateListener:
                     clean = False
         self._nodefd = self._dirfd = -1
         self._closed = clean
+        return clean
+
+class _NeutralHandoff:
+    """Owned duplicate, staged only. No child launch or executable selection.
+
+    Borrow is one shot, for the explicit neutral fixture only. Caller must
+    close only after no child received it, or the sole trusted neutral child
+    has actually exited and retained no descendants/descriptor transfers.
+    This API lacks actual Xwayland child/session ownership and must not be
+    connected to a real server.
+    """
+    def __init__(self, owner, fd):
+        self._owner = owner
+        self._fd = fd
+        self._borrowed = False
+        self._invalid = False
+        self._closed = None
+
+    def _same_fd(self):
+        try:
+            info = os.fstat(self._fd)
+            return stat.S_ISSOCK(info.st_mode) and _identity(info) == self._owner._fd_id
+        except OSError:
+            return False
+
+    def _validate(self):
+        owner = self._owner
+        owner._require_owner()
+        if self._closed is not None or self._invalid or owner._staged_handoff is not self:
+            raise ListenerHold("staged listener handoff unavailable")
+        try:
+            original = owner.borrow_fd()
+            if (self._fd < 3 or self._fd == original or not self._same_fd()
+                    or os.get_inheritable(self._fd) or os.get_blocking(self._fd)):
+                raise ListenerHold("staged listener FD identity/flags mismatch")
+        except (OSError, ListenerHold):
+            self._invalid = True
+            raise ListenerHold("staged listener handoff no longer current") from None
+
+    def borrow_for_neutral_fixture(self):
+        self._validate()
+        if self._borrowed:
+            raise ListenerHold("staged listener duplicate already exposed")
+        self._borrowed = True
+        return self._fd
+
+    def close(self):
+        owner = self._owner
+        owner._require_owner()
+        if self._closed is not None:
+            return self._closed
+        if owner._staged_handoff is not self:
+            raise ListenerHold("wrong staged listener handoff")
+        # No atomic close-by-inode Linux syscall exists. Sole ownership and
+        # no descriptor aliasing/transfers are still required; an unexpected
+        # identity or changed inheritance/blocking flags permanently quarantine the listener.
+        clean = False
+        if self._same_fd():
+            try:
+                allowed = not os.get_inheritable(self._fd) and not os.get_blocking(self._fd)
+                os.close(self._fd)
+                clean = allowed
+            except OSError:
+                pass
+        self._fd = -1
+        self._closed = clean
+        owner._staged_handoff = None
+        if not clean:
+            owner._revoked = True
+            owner._handoff_quarantined = True
         return clean
