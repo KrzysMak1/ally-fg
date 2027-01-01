@@ -1,0 +1,64 @@
+# Neutral transport timing (not frame generation performance)
+
+Explicit development benchmark only. No game, Vulkan submission, vendor
+runtime, model run, or physical NPU. Fixed synthetic output is created once
+by the native neutral Python fixture, before its request loop. Each path
+uses 16 separate one-shot sessions, exact 1920x1080 native BGRA8 A/B,
+384x256 reduced FP32, exact monotonic capture A+250ms freshness, and the
+real neutral Stage10 ABI + owned seven-pipe supervisor/native protocol.
+Each success requires COMPLETE, retired process and consumed handle;
+no retries after failed samples or deadline widening. Stop if cleanup
+cannot be established. Stage12 polls completion at 1ms; observations
+include scheduling delay and are not GPU/scanout timestamps.
+
+Build and run against a trusted existing neutral-test feature library:
+
+```sh
+g++ -O2 -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+    tools/rife-neutral-bench/benchmark.cpp -ldl -lcrypto -pthread -o /tmp/ally-rife-neutral-bench
+timeout 90 /tmp/ally-rife-neutral-bench "$NEUTRAL_LIBRARY" > neutral.csv
+```
+
+The existing library embeds its build checkout's fixture path. To explicitly
+measure the **current** checkout using that library, the test-only
+`ALLY_TEST_PYTHON` selector can use a trusted wrapper whose absolute
+paths you choose. Do not select this wrapper in a production context.
+Example (trusted path without quotes/newlines; output directory new,
+private). Run separately with mode cold and warm:
+
+```sh
+root="$(pwd)"
+python="$(command -v python3)"
+out="$(mktemp -d)"
+mode=cold
+printf '#!/bin/sh\nexec "%s" "%s/tools/rife-neutral-bench/fixture_probe.py" "%s" "%s" "%s" "$@"\n' \
+   "$python" "$root" "$root" "$out" "$mode" > "$out/interpreter"
+chmod 700 "$out/interpreter"
+ALLY_TEST_PYTHON="$out/interpreter" timeout 90 /tmp/ally-rife-neutral-bench "$NEUTRAL_LIBRARY" > "$out/timing.csv"
+```
+
+The optional wrapper instruments only the exact neutral scripts and writes
+per-supervisor *timing metadata* in a private local directory after the
+protocol exits, never frame data. Timings are nested and not additive.
+Warm mode shifts imports that the mock report parser skips to before
+ADMITTED, as genuine `report_summary` already imports midpoint
+(including NumPy and Python ORT) during valid native admission. This is
+a timing experiment, not skipping the real report or importing/running
+a model. It does not modify production behavior. Compare separately
+logged admission, not only pair latency. No claim that these cloud CPU
+measurements predict the ROG's NPU, FPS, or presentation latency.
+
+CSV summary rows use nearest-rank p95, min and arithmetic median for
+successful samples; sample rows list all failures. Stage10 ready includes
+all source validation/copies, pipe traffic, fixed synthetic fixture,
+scheduler and result validation; consume separately measures the final
+callback + anchor hashing. Terminal includes process teardown, not
+picture latency. Stage12 completed is observation of its metadata count.
+Zeros for Stage12 ready/consume mean not observable externally.
+
+The paired `validation_copy.py` microbenchmark runs 64 alternating
+preallocated immutable reduced input validations (warm imports, old
+discarded serialization versus new validation-only). The actual native
+request still independently validates and serializes both arrays.
+No changes to shape, numeric bounds, deadline, digest/receipt checks,
+or data ownership.
