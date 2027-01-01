@@ -46,6 +46,44 @@ class VersionTests(unittest.TestCase):
         with self.assertRaises(ValueError):audit_versions(self.consumer,{"fake.so":self.candidate("current")["libneutral.so.1"]})
         alias=self.root/"alias";alias.symlink_to(self.candidate("current")["libneutral.so.1"])
         with self.assertRaises(ValueError):audit_versions(self.consumer,{"libneutral.so.1":alias})
+    def test_invalid_load_mappings(self):
+        blob=bytearray(self.candidate("current")["libneutral.so.1"].read_bytes())
+        phoff=struct.unpack_from("<Q",blob,32)[0]
+        phnum=struct.unpack_from("<H",blob,56)[0]
+        segments=[struct.unpack_from("<IIQQQQQQ",blob,phoff+56*i) for i in range(phnum)]
+        dynamic=next(seg for seg in segments if seg[0]==2)
+        tags={struct.unpack_from("<qQ",blob,o)[0]:o
+              for o in range(dynamic[2],dynamic[2]+dynamic[5],16)}
+        verdef_addr=struct.unpack_from("<Q",blob,tags[0x6ffffffc]+8)[0]
+        load_i=next(i for i,s in enumerate(segments) if s[0]==1 and s[3]<=verdef_addr<s[3]+s[5])
+        load=segments[load_i];off=phoff+56*load_i
+        other_i=next(i for i,s in enumerate(segments) if s[0]==0x6474e551) # PT_GNU_STACK
+        mutations=[]
+        for field,value in ((40,0),(32,len(blob)+1),(40,(1<<64)-1),(48,3)):
+            bad=bytearray(blob);struct.pack_into("<Q",bad,off+field,value);mutations.append(bad)
+        bad=bytearray(blob)
+        # Duplicate the exact LOAD mapping: identical offsets are still ambiguous.
+        bad[phoff+56*other_i:phoff+56*(other_i+1)]=blob[off:off+56]
+        mutations.append(bad)
+        # Partial overlap at the middle of Verdef: the pointer byte alone
+        # is still uniquely mapped, but reading the whole record is not.
+        bad=bytearray(blob)
+        pos=verdef_addr+4
+        filepos=load[2]+pos-load[3]
+        struct.pack_into("<IIQQQQQQ",bad,phoff+56*other_i,1,4,filepos,pos,pos,4,4,1)
+        mutations.append(bad)
+        bad=bytearray(blob)
+        # PT_DYNAMIC bytes remain readable but its declared virtual address is wrong.
+        di=next(i for i,s in enumerate(segments) if s[0]==2)
+        struct.pack_into("<Q",bad,phoff+56*di+16,0xdead0000)
+        mutations.append(bad)
+        for i,bad in enumerate(mutations):
+            p=self.root/f"bad-load-{i}.so";p.write_bytes(bad)
+            with self.subTest(mutation=i):
+                with self.assertRaises(ValueError):inspect(p,versions=True)
+                with self.assertRaises(ValueError):
+                    audit_versions(self.consumer,{"libneutral.so.1":p})
+
     def test_bad_version_chain_and_hash(self):
         blob=bytearray(self.consumer.read_bytes())
         phoff=struct.unpack_from("<Q",blob,32)[0]
