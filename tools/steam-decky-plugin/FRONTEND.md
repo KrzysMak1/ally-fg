@@ -106,13 +106,24 @@ corepack pnpm@9.15.9 install --frozen-lockfile --ignore-scripts
 corepack pnpm@9.15.9 typecheck
 corepack pnpm@9.15.9 test
 corepack pnpm@9.15.9 build
+corepack pnpm@9.15.9 test:startup
 ```
 
 Neutral tests check exact Steam context, stale/malformed responses,
 unsupported model/multiplier, no selected game, configured-but-HOLD and
 rejection of false active/hardware status. Build generates `dist/index.js`
 for the actual Decky loader plugin; generated outputs/dependencies are
-not tracked. The backend and frontend are reviewed together before local
+not tracked. The explicit `test:startup` smoke reads the actual trusted
+Rollup output in a neutral Node VM (mock Decky API2 and API1 connection,
+Steam context, React hooks/JSX and UI globals; no real client or network).
+It checks default export/startup, registration of exactly three RPCs,
+read-only mount and default disabled state, exact per-game preference
+writes and stale game-change refusal, missing loader/false-active
+response, historical owner report expiry and late unmount reply cleanup.
+The VM is a controlled fixture, not a security sandbox or real React/Decky
+compatibility proof. This test must run after build; it never loads
+untrusted artifacts or touches the installed Steam UI.
+The backend and frontend are reviewed together before local
 installation/use. No actual Steam client, physical device, NPU inference
 or generated frame is tested by this build.
 

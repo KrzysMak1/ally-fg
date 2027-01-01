@@ -253,8 +253,9 @@ jobs:
           pnpm test
           pnpm build
           test -s dist/index.js
+          pnpm test:startup
           sha256sum dist/index.js
-          python3 -B -m unittest -v test_main test_owner_preferences
+          python3 -B -m unittest discover -s . -p 'test_*.py' -v
       - name: Verify explicit launch-owner socket and pidfd neutral fixture
         working-directory: tools/steam-launch-owner
         run: |

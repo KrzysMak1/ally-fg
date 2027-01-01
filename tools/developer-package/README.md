@@ -59,7 +59,8 @@ evidence="$(mktemp -d "$HOME/allyfg-components.XXXXXX")"
   (cd tools/steam-decky-plugin
    pnpm typecheck
    pnpm test
-   pnpm build)
+   pnpm build
+   pnpm test:startup)
   python3 -B -m unittest discover -s tools/steam-decky-plugin -p 'test_*.py' -v
 } 2>&1 | tee "$evidence/build.log"
 test -z "$(git status --porcelain=v1)"
