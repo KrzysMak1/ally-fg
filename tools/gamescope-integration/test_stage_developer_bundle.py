@@ -32,6 +32,16 @@ class Pure(unittest.TestCase):
             records,hosts=bundle.closure(p.parent,[(p,True)],HOSTS)
             self.assertIn(p,records)
             self.assertIn("libc.so.6",hosts)
+    def test_exact_stage9_profile_and_overlay_pin(self):
+        self.assertEqual(len(bundle.patch_sequence("0-7")),8)
+        self.assertEqual(bundle.patch_sequence("0-8"),bundle.PATCHES+(bundle.STAGE8,))
+        self.assertEqual(bundle.patch_sequence("0-9"),bundle.PATCHES+(bundle.STAGE8,bundle.STAGE9))
+        # Actual tracked patch bytes, not a synthetic version-string claim.
+        overlay=Path(__file__).resolve().parent/bundle.STAGE9
+        self.assertEqual(bundle.digest(overlay)[0],bundle.STAGE9_SHA)
+        bundle.check_stage_patch(bundle.STAGE9,bundle.STAGE9_SHA)
+        with self.assertRaises(ValueError):bundle.check_stage_patch(bundle.STAGE9,"0"*64)
+        with self.assertRaises(ValueError):bundle.patch_sequence("0-10")
     def test_relative_path_and_rpath_guard(self):
         for p in ("","/usr/bin/gamescope","../etc","a/../b","a//b","a\\b"):
             with self.assertRaises(ValueError):bundle.safe_rel(p)
@@ -204,19 +214,24 @@ class Local(unittest.TestCase):
         evidence=[binary,*[build/"src"/(name+".h") for name in bundle.SHADERS]]
         log=write(self.root/"compile.log",(f"{binary}: neutral ELF BuildID[sha1]={bid}\n"+"\n".join(f"{bundle.digest(p)[0]}  {p}" for p in evidence)+"\n").encode())
         output=self.root/"output"
-        with patch.object(bundle,"check_patched_source",return_value=({"synthetic":"0"*64},{"source.c":"0"*64})):
-            info=bundle.stage_bundle(work,ally,"a"*40,log,output,HOSTS,"0-8")
-            self.assertEqual(info["stage_profile"],"0-8")
+        with patch.object(bundle,"check_patched_source",return_value=({bundle.STAGE9:bundle.STAGE9_SHA},{"source.c":"0"*64})):
+            info=bundle.stage_bundle(work,ally,"a"*40,log,output,HOSTS,"0-9")
+            self.assertEqual(info["stage_profile"],"0-9")
             self.assertFalse(info["runtime_verified"])
             self.assertFalse((output/"runtime/src/gamescope").exists())
             self.assertTrue((output/"runtime/src/gamescope-allyfg").is_file())
             self.assertTrue((output/"runtime/src/gamescopereaper").is_file())
             self.assertEqual(bundle.verify(output)["main_elf_sha256"],bundle.digest(binary)[0])
+            manifest=output/"manifest.json";original=manifest.read_bytes()
+            wrong=json.loads(original);wrong["patches"][bundle.STAGE9]="0"*64
+            manifest.write_text(json.dumps(wrong))
+            with self.assertRaises(ValueError):bundle.verify(output)
+            manifest.write_bytes(original);bundle.verify(output)
             self.assertFalse(any("libc.so.6" in path for path in info["files"]))
-            with self.assertRaises(ValueError):bundle.stage_bundle(work,ally,"a"*40,log,output,HOSTS,"0-8")
+            with self.assertRaises(ValueError):bundle.stage_bundle(work,ally,"a"*40,log,output,HOSTS,"0-9")
             failed=self.root/"failed"
             with patch.object(bundle,"publish",side_effect=OSError("synthetic race")):
-                with self.assertRaises(OSError):bundle.stage_bundle(work,ally,"a"*40,log,failed,HOSTS,"0-8")
+                with self.assertRaises(OSError):bundle.stage_bundle(work,ally,"a"*40,log,failed,HOSTS,"0-9")
             self.assertFalse(failed.exists())
             self.assertEqual(list(self.root.glob(".allyfg-bundle-*")),[])
             bundle.verify(output)
