@@ -85,10 +85,22 @@ jobs:
           export VK_DRIVER_FILES="$icd"
           export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
           export ALLY_SPV_DIR="$RUNNER_TEMP/ally-fg-shaders"
+          export RIFE_SPV_DIR="$RUNNER_TEMP/ally-rife-shaders"
+          python3 -B tools/rife-renderer/compile_rife.py --output "$RIFE_SPV_DIR"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/rife-renderer/rife_smoke.c -lvulkan -lm -o "$RUNNER_TEMP/ally-rife-smoke"
+          export ALLY_RIFE_SMOKE_BIN="$RUNNER_TEMP/ally-rife-smoke"
+          export ALLY_RIFE_VERTEX_DIR="$ALLY_SPV_DIR"
+          export ALLY_RIFE_FRAGMENT_DIR="$RIFE_SPV_DIR"
+          python3 -B -m unittest discover -s tools/rife-renderer -v
           cd tools/vulkan-native
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked -- --include-ignored --nocapture
+
+      - name: Test native AFGP worker client
+        run: cargo test --locked --manifest-path tools/afgp-client/Cargo.toml
+      - name: Test XDNA runtime prerequisite fixture
+        run: python3 -B -m unittest discover -s tools/xdna-cachyos-runtime -v
 
   npu-abi-tests:
     runs-on: ubuntu-latest
