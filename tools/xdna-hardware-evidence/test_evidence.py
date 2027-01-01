@@ -1,5 +1,9 @@
 from copy import deepcopy
+import io
+import subprocess
+import sys
 import unittest
+from unittest.mock import Mock, patch
 
 import evidence
 
@@ -69,6 +73,26 @@ class ReportTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     evidence.contexts(data, BDF, PID)
 
+    def test_bounded_report_bytes(self):
+        path = Mock()
+        path.open.return_value = io.BytesIO(b"x" * 17)
+        with patch.object(evidence, "MAX_JSON_BYTES", 16):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                evidence.read_json_bytes(path)
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                evidence.decode(b"x" * 17)
+
+    def test_bounded_help(self):
+        real_popen = subprocess.Popen
+        def redirect(code):
+            return lambda args, **kwargs: real_popen([sys.executable, "-c", code], **kwargs)
+        with patch.object(evidence.subprocess, "Popen", side_effect=redirect("print('--format')")):
+            self.assertIn("--format", evidence.examine_help("fixture"))
+        with patch.object(evidence, "MAX_HELP_BYTES", 16), \
+                patch.object(evidence.subprocess, "Popen", side_effect=redirect("print('x'*17)")):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                evidence.examine_help("fixture")
+
     def test_duplicate_json_keys(self):
         with self.assertRaisesRegex(ValueError, "duplicate JSON"):
             evidence.decode('{"foo":1,"foo":2}')
@@ -81,6 +105,14 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(result["context_deltas"], [{"context_id":1,"submitted":4,"completed":4}])
         self.assertFalse(result["npu_only_verified"])
         self.assertFalse(result["hardware_attestation"])
+
+    def test_reject_private_extra_identity_fields(self):
+        for identity in ("process", "device"):
+            before, after = snapshot("before"), snapshot("after")
+            before[identity]["unrelated_private"] = "private fixture"
+            after[identity]["unrelated_private"] = "private fixture"
+            with self.assertRaisesRegex(ValueError, "unexpected .* identity fields"):
+                evidence.compare(before, after, 10, 20)
 
     def test_reject_bad_evidence(self):
         for mutation in ("different_pid", "different_boot", "different_start", "wrong_device",
