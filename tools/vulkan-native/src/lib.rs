@@ -3,6 +3,8 @@ use ash::{vk::*, Device, Entry, Instance};
 use std::error::Error;
 mod rife;
 pub use rife::*;
+mod external_rife;
+pub use external_rife::*;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const WIDTH: u32 = 768;
@@ -277,9 +279,14 @@ struct Gpu {
 impl Drop for Gpu {
     fn drop(&mut self) {
         unsafe {
-            // Only failed submissions or fence waits can leave work outstanding.
-            // Teardown must not free in-flight resources, even on host OOM.
+            // Failed owned submissions/waits or a caller-owned recording may
+            // leave work outstanding. Never free in-flight resources.
             if self.pending {
+                // External recorders never wait on their caller's device.
+                // Unknown command retirement quarantines private resources.
+                if self.loader.is_none() {
+                    return;
+                }
                 match self.device.device_wait_idle() {
                     Ok(()) | Err(ash::vk::Result::ERROR_DEVICE_LOST) => {}
                     Err(_) => {
@@ -296,7 +303,9 @@ impl Drop for Gpu {
             for m in self.allocations.drain(..) {
                 self.device.free_memory(m, None)
             }
-            self.device.destroy_device(None)
+            if self.loader.is_some() {
+                self.device.destroy_device(None)
+            }
         }
     }
 }
@@ -920,3 +929,6 @@ fn fence_failure_keeps_resources_pending() {
 #[cfg(test)]
 #[path = "../../gamescope-integration/test_downscale_compute.rs"]
 mod diagnostic_downscale_compute;
+
+#[cfg(test)]
+mod external_rife_tests;

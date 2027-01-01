@@ -111,6 +111,9 @@ jobs:
           glslangValidator -V tools/gamescope-integration/diagnostic_downscale.comp -o "$ALLY_DOWNSCALE_SPV"
           spirv-val --target-env vulkan1.0 "$ALLY_DOWNSCALE_SPV"
           export RIFE_SPV_DIR="$RUNNER_TEMP/ally-rife-shaders"
+          export RIFE_COMPUTE_SPV="$RUNNER_TEMP/rife_compute.spv"
+          glslangValidator -V --target-env vulkan1.3 -o "$RIFE_COMPUTE_SPV" tools/rife-renderer/rife_compose.comp
+          spirv-val --target-env vulkan1.3 "$RIFE_COMPUTE_SPV"
           python3 -B tools/rife-renderer/compile_rife.py --output "$RIFE_SPV_DIR"
           cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/rife-renderer/rife_smoke.c -lvulkan -lm -o "$RUNNER_TEMP/ally-rife-smoke"
           export ALLY_RIFE_SMOKE_BIN="$RUNNER_TEMP/ally-rife-smoke"
