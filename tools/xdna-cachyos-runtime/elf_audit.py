@@ -33,7 +33,35 @@ def elf_name_hash(name):
     return value
 
 
-def version_metadata(read, segments, single, string, needed):
+def validated_load_mapper(segments, file_size):
+    """Return unique actual file-backed virtual span mapping for version audit."""
+    maximum = (1 << 64)-1
+    loads = [p for p in segments if p[0] == 1]
+    if not loads:
+        raise ValueError("no load segments")
+    for p in loads:
+        off, addr, filesz, memsz, align = p[2],p[3],p[5],p[6],p[7]
+        if (filesz > memsz or off > file_size or filesz > file_size-off or
+                memsz > maximum-addr or
+                (align > 1 and (align & (align-1) or off % align != addr % align))):
+            raise ValueError("invalid load segment")
+    def mapped(address, size):
+        if not 0 <= address <= maximum or not 1 <= size <= maximum-address:
+            raise ValueError("invalid virtual span")
+        end = address+size
+        # A partial overlap with another LOAD is ambiguous too, even if
+        # both map the same file offset or overlap only zero-fill memory.
+        touching = [p for p in loads if p[6] and p[3] < end and address < p[3]+p[6]]
+        if len(touching) != 1:
+            raise ValueError("ambiguous/unmapped virtual span")
+        p = touching[0]
+        if not p[3] <= address or end > p[3]+p[5]:
+            raise ValueError("virtual span not entirely file-backed")
+        return p[2]+address-p[3], p[3]+p[5]
+    return mapped
+
+
+def version_metadata(read, mapped, single, string, needed):
     """Bounded GNU Verneed/Verdef dynamic chains, not symbol resolution."""
     count = 0
     def table(pointer_tag, count_tag):
@@ -42,11 +70,8 @@ def version_metadata(read, segments, single, string, needed):
             return None, 0
         if addr is None or num is None or not 1 <= num <= MAX_ENTRIES:
             raise ValueError("invalid version table dynamic tags")
-        ranges = {(p[2]+addr-p[3], p[2]+p[5]) for p in segments
-                  if p[0] == 1 and p[3] <= addr < p[3]+p[5]}
-        if len(ranges) != 1:
-            raise ValueError("unmapped/ambiguous version table")
-        return ranges.pop(), num
+        _, end = mapped(addr,1)
+        return (addr,end), num
 
     def unpack(bounds, offset, fmt):
         nonlocal count
@@ -54,7 +79,8 @@ def version_metadata(read, segments, single, string, needed):
         size = struct.calcsize(fmt)
         if count > MAX_ENTRIES or offset < bounds[0] or offset + size > bounds[1]:
             raise ValueError("version record bound")
-        return struct.unpack(fmt, read(offset,size))
+        file_offset,_ = mapped(offset,size)
+        return struct.unpack(fmt, read(file_offset,size))
 
     def name(index):
         result = string(index)
@@ -157,12 +183,15 @@ def inspect(path, *, versions=False):
         if h[9] != 56 or not 1 <= h[10] <= MAX_ENTRIES:
             raise ValueError("unsupported program header table")
         segments = [struct.unpack("<IIQQQQQQ", read(h[5]+i*56, 56)) for i in range(h[10])]
+        mapped = validated_load_mapper(segments,info.st_size) if versions else None
         dynamic = [p for p in segments if p[0] == 2]
         if len(dynamic) != 1:
             raise ValueError("expected one PT_DYNAMIC segment")
         p = dynamic[0]
         if p[5] % 16 or not 1 <= p[5]//16 <= MAX_ENTRIES:
             raise ValueError("invalid dynamic table size")
+        if versions and (p[5]>p[6] or p[6]>(1<<64)-1-p[3] or mapped(p[3],p[5])[0]!=p[2]):
+            raise ValueError("PT_DYNAMIC is not mapped at declared offset")
         tags = {}
         for tag, value in struct.iter_unpack("<qQ", read(p[2], p[5])):
             if tag == 0:
@@ -182,11 +211,15 @@ def inspect(path, *, versions=False):
         address, size = single(5), single(10)
         if not 1 <= size <= MAX_STRINGS:
             raise ValueError("invalid dynamic string table size")
-        offsets = [p[2]+address-p[3] for p in segments
-                   if p[0] == 1 and p[3] <= address and address+size <= p[3]+p[5]]
-        if len(set(offsets)) != 1 or not offsets:
-            raise ValueError("unmapped or ambiguous dynamic string table")
-        strings = read(offsets[0], size)
+        if versions:
+            string_offset,_ = mapped(address,size)
+        else:
+            offsets = [p[2]+address-p[3] for p in segments
+                       if p[0] == 1 and p[3] <= address and address+size <= p[3]+p[5]]
+            if len(set(offsets)) != 1 or not offsets:
+                raise ValueError("unmapped or ambiguous dynamic string table")
+            string_offset=offsets[0]
+        strings = read(string_offset, size)
 
         def string(offset):
             if offset >= len(strings):
@@ -205,7 +238,7 @@ def inspect(path, *, versions=False):
                       df_1_pie=bool((single(0x6ffffffb,True) or 0) & 0x08000000),
                       bytes=info.st_size)
         if versions:
-            result.update(version_metadata(read,segments,single,string,result["needed"]))
+            result.update(version_metadata(read,mapped,single,string,result["needed"]))
             def identity(st):
                 return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
             if identity(info) != identity(os.fstat(file.fileno())) or identity(info) != identity(path.stat()):
