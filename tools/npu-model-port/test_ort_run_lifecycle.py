@@ -9,6 +9,8 @@ import stat
 import subprocess
 import tempfile
 import time
+import unittest
+import copy
 
 MAX_PROFILE = 8 << 20
 TIMEOUT = 15
@@ -100,7 +102,7 @@ def verify_files(root, count, previous):
     return result
 
 
-def test(binary, library):
+def run_lifecycle(binary, library):
     if not binary.is_absolute() or not library.is_absolute():
         raise ValueError("Trusted absolute binary/library paths required")
     with tempfile.TemporaryDirectory(prefix="allyfg-test-run-profile-") as tmp:
@@ -137,13 +139,34 @@ def test(binary, library):
             child.stdout.close()
 
 
+class TestNeutralProfileParser(unittest.TestCase):
+    def test_completed_single_run(self):
+        events = [
+            {"cat":"Session","name":"model_run","ph":"X","ts":10,"dur":20},
+            {"cat":"Node","name":"SyntheticAdd_kernel_time","ph":"X","ts":12,"dur":6,
+             "args":{"provider":"CPUExecutionProvider","op_name":"Add"}},
+        ]
+        validate_fixture_profile(events)
+        broken = [[], events+events, events[:1], events[1:]]
+        for field, value in (("ts",100),("dur",0)):
+            case = copy.deepcopy(events)
+            case[1][field] = value
+            broken.append(case)
+        case = copy.deepcopy(events)
+        case[1]["args"]["provider"] = "VitisAIExecutionProvider"
+        broken.append(case)
+        for i, rejected in enumerate(broken):
+            with self.subTest(case=i), self.assertRaises(ValueError):
+                validate_fixture_profile(rejected)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary",required=True,type=Path)
     parser.add_argument("--trusted-generic-cpu-library",required=True,type=Path)
     args=parser.parse_args()
     try:
-        test(args.binary,args.trusted_generic_cpu_library)
+        run_lifecycle(args.binary,args.trusted_generic_cpu_library)
     except (OSError,ValueError,RuntimeError,TimeoutError,KeyError,TypeError) as error:
         raise SystemExit(f"HOLD: neutral lifecycle fixture ({type(error).__name__})") from None
 
