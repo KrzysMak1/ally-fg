@@ -116,6 +116,61 @@ class PinnedSourceTest(unittest.TestCase):
             for forbidden in ("QueueSubmit(","WaitForFences(","vkWaitSemaphores(","AllocateCommandBuffers("):
                 self.assertNotIn(forbidden,header)
 
+    @unittest.skipUnless(shutil.which("git") and shutil.which("g++"),"requires git and GCC")
+    def test_stock_stage1_invalidation_indentation_and_scope(self):
+        # Compile exact snippets from the patched pinned source (including the
+        # following *stock* if line), not reformatted approximations. This
+        # reproduces GCC's real -Werror=misleading-indentation diagnostic
+        # without requiring all compositor dependencies.
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)
+            (root/"src").mkdir()
+            for name in ("steamcompmgr.cpp","rendervulkan.cpp","rendervulkan.hpp","commit.h"):
+                (root/"src"/name).write_bytes((Path(SOURCE)/"src"/name).read_bytes())
+            for name in ("gamescope-stage0-observer.patch","gamescope-stage1-stock-snapshot.patch"):
+                subprocess.run(["git","apply",str(HERE/name)],cwd=root,check=True)
+            source=(root/"src/steamcompmgr.cpp").read_text()
+            def extract(start,following,offset=0):
+                a=source.index(start,offset)
+                a=source.rfind("\n",0,a)+1
+                b=source.index(following,a)
+                b=source.index("\n",b)+1
+                return source[a:b]
+            top=extract("// Even discarded/repeated submissions invalidate an older provenance.",
+                        "if ( w == nullptr )")
+            nested=extract("if ( allyfg::gamescope_integration::snapshot_target_app_id() )",
+                           "if ( !s_BufferMemos.LookupVulkanTexture( import.buf.get() ) )",
+                           source.index("for ( auto &import : imports )"))
+            fixture=(
+                '#include <cassert>\n'
+                'namespace allyfg::gamescope_integration {\n'
+                'int target=0;\nint snapshot_target_app_id(){ return target; }\n}\n'
+                'struct Texture { int allyFgSourceCommit=7; } texture;\n'
+                'struct Memo { Texture* LookupVulkanTexture(void* p){return p?&texture:nullptr;} } s_BufferMemos;\n'
+                'struct Buffer { void* ptr; void* get() const{return ptr;} };\n'
+                'struct Import { Buffer buf; };\nint stock=0;\n'
+                'void update_wayland_res(void* buf, void* w) {\n'
+                +top+'\t{ ++stock; }\n}\n'
+                'void check_new_non_toplevel_res(Import (&imports)[1]) {\n'
+                '\tfor ( auto &import : imports )\n\t{\n'
+                +nested+'\t\t{ ++stock; }\n\t}\n}\n'
+                'int main(){\n'
+                ' update_wayland_res(&texture,nullptr); assert(stock==1 && texture.allyFgSourceCommit==7);\n'
+                ' Import empty[1]{{{nullptr}}}; check_new_non_toplevel_res(empty); assert(stock==2);\n'
+                ' allyfg::gamescope_integration::target=1;\n'
+                ' update_wayland_res(&texture,nullptr); assert(stock==3 && texture.allyFgSourceCommit==0);\n'
+                ' texture.allyFgSourceCommit=7; Import filled[1]{{{&texture}}};\n'
+                ' check_new_non_toplevel_res(filled); assert(stock==3 && texture.allyFgSourceCommit==0);\n'
+                ' check_new_non_toplevel_res(empty); assert(stock==4);\n'
+                '}\n')
+            test_source=root/"invalidation.cpp"
+            test_source.write_text(fixture)
+            output=root/"invalidation"
+            subprocess.run(["g++","-std=c++23","-fno-exceptions","-ffast-math",
+                "-Wall","-Wextra","-Wmisleading-indentation","-Werror",
+                str(test_source),"-o",str(output)],check=True)
+            subprocess.run([str(output)],check=True)
+
     @unittest.skipUnless(shutil.which("g++"),"requires C++20 compiler")
     def test_pinned_no_exceptions_observer_and_worker(self):
         meson=(Path(SOURCE)/"meson.build").read_text()

@@ -21,20 +21,20 @@
  	}
  
  	FrameInfo_t::Layer_t *layer = paint_window_commit( lastCommit, w, scaleW, frameInfo, cursor, flags, flOpacityScale, fit );
-+    const uint32_t allyTarget = allyFgLiveBase ? allyfg::gamescope_integration::snapshot_target_app_id() : 0;
-+    if ( allyTarget && layer && lastCommit && w && w == pFocus->focusWindow && pFocus == GetCurrentFocus() &&
-+         w->appID == allyTarget && lastCommit->appID == allyTarget && lastCommit->done &&
-+         !lastCommit->abandoned.load() && !lastCommit->is_steam && !window_is_steam(w) &&
-+         !w->isOverlay && !w->isExternalOverlay && !w->isSteamStreamingClient &&
-+         !pFocus->overrideWindow && !frameInfo->bFadingOut && !frameInfo->bRepeatFrame &&
-+         !cv_paint_debug_pause_base_plane && !lastCommit->bOverrideContent &&
-+         lastCommit->surf && lastCommit->surf == w->main_surface() && lastCommit->win_seq == w->seq &&
-+         layer->tex == lastCommit->vulkanTex && layer->zpos == g_zposBase &&
-+         lastCommit->pAcquirePoint && !lastCommit->allyFgReleasePoint.expired() )
-+    {
-+        frameInfo->allyFgBase = { allyTarget, w->seq, lastCommit->commitID, lastCommit->surf,
-+                                  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint };
-+    }
++	const uint32_t allyTarget = allyFgLiveBase ? allyfg::gamescope_integration::snapshot_target_app_id() : 0;
++	if ( allyTarget && layer && lastCommit && w && w == pFocus->focusWindow && pFocus == GetCurrentFocus() &&
++		 w->appID == allyTarget && lastCommit->appID == allyTarget && lastCommit->done &&
++		 !lastCommit->abandoned.load() && !lastCommit->is_steam && !window_is_steam(w) &&
++		 !w->isOverlay && !w->isExternalOverlay && !w->isSteamStreamingClient &&
++		 !pFocus->overrideWindow && !frameInfo->bFadingOut && !frameInfo->bRepeatFrame &&
++		 !cv_paint_debug_pause_base_plane && !lastCommit->bOverrideContent &&
++		 lastCommit->surf && lastCommit->surf == w->main_surface() && lastCommit->win_seq == w->seq &&
++		 layer->tex == lastCommit->vulkanTex && layer->zpos == g_zposBase &&
++		 lastCommit->pAcquirePoint && !lastCommit->allyFgReleasePoint.expired() )
++	{
++		frameInfo->allyFgBase = { allyTarget, w->seq, lastCommit->commitID, lastCommit->surf,
++								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint };
++	}
  
  	// Subsurfaces and popups are painted here instead of paint_all so their
  	// layers are drawn above the base plane they belong to.
@@ -51,8 +51,8 @@
  	{
  		return;
  	}
-+    // Screenshot paths below can reuse FrameInfo; they must never inherit provenance.
-+    frameInfo.allyFgBase = {};
++	// Screenshot paths below can reuse FrameInfo; they must never inherit provenance.
++	frameInfo.allyFgBase = {};
  
  	// A torn frame can be replaced before the next vblank pass reports it.
  	commit_t *pTornCommit = async && pConnector ? pFocus->HeldCommits[ HELD_COMMIT_BASE ].get() : nullptr;
@@ -60,60 +60,68 @@
  static void
  steamcompmgr_exit(void)
  {
-+    allyfg::gamescope_integration::snapshot_shutdown();
++	allyfg::gamescope_integration::snapshot_shutdown();
  	g_ImageWaiter.Shutdown();
  
  #if HAVE_SYSTEMD
-@@ -9378,6 +9396,10 @@
+@@ -9378,6 +9396,14 @@
  void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, steamcompmgr_win_t *w, ResListEntry_t& reslistentry)
  {
  	struct wlr_buffer *buf = reslistentry.buf;
-+    // Even discarded/repeated submissions invalidate an older provenance.
-+    if ( allyfg::gamescope_integration::snapshot_target_app_id() )
-+        if ( auto texture = s_BufferMemos.LookupVulkanTexture(buf) )
-+            texture->allyFgSourceCommit=0;
++	// Even discarded/repeated submissions invalidate an older provenance.
++	if ( allyfg::gamescope_integration::snapshot_target_app_id() )
++	{
++		if ( auto texture = s_BufferMemos.LookupVulkanTexture(buf) )
++		{
++			texture->allyFgSourceCommit=0;
++		}
++	}
  
  	if ( w == nullptr )
  	{
-@@ -9615,7 +9637,14 @@
+@@ -9615,7 +9641,14 @@
  	if ( gamescope::IBackendFb *pBackendFb = bMerged ? nullptr : newCommit->vulkanTex->GetBackendFb() )
  	{
  		if ( reslistentry.pReleasePoint )
-+        {
++		{
  			pBackendFb->SetReleasePoint( reslistentry.pReleasePoint );
-+            if ( newCommit->appID == allyfg::gamescope_integration::snapshot_target_app_id() )
-+            {
-+                newCommit->allyFgReleasePoint = reslistentry.pReleasePoint;
-+                newCommit->vulkanTex->allyFgSourceCommit = newCommit->commitID;
-+            }
-+        }
++			if ( newCommit->appID == allyfg::gamescope_integration::snapshot_target_app_id() )
++			{
++				newCommit->allyFgReleasePoint = reslistentry.pReleasePoint;
++				newCommit->vulkanTex->allyFgSourceCommit = newCommit->commitID;
++			}
++		}
  		else
  			pBackendFb->SetBuffer( buf );
  	}
-@@ -9751,6 +9780,9 @@
+@@ -9751,6 +9784,13 @@
  	// texture has not been imported yet would not be drawn at all.
  	for ( auto &import : imports )
  	{
-+        if ( allyfg::gamescope_integration::snapshot_target_app_id() )
-+            if ( auto texture = s_BufferMemos.LookupVulkanTexture(import.buf.get()) )
-+                texture->allyFgSourceCommit=0;
++		if ( allyfg::gamescope_integration::snapshot_target_app_id() )
++		{
++			if ( auto texture = s_BufferMemos.LookupVulkanTexture(import.buf.get()) )
++			{
++				texture->allyFgSourceCommit=0;
++			}
++		}
  		if ( !s_BufferMemos.LookupVulkanTexture( import.buf.get() ) )
  		{
  			struct wlr_dmabuf_attributes dmabuf = {};
-@@ -12033,6 +12065,16 @@
+@@ -12033,6 +12073,16 @@
  		}
  
  		vulkan_garbage_collect();
-+        if ( allyfg::gamescope_integration::snapshot_target_app_id() )
-+        {
-+            global_focus_t *focus = GetCurrentFocus();
-+            steamcompmgr_win_t *window = focus ? focus->focusWindow : nullptr;
-+            if ( window && !window_is_steam(window) && !window->isOverlay && !window->isExternalOverlay &&
-+                 !focus->overrideWindow && !is_fading_out(focus) && !cv_paint_debug_pause_base_plane )
-+                allyfg::gamescope_integration::snapshot_poll(window->appID, window->seq, window->main_surface());
-+            else
-+                allyfg::gamescope_integration::snapshot_poll(0,0,nullptr);
-+        }
++		if ( allyfg::gamescope_integration::snapshot_target_app_id() )
++		{
++			global_focus_t *focus = GetCurrentFocus();
++			steamcompmgr_win_t *window = focus ? focus->focusWindow : nullptr;
++			if ( window && !window_is_steam(window) && !window->isOverlay && !window->isExternalOverlay &&
++				 !focus->overrideWindow && !is_fading_out(focus) && !cv_paint_debug_pause_base_plane )
++				allyfg::gamescope_integration::snapshot_poll(window->appID, window->seq, window->main_surface());
++			else
++				allyfg::gamescope_integration::snapshot_poll(0,0,nullptr);
++		}
  
  		vblank = false;
  	}
@@ -134,15 +142,15 @@
 +struct wlr_surface;
  struct FrameInfo_t
  {
-+    // Provenance is set only by ordinary real-base paint, not inferred by layer index.
-+    struct AllyFgBase {
-+        uint32_t app_id=0;
-+        uint64_t window_seq=0,commit_id=0;
-+        const wlr_surface* surface=nullptr;
-+        const CVulkanTexture* texture=nullptr;
-+        std::weak_ptr<gamescope::CAcquireTimelinePoint> acquire;
-+        std::weak_ptr<gamescope::CReleaseTimelinePoint> release;
-+    } allyFgBase;
++	// Provenance is set only by ordinary real-base paint, not inferred by layer index.
++	struct AllyFgBase {
++		uint32_t app_id=0;
++		uint64_t window_seq=0,commit_id=0;
++		const wlr_surface* surface=nullptr;
++		const CVulkanTexture* texture=nullptr;
++		std::weak_ptr<gamescope::CAcquireTimelinePoint> acquire;
++		std::weak_ptr<gamescope::CReleaseTimelinePoint> release;
++	} allyFgBase;
  	bool useFSRLayer0;
  	bool useNISLayer0;
  	bool useSGSRLayer0;
@@ -170,48 +178,54 @@
  		ulWaitPoints.push_back( dep.ulPoint );
 -		uWaitStageFlags.push_back( VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT );
 +		uWaitStageFlags.push_back( cmdBuffer->allyFgTransferWait ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT :
-+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT );
++								   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT );
  	}
  
  	VkTimelineSemaphoreSubmitInfo timelineInfo = {
-@@ -1430,6 +1432,8 @@
+@@ -1430,6 +1432,10 @@
  		m_uploadBufferOffset = 0;
  
  	resetCmdBuffers(currentSeqNo);
-+    if ( allyfg::gamescope_integration::snapshot_target_app_id() )
-+        allyfg::gamescope_integration::snapshot_note_completed(currentSeqNo);
++	if ( allyfg::gamescope_integration::snapshot_target_app_id() )
++	{
++		allyfg::gamescope_integration::snapshot_note_completed(currentSeqNo);
++	}
  }
  
  VulkanTimelineSemaphore_t::~VulkanTimelineSemaphore_t()
-@@ -1613,6 +1617,7 @@
+@@ -1613,6 +1619,7 @@
  
  void CVulkanCmdBuffer::reset()
  {
-+    allyFgTransferWait=false;
++	allyFgTransferWait=false;
  	vk_check( m_device->vk.ResetCommandBuffer(m_cmdBuffer, 0) );
  	m_textureRefs.clear();
  	m_releasePoints.clear();
-@@ -4531,6 +4536,14 @@
+@@ -4531,6 +4538,16 @@
  			cmdBuffer->AddDependency( layer.acquirePoint->GetTimeline()->ToVkSemaphore(), layer.acquirePoint->GetPoint() );
  	}
  
-+    std::optional<allyfg::gamescope_integration::SnapshotSlots::Ticket> allySnapshot;
-+    // The full ordinary base pass only; no snapshot or extra submit on direct scanout.
-+    // Single layer deliberately excludes overlays/subsurfaces during this first qualification.
-+    if ( frameInfo->allyFgBase.app_id && frameInfo->layers.count() == 1 &&
-+         !frameInfo->layers.get(0).acquirePoint && !partial && !pPipewireTexture && !pOutputOverride && !bPreemptiveUpscale &&
-+         !frameInfo->bRepeatFrame && !frameInfo->bFadingOut && g_reshade_effect.empty() &&
-+         !frameInfo->blurLayer0 && !frameInfo->useFSRLayer0 && !frameInfo->useNISLayer0 && !frameInfo->useSGSRLayer0 )
-+        allySnapshot = allyfg::gamescope_integration::snapshot_record(*cmdBuffer,frameInfo->allyFgBase,frameInfo->layers.get(0));
++	std::optional<allyfg::gamescope_integration::SnapshotSlots::Ticket> allySnapshot;
++	// The full ordinary base pass only; no snapshot or extra submit on direct scanout.
++	// Single layer deliberately excludes overlays/subsurfaces during this first qualification.
++	if ( frameInfo->allyFgBase.app_id && frameInfo->layers.count() == 1 &&
++		 !frameInfo->layers.get(0).acquirePoint && !partial && !pPipewireTexture && !pOutputOverride && !bPreemptiveUpscale &&
++		 !frameInfo->bRepeatFrame && !frameInfo->bFadingOut && g_reshade_effect.empty() &&
++		 !frameInfo->blurLayer0 && !frameInfo->useFSRLayer0 && !frameInfo->useNISLayer0 && !frameInfo->useSGSRLayer0 )
++	{
++		allySnapshot = allyfg::gamescope_integration::snapshot_record(*cmdBuffer,frameInfo->allyFgBase,frameInfo->layers.get(0));
++	}
  	const std::optional<uint32_t> oTimingSlot = CompositeTimingBegin( cmdBuffer.get() );
  
  	for (uint32_t i = 0; i < EOTF_Count; i++)
-@@ -4756,6 +4769,8 @@
+@@ -4756,6 +4773,10 @@
  	}
  
  	uint64_t sequence = g_device.submit(std::move(cmdBuffer));
-+    if ( allySnapshot )
-+        allyfg::gamescope_integration::snapshot_submitted(*allySnapshot,sequence);
++	if ( allySnapshot )
++	{
++		allyfg::gamescope_integration::snapshot_submitted(*allySnapshot,sequence);
++	}
  	if ( oTimingSlot )
  		g_CompositeTiming.pending.back().ulSeqNo = sequence;
  
