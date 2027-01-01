@@ -1,0 +1,23 @@
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -98,4 +98,7 @@
+ #include "AllyFG/observer.hpp"
+ #include "AllyFG/stock_downscale.hpp"
++#ifdef ALLYFG_INSPECT_EARLY_SOURCE
++#include "AllyFG/early_source_owner.hpp"
++#endif
+ #include "reshade_effect_manager.hpp"
+ #include "BufferMemo.h"
+@@ -3030,3 +3033,9 @@
+-		if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
+-			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
+-	}
++		if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
++			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
++#ifdef ALLYFG_INSPECT_EARLY_SOURCE
++		if ( frameInfo->allyFgBase.rife )
++			(void)allyfg::gamescope_integration::inspect_source_owner(
++				frameInfo->allyFgBase, *lastCommit.get(), layer->tex.get(),
++				allyfg::gamescope_integration::rife_capture_epoch_tracker() );
++#endif
++	}
