@@ -286,6 +286,28 @@ jobs:
             tools/gamescope-integration/test_generated_output_release.cpp \
             $(pkg-config --libs wayland-client wayland-server) -o "$dir/generated-release"
           timeout 5 "$dir/generated-release"
+      - name: Test linux-dmabuf v4 feedback on a private neutral Wayland socket
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ally-dmabuf-feedback"
+          mkdir -p "$dir"
+          protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
+          protocol="$protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+          if [[ ! -r "$protocol" ]]; then
+            protocol="$protocols/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml"
+          fi
+          test -r "$protocol"
+          wayland-scanner client-header "$protocol" "$dir/linux-dmabuf-v1-client-protocol.h"
+          wayland-scanner private-code "$protocol" "$dir/linux-dmabuf-v1-protocol.c"
+          cc $(pkg-config --cflags wayland-client) -c "$dir/linux-dmabuf-v1-protocol.c" -o "$dir/proto.o"
+          flags=(-std=c++20 -Wall -Wextra -Werror -pedantic)
+          g++ "${flags[@]}" tools/gamescope-integration/test_dmabuf_feedback.cpp -o "$dir/parser"
+          "$dir/parser"
+          g++ "${flags[@]}" -I "$dir" $(pkg-config --cflags wayland-client) \
+            tools/gamescope-integration/dmabuf_feedback_probe.cpp "$dir/proto.o" \
+            $(pkg-config --libs wayland-client) -o "$dir/probe"
+          python3 -B tools/gamescope-integration/test_dmabuf_feedback_wire.py --binary "$dir/probe"
       - name: Test raw import format and exact DRM modifier capability proof
         shell: bash
         run: |
