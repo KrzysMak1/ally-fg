@@ -64,6 +64,12 @@ python3 tools/linux-capture/frame_stream.py fixture --count 3 | cargo run --lock
 
 The NPU inventory exits nonzero when evidence is missing. Fixture mode does not request desktop access. See the linked component guides for additional dependencies, shader compilation, and optional explicitly authorized live capture.
 
+### Native 2X diagnostic controller
+
+The first [native DualPyr controller](tools/dualpyr-native-pipeline/README.md) connects authorized AF01 RGBA frames, Vulkan downscale, a strictly admitted local VitisAI worker and native GPU interpolation. The optional [AF02 Wayland receiver](tools/linux-present/RECEIVER.md) displays fixed-size frames in an ordinary diagnostic window. A [launcher](tools/ally-linux-launcher/README.md) checks XDNA access, runtime/model inventory, shader digests and strict VitisAI session admission **before starting capture**. Fixture mode is the default; explicit portal capture is metadata-only to avoid recursive screen capture.
+
+The integrated controller has passed actual software-Vulkan tests with a **test-only mock model worker**. A real production invocation correctly refuses inference when VitisAI is absent. This is diagnostic plumbing, not verified real NPU frame generation or an installable Gamescope feature. No frame generation is enabled as a CPU/GPU inference substitute.
+
 ### NPU backend development
 
 Two NPU-only paths are being developed. The original DualPyr model remains the primary target; the alternative is not automatically selected.
