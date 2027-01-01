@@ -26,7 +26,7 @@
 
 This fork targets native frame generation on [CachyOS Handheld Edition](https://wiki.cachyos.org/installation/installation_handheld/) for the **ROG Xbox Ally X** (Ryzen AI Z2 Extreme, rated up to 50 NPU TOPS). The earlier ROG Ally / Ally X with Ryzen Z1 Extreme is a different platform and is not an NPU target for this port.
 
-The goal is to preserve the original design: run motion estimation on the AMD XDNA 2 NPU, generate intermediate frames on the GPU, and keep the game and its files untouched. A native Linux implementation is planned rather than assuming Wine or Proton can provide the Windows ML NPU execution provider.
+The goal is to preserve the original design: run motion estimation on the AMD XDNA 2 NPU, generate intermediate frames on the GPU, and keep the game and its files untouched. **Actual NPU inference is a release requirement.** CPU reference implementations and software Vulkan are developer verification tools only; there is no production CPU/GPU motion-estimation fallback. A native Linux implementation is planned rather than assuming Wine or Proton can provide the Windows ML NPU execution provider.
 
 ### Roadmap
 
@@ -35,7 +35,7 @@ The goal is to preserve the original design: run motion estimation on the AMD XD
 | 1. Platform foundation | Linux Rust build and tests, clear capability diagnostics, separate Windows and Linux platform code. |
 | 2. NPU feasibility | Check the XDNA driver, device access, firmware and runtime; load or compile suitable model contexts, then verify actual NPU inference and measure latency. |
 | 3. Capture and GPU processing | Native Vulkan shader pipelines, explicit synchronization and frame acquisition; prototype PipeWire/desktop-portal capture and investigate direct Gamescope compositor integration. |
-| 4. First 2X pipeline | Connect capture, motion estimation, interpolation and presentation with bounded queues; measure end-to-end delay, prevent recursive capture, and degrade gracefully when deadlines are missed. |
+| 4. First 2X pipeline | Connect capture, motion estimation, interpolation and presentation with bounded queues; measure end-to-end delay, prevent recursive capture, and present a real frame instead of a late generated frame when deadlines are missed. |
 | 5. Handheld integration | Validate Steam Gaming Mode, VRR, display modes, 2X/3X/4X cadence, HUD handling, controls, per-game settings and desktop compatibility. |
 | 6. Packaging and validation | Reproducible builds and CachyOS-friendly packaging; publish actual handheld test results before claiming support. |
 
@@ -45,10 +45,11 @@ The repository now includes a native Linux CLI and early validation tools. These
 
 | Component | Current verified scope |
 |---|---|
-| Rust foundation | Native CLI, bounded AF01 stream consumer, integer 2X/3X/4X timing predictions, and shared upstream motion/scene-cut/idle scoring; synthetic fixtures tested. |
+| Rust foundation | Native CLI, bounded AF01 stream consumer, integer 2X/3X/4X timing predictions, shared upstream motion/scene-cut/idle scoring, and CPU-reference input analysis; synthetic fixtures tested. |
 | AMD XDNA | [Read-only inventory](tools/npu-preflight/USAGE.md) for PCI, driver, access, runtime files and optional local model fingerprints; [Local ONNX context inspector](tools/npu-preflight/inspect_context.py); no verified inference. |
-| Vulkan | [Offline shader build](tools/vulkan-shaders/README.md): all five upstream HLSL entry points compile and validate as Vulkan 1.1 SPIR-V. [Headless smoke](tools/vulkan-smoke/README.md) executes copy, downscale, interpolation and extrapolation with controlled synthetic flow and logits on software Vulkan; 4,030,464 reference pixels match exactly across 11 cases. Physical GPU still untested. |
+| Vulkan | [Offline shader build](tools/vulkan-shaders/README.md): all five upstream HLSL entry points compile and validate as Vulkan 1.1 SPIR-V. [Headless smoke](tools/vulkan-smoke/README.md) executes copy, downscale, interpolation and extrapolation with controlled synthetic flow and logits on software Vulkan; 4,030,464 reference pixels match exactly across 11 cases. A reusable [native Rust Vulkan copy pass](tools/vulkan-native/README.md) also matches 1,179,648 pixels across repeated software submissions. Physical GPU still untested. |
 | Capture | [Portal/PipeWire probe and bounded AF01 RGBA stream](tools/linux-capture/README.md), tested with synthetic frames and mocked consent/cleanup; real Wayland/Gamescope capture is not verified. |
+| Presentation | [Native XDG-shell and presentation-feedback probe](tools/linux-present/README.md), tested against a synthetic protocol peer; no real compositor or Gamescope integration verified. |
 
 With Rust and Python 3 installed, from the repository root:
 
@@ -67,7 +68,7 @@ The NPU inventory exits nonzero when evidence is missing. Fixture mode does not 
 
 AMD provides a [Linux Ryzen AI runtime](https://ryzenai.docs.amd.com/en/latest/linux.html) and an [XDNA driver/XRT stack](https://github.com/amd/xdna-driver). AMD's documented runtime installation targets Ubuntu 24.04; support for the exact CachyOS handheld environment, driver, runtime and model combination still needs verification.
 
-The original release supplies precompiled ONNX Runtime EPContext model files for its Windows execution provider. These are **not guaranteed to run on Linux**: [EPContext compatibility](https://onnxruntime.ai/docs/execution-providers/EP-Context-Design.html) depends on the provider and its runtime. Inspection of the published runtime-v2 archive (verified against its published SHA-256) confirmed that each of the three v0.5.0 models is a single embedded VitisAIExecutionProvider EPContext in an ONNX graph (IR 13, default opset 17). No portable original export was present in the tagged source tree. We need to validate compatible artifacts, or obtain the original portable model/export and recompile them for Linux. No model data is redistributed by this fork. A visible NPU device, loaded runtime library or successful CPU inference alone is not proof that the models execute on the NPU.
+The original release supplies precompiled ONNX Runtime EPContext model files for its Windows execution provider. These are **not guaranteed to run on Linux**: [EPContext compatibility](https://onnxruntime.ai/docs/execution-providers/EP-Context-Design.html) depends on the provider and its runtime. Inspection of the published runtime-v2 archive (verified against its published SHA-256) confirmed that each of the three v0.5.0 models is a single embedded VitisAIExecutionProvider EPContext in an ONNX graph (IR 13, default opset 17). No portable original export was present in the tagged source tree. We need to validate compatible artifacts, or obtain the original portable model/export and recompile them for Linux. No model data is redistributed by this fork. If the original caches are incompatible, an alternative model must demonstrably execute on AMD XDNA (for example a portable, properly licensed trained model); CPU or GPU inference is not a substitute. A visible NPU device, loaded runtime library or successful CPU inference alone is not proof that the models execute on the NPU.
 
 The application source remains MIT-licensed. The v0.5.0 pretrained weights are separately licensed under CC BY-NC 4.0 with attribution; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
