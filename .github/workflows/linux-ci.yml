@@ -178,6 +178,25 @@ jobs:
           timeout 12 "$RUNNER_TEMP/viewport-gpu-vulkan" "$RUNNER_TEMP/viewport-coordinates.spv" 2> "$RUNNER_TEMP/viewport-coordinates.log"
           cat "$RUNNER_TEMP/viewport-coordinates.log"
           ! grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$RUNNER_TEMP/viewport-coordinates.log"
+      - name: Test inactive crop-bounded viewport sampling with software Vulkan
+        shell: bash
+        run: |
+          set -euo pipefail
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_sample_cpu.cpp -o "$RUNNER_TEMP/viewport-sample-cpu"
+          "$RUNNER_TEMP/viewport-sample-cpu"
+          glslangValidator -V --target-env vulkan1.1 tools/gamescope-integration/viewport_sample.comp -o "$RUNNER_TEMP/viewport-sample.spv"
+          spirv-val --target-env vulkan1.1 "$RUNNER_TEMP/viewport-sample.spv"
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_sample_vulkan.cpp -lvulkan -o "$RUNNER_TEMP/viewport-sample-vk"
+          for fmt in rgba bgra; do
+            timeout 12 "$RUNNER_TEMP/viewport-sample-vk" "$RUNNER_TEMP/viewport-sample.spv" "$fmt" 2> "$RUNNER_TEMP/viewport-sample-$fmt.log"
+            cat "$RUNNER_TEMP/viewport-sample-$fmt.log"
+            ! grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$RUNNER_TEMP/viewport-sample-$fmt.log"
+          done
 
       - name: Test native AFGP worker client
         run: cargo test --locked --manifest-path tools/afgp-client/Cargo.toml

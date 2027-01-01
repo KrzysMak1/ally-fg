@@ -1,0 +1,28 @@
+#version 450
+// Standalone synthetic linear UNORM premultiplied layer sampling only.
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+struct Geometry {ivec4 clip;vec4 destination;vec4 origin_xaxis;vec4 yaxis_crop_min;vec4 crop_max_extent;ivec4 taps;};
+layout(std430,set=0,binding=0) readonly buffer GeometryInput {Geometry geometry[];};
+layout(std430,set=0,binding=1) writeonly buffer ColorOutput {vec4 colors[];};
+layout(set=0,binding=2) uniform sampler2DArray image_input;
+layout(push_constant) uniform Extent {uint width;uint height;uint cases;} extent;
+void main(){
+    uvec3 p=gl_GlobalInvocationID;
+    if(p.x>=extent.width||p.y>=extent.height||p.z>=extent.cases)return;
+    Geometry g=geometry[p.z];ivec2 pixel=ivec2(p.xy);
+    uint index=(p.z*extent.height+p.y)*extent.width+p.x;
+    ivec3 sz=textureSize(image_input,0);
+    if(any(lessThan(pixel,g.clip.xy))||any(greaterThanEqual(pixel,g.clip.zw))||
+       any(notEqual(vec2(sz.xy),g.crop_max_extent.zw))||p.z>=uint(sz.z)||
+       any(lessThan(g.taps.xy,ivec2(0)))||any(greaterThan(g.taps.zw,sz.xy))||any(greaterThanEqual(g.taps.xy,g.taps.zw))){colors[index]=vec4(0);return;}
+    vec2 local=clamp((vec2(pixel)+vec2(0.5)-g.destination.xy)/g.destination.zw,vec2(0),vec2(1));
+    vec2 uv=clamp(g.origin_xaxis.xy+local.x*g.origin_xaxis.zw+local.y*g.yaxis_crop_min.xy,g.yaxis_crop_min.zw,g.crop_max_extent.xy);
+    ivec2 hi=g.taps.zw-ivec2(1);
+    // Bilinear reconstruction with crop-center edge replication. Every fetch
+    // is explicitly clamped; image sampler filter/address mode is irrelevant.
+    vec2 q=clamp(uv*vec2(sz.xy)-vec2(0.5),vec2(g.taps.xy),vec2(hi));
+    ivec2 a=clamp(ivec2(floor(q)),g.taps.xy,hi),b=min(a+ivec2(1),hi);vec2 f=fract(q);
+    vec4 c00=texelFetch(image_input,ivec3(a,int(p.z)),0),c10=texelFetch(image_input,ivec3(b.x,a.y,int(p.z)),0);
+    vec4 c01=texelFetch(image_input,ivec3(a.x,b.y,int(p.z)),0),c11=texelFetch(image_input,ivec3(b,int(p.z)),0);
+    colors[index]=mix(mix(c00,c10,f.x),mix(c01,c11,f.x),f.y);
+}
