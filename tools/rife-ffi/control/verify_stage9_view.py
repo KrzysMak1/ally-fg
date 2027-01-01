@@ -34,10 +34,18 @@ with tempfile.TemporaryDirectory() as work:
         "GamescopeAppTextureColorspace colorspace=GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR;\n        std::shared_ptr<void> hdr_metadata_blob;")
     (root / "rendervulkan.hpp").write_text(render)
     (root / "Timeline.h").write_text(TIMELINE)
+    # Preserve the mapper's real relative include paths while compiling the
+    # same exact Stage9 declarations only once (one shared header identity).
+    control = root / "tools/rife-ffi/control"
+    control.mkdir(parents=True)
+    (root / "tools/gamescope-integration").symlink_to(ally, target_is_directory=True)
+    shutil.copytree(here.parent / "include", control.parent / "include")
+    for name in ("neutral_control.hpp", "diagnostic_authority.hpp"):
+        shutil.copyfile(here / name, control / name)
     main = root / "exact.cpp"
     main.write_text("""
 #define ALLYFG_EXPLICIT_NEUTRAL_CONTROL_TEST 1
-#include "neutral_control.hpp"
+#include "diagnostic_authority.hpp"
 #include "AllyFG/rife_full_diagnostic.hpp"
 // Instantiate the actual offer template on the actual Stage9 view.
 allyfg::rife_neutral_control::OfferStatus exact_stage9_offer(
@@ -46,8 +54,17 @@ allyfg::rife_neutral_control::OfferStatus exact_stage9_offer(
     const ally_rife_pair_v1& key) noexcept {
     return bridge.offer(view,key);
 }
+// Exact mapper/bridge shape; no runtime path or authority minted here.
+allyfg::rife_neutral_control::OfferStatus exact_stage9_map_offer(
+    allyfg::rife_neutral_control::DiagnosticAuthority& authority,
+    allyfg::rife_neutral_control::NeutralControlBridge& bridge,
+    const allyfg::gamescope_integration::RifeFullDiagnosticView& view,
+    uint64_t diagnostic_expiry) noexcept {
+    auto key=authority.map(view.reduced,diagnostic_expiry);
+    return key?bridge.offer(view,*key):allyfg::rife_neutral_control::OfferStatus::Stale;
+}
 """)
     subprocess.run(["g++", "-std=c++23", "-fno-exceptions", "-ffast-math",
                     "-Wall", "-Wextra", "-Werror", "-pedantic", "-I", HEADERS,
-                    "-I", str(here), "-c", str(main), "-o", str(root / "exact.o")], check=True)
-print("Exact Stage9 RifeFullDiagnosticView template compatibility: PASS (compile only)")
+                    "-I", str(control), "-c", str(main), "-o", str(root / "exact.o")], check=True)
+print("Exact Stage9 RifeFullDiagnosticView mapper/bridge compatibility: PASS (compile only)")

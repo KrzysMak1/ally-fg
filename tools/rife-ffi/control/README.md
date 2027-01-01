@@ -143,3 +143,49 @@ reject matching shared anchor metadata with different native bytes or
   a replayed source diagnostic serial despite a fresh external pair ID.
 All fields and reports are neutral fixtures, not a trained model or
 physical NPU. No frame or raw field bytes are emitted to stdout.
+
+## Exact Stage9 diagnostic authority mapper (standalone, never activated)
+
+`DiagnosticAuthority` maps the actual Stage8/9 two-frame metadata into
+`ally_rife_pair_v1`, without reading or retaining any pixel spans. Its
+immutable session must be explicitly supplied by a trusted local control
+owner with a separate nonzero session identity, exact generation,
+revocation and `Domain`, absolute diagnostic expiry, and bounded
+thread-safe authority and monotonic clock callbacks. It does not derive
+permission from AppID or a settings file, and does not authenticate Steam
+ownership, hardware, presentation time or a model. Authority must be
+revoked on all relevant owner changes, including while admitting/idle;
+this mapper is not the eventual owner implementation.
+
+The sole capture worker calls `map(view.reduced, diagnostic_expiry)`
+inside the Stage9 owned-pair callback, then may call `bridge.offer(view,
+*key)` while all four spans remain valid. The mapper checks actual
+`RifeCaptureEpochTracker.current()` before/after, exact A/B domain,
+source ready times, capture ticket/sequence, adjacent observed serials,
+strictly advancing source diagnostic serial and B identity. Caller
+provides the absolute diagnostic expiry; it must be future and not
+exceed the earliest source ready time plus 250ms or session expiry.
+These are CPU diagnostic bounds, not a physical present deadline.
+`a_pts/b_pts` here encode captured commit readiness, not scanout PTS.
+
+Issued PairV1 fields plus exact source stamps are published as one
+lock-free atomic snapshot. `DiagnosticAuthority::callback` is suitable
+as the bridge Current callback and rejects unissued keys, torn snapshots,
+newer B, expired session/pair, revoked authority and invalid current
+source. The session clock is also checked after the external authority
+callback, including admitting/idle, so time consumed by the callback
+cannot extend permission past its absolute expiry. Every issued pair ID
+is monotonic, even if the bridge is busy;
+no retry of the same captured pair. External permission and stock
+current are point checks, not a global atomic presentation transaction.
+The host must check `session_current()` during admission/idle, call
+`revoke()` and bridge `request_cancel()` on loss, and retain mapper and
+callback contexts until both producer and control owner are quiescent.
+Never attach this to a live display or permit FFI on the render thread.
+
+The strict standalone C++ test exercises the actual Stage8 tracker,
+exact stamp mapping, duplicate/relabelled B, bad epoch/identity, explicit
+expiry, current C superseding B, external authority revocation and
+revocation during a current snapshot. The compile-only Stage9 fixture
+instantiates the exact `RifeFullDiagnosticView` mapper→offer type.
+No device, subprocess, model, frames or output is activated by these tests.

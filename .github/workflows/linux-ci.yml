@@ -264,6 +264,9 @@ jobs:
           g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
             tools/rife-ffi/control/test_neutral_control.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-neutral-control"
           timeout 90 "$RUNNER_TEMP/rife-neutral-control" "$PWD/$lib" "$RUNNER_TEMP/rife-ffi-default.so"
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+            tools/rife-ffi/control/test_diagnostic_authority.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-diagnostic-authority"
+          "$RUNNER_TEMP/rife-diagnostic-authority"
           python3 -B tools/rife-ffi/control/verify_stage9_view.py
       - name: Verify native ORT API surface with generic and neutral mock libraries (no model)
         shell: bash
