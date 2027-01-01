@@ -69,6 +69,8 @@ def _pack_candidate(candidate):
     # Input is the native NCHW result from run_pair_until, not an external
     # inference source. Preserve actual backward flow and sigmoid mask.
     import numpy as np
+    if type(candidate) is not bytes:
+        raise ValueError("Immutable native candidate bytes required")
     stream.validate_candidate(candidate)
     raw=np.frombuffer(candidate,"<f4")
     flow=raw[:4*H*W].reshape(4,H,W).transpose(1,2,0).copy(order="C").tobytes()
@@ -106,6 +108,10 @@ def decode_record(header,payload,expected,expected_report,expected_profile,expec
     and cancellation immediately before using the result.
     """
     import numpy as np
+    # Validate exactly the immutable snapshot that is returned. A mutable
+    # bytearray/memoryview could otherwise change after digest validation.
+    if type(header) is not bytes or type(payload) is not bytes:
+        raise ValueError("RS01 immutable bytes snapshot required")
     if not callable(is_current) or not is_current(expected):
         raise ValueError("Canceled or stale retained pair")
     expected.validate()
@@ -135,7 +141,7 @@ def decode_record(header,payload,expected,expected_report,expected_profile,expec
                           flow,mask)
 
 
-def private_writer(fd):
+def private_writer(fd,child):
     # Caller transfers an already-inherited anonymous write-only descriptor.
     # Refuse stdout/stderr/stdin aliases even if duplicated to fd >= 3.
     if type(fd) is not int or fd<3:
@@ -152,6 +158,18 @@ def private_writer(fd):
             continue
         if (info.st_dev,info.st_ino)==(other.st_dev,other.st_ino):
             raise ValueError("Standard stream aliases forbidden")
+    # Do not let a result pipe alias either native control pipe, even via
+    # a duplicate descriptor or the opposite end of the same anonymous pipe.
+    # Check before changing flags or transferring ownership of the supplied fd.
+    for native_pipe in (child.stdin,child.stdout):
+        try:
+            native=os.fstat(native_pipe.fileno())
+        except (AttributeError,TypeError,ValueError,OSError) as exc:
+            raise ValueError("Valid native child control pipes required") from exc
+        if not stat.S_ISFIFO(native.st_mode):
+            raise ValueError("Native child control pipe required")
+        if (info.st_dev,info.st_ino)==(native.st_dev,native.st_ino):
+            raise ValueError("Native control pipe alias forbidden")
     os.set_inheritable(fd,False)
     os.set_blocking(fd,False)
     return fd
@@ -188,7 +206,7 @@ class PrivateResultStream:
             raise ValueError("Invalid source generation")
         if type(compile_timeout) is not int or not 1<=compile_timeout<=3600:
             raise ValueError("Invalid compile timeout")
-        fd=private_writer(fd)
+        fd=private_writer(fd,child)
         try:
             report=stream.open_admitted(child,root,model,compile_timeout)
             digest(report["report_sha256"])
