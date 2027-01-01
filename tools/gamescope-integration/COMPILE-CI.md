@@ -37,11 +37,12 @@ stock-command compute diagnostic are checked and applied in order. All
 eight Stage 0–4 embedded headers and the embedded compute shader must
 match the standalone sources exactly before applying the Stage 5 raw
 SDR correction (new admission header also compared exactly), then
-Stage 6 stock composite feedback identity overlay. All seven patches
-are applied with checks in order. Stage 2 metadata, Stage 3 per-image format
-and Stage 4 compute gates remain explicit opt-in. The Stage 4 shader is
-compiled by the actual Meson generator, and its generated C header is
-checked for presence and hashed after the full build. No hardware
+Stage 6 stock composite feedback identity overlay, then the Stage 7
+separate RIFE aligned-corner input diagnostic. All eight patches are
+applied with checks in order. Stage 2 metadata, Stage 3 per-image format
+and Stage 4/7 compute gates remain explicit opt-in. Both distinct compute
+shaders are compiled by the actual Meson generator, and their generated
+C headers are checked for presence and hashed after the full build. No hardware
 capture or inference is executed by this compile job. Stage 2's stock
 feedback ownership fix does not add or evict stock feedback requests.
 The previous stage 0+1 source compile passed
@@ -78,14 +79,28 @@ shader header SHA-256
 Stage 7 is a separate [RIFE input source candidate](STOCK-RIFE-INPUT.md).
 The updated compile script applies it after Stage 6, compares the exact
 new profile/header and shader and the unchanged original DualPyr
-shader, then requires both actual Meson-generated headers. Full
-Stage 0–7 build qualification remains pending; the prior 717/717
-Stage 0–6 success is not evidence for the new source.
+shader, then requires both actual Meson-generated headers.
+
+**Stage 0–7 actual full Arch compile and link passed** at ally-fg
+`234bbb45727bd8729c01d933044196dcfa7fed01`, exact upstream
+`7b1e43e0d713808195b561b1544a9c37ad6ad2a0`, public run
+[53205943572](https://github.com/KrzysMak1/ally-fg/actions/runs/53205943572),
+[job 164763582147](https://github.com/KrzysMak1/ally-fg/actions/runs/53205943572/job/164763582147),
+718/718 steps including the actual executable link. ELF SHA-256
+`9cc975729c177dc06ea9e52ab37de57d86f7eb904cb6e969987cacc8ad2f26f9`,
+Build ID `022b2196e1e8730db0bd5104f2d3eb2358a0ac46`, actual Meson-generated
+RIFE shader header SHA-256
+`5f3c05446ea79ac8b24eac6d408aba7061613d9ef633836b99df0f81c6d506ee`.
+Independent exact source checks passed 38/38 and the embedded RIFE
+shader passed 6/6 actual software Vulkan tests. The build did not execute
+these diagnostic fixtures or run the compositor, model or hardware.
 
 These are exact source/build qualifications only. Stage 3's evidence
 gate is not proof of actual DMA-BUF importer behavior or target driver
 support; Stage 5/6 color and feedback association does not establish
-actual capture or generated presentation. Later standalone allocator,
+actual capture or generated presentation. Stage 7's private reduced-only
+input diagnostic is not full-resolution A/B retention or an NPU handoff.
+Later standalone allocator,
 worker, coordinator and renderer components are not part of this stock
 compositor compile authority. No redundant
 source/mock test suite is executed by this compile job. Meson builds the
