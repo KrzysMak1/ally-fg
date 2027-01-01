@@ -176,3 +176,37 @@ python3 -B -m unittest discover -s tools/xdna-cachyos-runtime -v
 ```
 
 Fixtures use no accelerator, network, system changes or real wheel execution.
+
+## 5. Read-only native dependency diagnosis
+
+The manifest and initial inventory do not resolve native ELF dependencies.
+For a locally obtained, explicit provider or XRT/SHIM shared object, inspect
+its direct DT_NEEDED entries without running the object, importing Python
+wheels, or using ldd:
+
+```sh
+python3 tools/xdna-cachyos-runtime/elf_audit.py /trusted/path/provider.so \
+  --lib-dir /usr/lib --lib-dir /opt/xilinx/xrt/lib
+```
+
+The bounded parser reads ELF64 x86-64 program headers, dynamic table,
+SONAME, RPATH/RUNPATH and required library names. It lists distinct candidate
+files in specified directories and object-local search paths (with literal
+ORIGIN expansion only), flagging missing, ambiguous, malformed or mismatched
+SONAME candidates. Empty/relative paths, other loader tokens and path-bearing
+NEEDED entries are not resolved. Exit 0 means no such problem in the
+**supplied candidate set**, not successful dynamic loading. Repeat for
+individual dependencies as needed; loader caches, default directories,
+transitive RPATH inheritance, dlopen, symbol versions, filesystem changes,
+provider ABI and vendor provenance are not evaluated. This deliberately
+does not run a loader or require a vendor binary to be executable. No
+hardware, Arch compatibility or inference qualification is implied.
+
+Resource bounds are applied before decoding or searching: at most 128
+DT_NEEDED references, 4096 characters per string/path, 128 search entries,
+4096 candidate probes and 256 unique inspected files (metadata cached by
+resolved path). The audit labels ELF object type and rejects an executable
+or explicit DF_1_PIE candidate; ET_DYN alone does not establish a usable
+shared library. ORIGIN is expanded using the canonical target file's parent
+for this diagnostic, which may differ from the loader's lexical origin or
+namespace. Symlink and filesystem resolution errors stop the audit.
