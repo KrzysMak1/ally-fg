@@ -1,4 +1,6 @@
 import json
+import os
+import onnx
 from pathlib import Path
 import subprocess
 import sys
@@ -28,7 +30,8 @@ class TestInspector(unittest.TestCase):
     def run_cli(self, *paths, code=0):
         script = Path(__file__).with_name("inspect_context.py")
         result = subprocess.run([sys.executable, script, *paths],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, timeout=15)
+        self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         self.assertNotIn("hidden_payload", result.stdout)
         data = json.loads(result.stdout)
@@ -48,6 +51,17 @@ class TestInspector(unittest.TestCase):
         path = self.model("EPContext", embed_mode=0, ep_cache_context="missing.bin")
         self.assertEqual(self.run_cli(path)[0]["contexts"][0]["storage"], "external")
 
+    def test_external_initializer_is_never_resolved(self):
+        path = self.model("Identity")
+        model = onnx.ModelProto.FromString(path.read_bytes())
+        tensor = model.graph.initializer.add(name="untrusted", data_type=TensorProto.FLOAT,
+                                             data_location=TensorProto.EXTERNAL)
+        tensor.dims.append(1)
+        tensor.external_data.add(key="location", value="sidecar.bin")
+        os.mkfifo(self.root / "sidecar.bin")  # Any read would block.
+        path.write_bytes(model.SerializeToString())
+        self.assertEqual(self.run_cli(path)[0]["node_count"], 1)
+
     def test_ordinary(self):
         report = self.run_cli(self.model("Identity"))[0]
         self.assertEqual(report["contexts"], [])
@@ -55,9 +69,27 @@ class TestInspector(unittest.TestCase):
         self.assertEqual(report["inputs"][0]["shape"], ["N", 3, None])
         self.assertEqual(report["outputs"][0]["dtype"], "FLOAT")
 
+    def test_sparse_oversize_and_fifo(self):
+        large = self.root / "large.onnx"
+        with large.open("wb") as stream:
+            stream.truncate(64 * 1024 * 1024 + 1)
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        first, second = self.run_cli(large, fifo, code=1)
+        self.assertIn("64 MiB", first["error"])
+        self.assertIn("regular file", second["error"])
+
+    def test_too_many_models(self):
+        script = Path(__file__).with_name("inspect_context.py")
+        result = subprocess.run([sys.executable, script] + ["missing"] * 17,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("at most 16", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_errors_do_not_hide_other_results(self):
         bad = self.root / "bad.onnx"
-        bad.write_bytes(b"\\xff")
+        bad.write_bytes(bytes([255]))
         reports = self.run_cli(self.root / "absent", bad,
                                self.model("EPContext", embed_mode=2),
                                self.model("Identity"), code=1)

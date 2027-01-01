@@ -1,11 +1,13 @@
 """Inspect local ONNX top-level graphs with the Python onnx package.
 
 python3 inspect_context.py model.onnx [other.onnx ...]
-No execution, external data reads or portability proof. Exit 1 on parse errors.
+Up to 16 regular files of 64 MiB each. No execution, external data reads or portability proof. Exit 1 on parse errors.
 Schema: https://onnxruntime.ai/docs/execution-providers/EP-Context-Design.html
 """
 import argparse
 import json
+import os
+import stat
 from pathlib import Path
 import sys
 
@@ -14,6 +16,10 @@ try:
     from google.protobuf.message import DecodeError
 except ImportError as exc:
     sys.exit(f"Python onnx package required: {exc}")
+
+
+MAX_BYTES = 64 * 1024 * 1024
+MAX_MODELS = 16
 
 
 def schema(value):
@@ -50,10 +56,28 @@ def context(node):
                 storage=storage, inputs=list(node.input), outputs=list(node.output))
 
 
+def read_model(path):
+    # Avoid waiting on a FIFO before we can check the open descriptor.
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NONBLOCK | os.O_NOCTTY)
+
+    with open(path, "rb", opener=opener, buffering=0) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("expected a regular file")
+        if info.st_size > MAX_BYTES:
+            raise ValueError("model exceeds 64 MiB")
+        data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError("model exceeds 64 MiB")
+        if len(data) != info.st_size:
+            raise ValueError("short read or model size changed")
+    # Parse only the bytes we checked, without resolving external tensors.
+    return onnx.ModelProto.FromString(data)
+
+
 def inspect(path):
-    if not path.is_file():
-        raise ValueError("missing or nonregular model")
-    model = onnx.load(path, format="protobuf", load_external_data=False)
+    model = read_model(path)
     if not model.HasField("graph") or not model.ir_version:
         raise ValueError("missing ONNX graph or IR version")
     graph = model.graph
@@ -70,7 +94,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="+", type=Path)
     reports = []
-    for path in parser.parse_args().models:
+    paths = parser.parse_args().models
+    if len(paths) > MAX_MODELS:
+        parser.error(f"at most {MAX_MODELS} models allowed")
+    for path in paths:
         try:
             reports.append(dict(file=str(path), **inspect(path)))
         except (OSError, DecodeError, ValueError) as exc:
