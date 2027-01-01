@@ -1,0 +1,30 @@
+--- a/src/commit.h
++++ b/src/commit.h
+@@ -7 +7,4 @@
+-#include "rendervulkan.hpp"
++#include "rendervulkan.hpp"
++#ifdef ALLYFG_EXACT_COMMIT_ORIGIN
++#include "AllyFG/exact_commit_origin.hpp"
++#endif
+@@ -77 +80,4 @@
+-	std::weak_ptr<gamescope::CReleaseTimelinePoint> allyFgReleasePoint;
++	std::weak_ptr<gamescope::CReleaseTimelinePoint> allyFgReleasePoint;
++#ifdef ALLYFG_EXACT_COMMIT_ORIGIN
++	allyfg::gamescope_integration::ExactCommitOrigin<VkImage, VkImageView> allyOrigin;
++#endif
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -3031 +3031,6 @@
+-			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
++			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
++#ifdef ALLYFG_EXACT_COMMIT_ORIGIN
++		if ( frameInfo->allyFgBase.rife )
++			(void)lastCommit->allyOrigin.inspect( lastCommit, frameInfo->allyFgBase,
++				layer->tex.get(), allyfg::gamescope_integration::rife_capture_epoch_tracker() );
++#endif
+@@ -9718 +9723,4 @@
+-				newCommit->vulkanTex->allyFgSourceCommit = newCommit->commitID;
++				newCommit->vulkanTex->allyFgSourceCommit = newCommit->commitID;
++#ifdef ALLYFG_EXACT_COMMIT_ORIGIN
++				newCommit->allyOrigin.bind( *newCommit.get(), reslistentry, pBackendFb );
++#endif
