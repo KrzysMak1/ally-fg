@@ -1,0 +1,49 @@
+#version 450
+// RIFE midpoint.py: align corners, bilinear, raw sRGB-encoded UNORM bytes
+// (no sRGB transfer), planar normalized R, G, B. Not DualPyr downscale.
+layout(local_size_x=16, local_size_y=16) in;
+layout(set=0,binding=0) uniform sampler2D source_frame;
+layout(set=0,binding=1,std430) writeonly buffer Tensor { float rgb[]; } result;
+const uvec2 target=uvec2(384,256);
+// Round the exact rational to IEEE float32 (NumPy linspace's float32
+// coordinate). Two <=16-bit remainder stages avoid shaderInt64 and
+// avoid implementation-dependent floating division accuracy at large extents.
+float aligned(uint n,uint d) {
+    if(n==0u) return 0.0;
+    int e=findMSB(n)-findMSB(d);
+    if(e>=0 ? n<(d<<e) : (n<<(-e))<d) --e;
+    uint shift=uint(23-e), s1=min(shift,16u), s2=shift-s1;
+    uint q=n/d, r=n%d;
+    uint a=r<<s1;
+    q=(q<<s1)+a/d;
+    r=a%d;
+    a=r<<s2;
+    q=(q<<s2)+a/d;
+    r=a%d;
+    if(2u*r>d || (2u*r==d && (q&1u)!=0u)) ++q;
+    return uintBitsToFloat((uint(e+127)<<23)+(q-(1u<<23)));
+}
+void main() {
+    uvec2 p=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(p,target))) return;
+    uvec2 extent=uvec2(textureSize(source_frame,0));
+    // Integer numerator is exactly representable in float for the admitted
+    // <=4096 source extent; avoid intermediate rounded reciprocal step.
+    uvec2 n0=p*(extent-uvec2(1));
+    precise vec2 xy=vec2(aligned(n0.x,383u),aligned(n0.y,255u));
+    ivec2 lo=ivec2(xy);
+    ivec2 hi=min(lo+1,ivec2(extent)-1);
+    precise vec2 t=xy-vec2(lo);
+    // Vulkan B8G8R8A8_UNORM and R8G8B8A8_UNORM identity views both
+    // return shader RGBA component order. Alpha is never input to RIFE.
+    precise vec3 left=texelFetch(source_frame,lo,0).rgb*(1.0-t.x)
+                    +texelFetch(source_frame,ivec2(hi.x,lo.y),0).rgb*t.x;
+    precise vec3 right=texelFetch(source_frame,ivec2(lo.x,hi.y),0).rgb*(1.0-t.x)
+                     +texelFetch(source_frame,hi,0).rgb*t.x;
+    precise vec3 v=left*(1.0-t.y)+right*t.y;
+    uint i=p.y*target.x+p.x;
+    uint n=target.x*target.y;
+    result.rgb[i]=clamp(v.r,0.0,1.0);
+    result.rgb[n+i]=clamp(v.g,0.0,1.0);
+    result.rgb[2*n+i]=clamp(v.b,0.0,1.0);
+}
