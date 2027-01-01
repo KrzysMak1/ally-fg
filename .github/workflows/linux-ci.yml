@@ -189,6 +189,14 @@ jobs:
           test -s dist/index.js
           sha256sum dist/index.js
           python3 -B -m unittest -v test_main test_owner_preferences
+      - name: Verify explicit launch-owner socket and pidfd neutral fixture
+        working-directory: tools/steam-launch-owner
+        run: |
+          python3 -B - <<'PY_TEST'
+          import unittest
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('.'))
+          raise SystemExit(0 if result.wasSuccessful() and not result.skipped else 1)
+          PY_TEST
 
   npu-abi-tests:
     runs-on: ubuntu-latest
