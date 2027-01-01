@@ -1,5 +1,7 @@
 from copy import deepcopy
-import io
+import os
+import stat
+from types import SimpleNamespace
 import subprocess
 import sys
 import unittest
@@ -74,13 +76,37 @@ class ReportTests(unittest.TestCase):
                     evidence.contexts(data, BDF, PID)
 
     def test_bounded_report_bytes(self):
-        path = Mock()
-        path.open.return_value = io.BytesIO(b"x" * 17)
-        with patch.object(evidence, "MAX_JSON_BYTES", 16):
+        with patch.object(evidence, "MAX_JSON_BYTES", 16), \
+                patch.object(evidence.os, "open", return_value=7) as open_fd, \
+                patch.object(evidence.os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)), \
+                patch.object(evidence.os, "read", return_value=b"x" * 17), \
+                patch.object(evidence.os, "close") as close:
             with self.assertRaisesRegex(ValueError, "size limit"):
-                evidence.read_json_bytes(path)
+                evidence.read_json_bytes("fixture")
+            open_fd.assert_called_once_with("fixture", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            close.assert_called_once_with(7)
             with self.assertRaisesRegex(ValueError, "size limit"):
                 evidence.decode(b"x" * 17)
+
+    def test_fifo_rejected_without_read(self):
+        with patch.object(evidence.os, "open", return_value=7) as open_fd, \
+                patch.object(evidence.os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFIFO)), \
+                patch.object(evidence.os, "read") as read, \
+                patch.object(evidence.os, "close") as close:
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                evidence.read_json_bytes("fixture-fifo")
+            open_fd.assert_called_once_with("fixture-fifo", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            read.assert_not_called()
+            close.assert_called_once_with(7)
+
+    def test_regular_file_short_reads(self):
+        with patch.object(evidence.os, "open", return_value=7) as open_fd, \
+                patch.object(evidence.os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG)), \
+                patch.object(evidence.os, "read", side_effect=[b"ab", b"cd", b""]), \
+                patch.object(evidence.os, "close") as close:
+            self.assertEqual(evidence.read_json_bytes("fixture"), b"abcd")
+            open_fd.assert_called_once_with("fixture", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            close.assert_called_once_with(7)
 
     def test_bounded_help(self):
         real_popen = subprocess.Popen
@@ -94,8 +120,8 @@ class ReportTests(unittest.TestCase):
                 evidence.examine_help("fixture")
 
     def test_duplicate_json_keys(self):
-        with self.assertRaisesRegex(ValueError, "duplicate JSON"):
-            evidence.decode('{"foo":1,"foo":2}')
+        with self.assertRaisesRegex(ValueError, "^duplicate JSON key$"):
+            evidence.decode('{"private-fixture":1,"private-fixture":2}')
 
 
 class CompareTests(unittest.TestCase):
