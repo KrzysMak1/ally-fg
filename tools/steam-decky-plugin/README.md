@@ -97,13 +97,15 @@ The [owner publisher](../steam-launch-owner/SELECTION-BOUNDARY.md#optional-hold-
 requires the exact issued selection boundary, current launch/source
 rechecks and held preference lock. It writes one versioned private
 snapshot atomically including exact session, launch epoch, AppID,
-preference revision, RIFE 2× enabled preference, boot identity and monotonic
+preference revision, RIFE 2× enabled preference, boot identity, exact Linux time-namespace NSFS device/inode and monotonic
 sample time. Physical NPU, generated-present and runtime-active flags
 are always false. No daemon or real owner connection is added.
 
 The Decky reader only reads that file under its settings lock, checking
-owner/mode/identity, strict schema, same boot, less than five seconds old
+owner/mode/identity, strict schema v2, same boot and exact time namespace, less than five seconds old
 and exact saved preference. It cannot independently know the current
 launch epoch, so reports are explicitly historical and unverified current
 launch. A file cannot mint authority. RIFE is a portable candidate;
 original DualPyr has no qualified Linux model. No CPU/GPU model fallback.
+
+Diagnostic freshness requires the actual `/proc/self/ns/time` descriptor (`NS_GET_NSTYPE` must be `CLONE_NEWTIME`), sampled unchanged around `CLOCK_MONOTONIC`. Missing or changed namespace or legacy diagnostic schema v1 suppresses the diagnostic; no same-boot-only fallback. Namespace identity is never exposed in the RPC projection. This is a local clock-domain check, not source or hardware attestation.
