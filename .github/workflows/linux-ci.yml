@@ -206,6 +206,8 @@ jobs:
           flags=(-std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Wmisleading-indentation -Werror)
           g++ "${flags[@]}" tools/gamescope-integration/test_present_identity.cpp -o "$dir/identity"
           "$dir/identity"
+          g++ "${flags[@]}" tools/gamescope-integration/test_present_clock.cpp -o "$dir/clock-admission"
+          "$dir/clock-admission"
           g++ "${flags[@]}" -I "$dir" $(pkg-config --cflags wayland-client wayland-server) \
             tools/gamescope-integration/test_wayland_feedback_destroy.cpp "$dir/presentation-time.o" \
             $(pkg-config --libs wayland-client wayland-server) -o "$dir/lifetime"
