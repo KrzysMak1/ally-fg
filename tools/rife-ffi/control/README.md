@@ -367,3 +367,40 @@ with two completed and one deliberately superseded submitted pair. This
 remains a fixture-only contract: exact fixed field digest cannot qualify
 arbitrary model output, and no stock capture, GPU/NPU model or presentation
 activation exists.
+
+### Sustained neutral owner regression
+
+`test_diagnostic_sustained.cpp` exercises the actual v2 outer bridge and
+neutral native/receipt process chain for the full 32-pair session limit.
+The synthetic source uses varying 1–4 ms A/B observation spacing and
+240–250 ms original diagnostic deadlines. Scheduled newer-B observations
+occur *after* the exact FFI submission is accepted into the Rust queue,
+including more than one missed B; native execution need not have begun;
+these are causal fixture transitions, not a measured framerate. It then
+checks five independent outstanding-pair invalidations (resize, SDR color
+origin/profile change, selected game AppID/window change, trusted session
+lease change, and original deadline expiry), each with clean native
+retirement before a fresh observed epoch, old-epoch replay rejection and
+new exact delivery. All delivered fields must correlate to the expected
+session/game/epoch/pair and original native bytes, even after the producer
+buffers were overwritten. The fixture prints actual submitted/delivered/
+discarded/cancelled counters and verifies clean terminal states, not NPU FPS,
+performance, live capture or activation. No runtime API or default behavior
+is changed.
+
+This longer diagnostic is deliberately manual: the actual 250 ms authority
+freshness ceiling still applies and a loaded host can miss it, failing the
+fixture rather than pretending a successful drop or delivery. The shorter
+v1/v2 tests remain the standard CI gates. Run with the existing neutral-only
+library and the same trusted fixture Python/dependency setup as those tests:
+
+```sh
+g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+  tools/rife-ffi/control/test_diagnostic_sustained.cpp -ldl -lcrypto -pthread \
+  -o /tmp/rife-diagnostic-sustained
+timeout 90 /tmp/rife-diagnostic-sustained "$PWD/tools/rife-ffi/target/release/libally_rife_ffi.so"
+```
+
+A successful run reports 47 submitted, 28 delivered, 14 exact dropped,
+5 cancelled and 11 clean sessions. A missed deadline is a failed diagnostic,
+not evidence of an NPU or transport performance regression.
