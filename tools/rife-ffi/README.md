@@ -113,3 +113,5 @@ active destroy refusal, explicit consuming joined-worker panic after
 actual group retirement, wrong current pair, Ready expiry, absent RA01
 with otherwise matching SA01, and retryable cleanup state. No model
 session or trained inference is executed.
+
+The separate explicit-test [C++ control-owner handoff](control/README.md) dynamically exercises this neutral ABI with immutable full+reduced pairs. It is not a production launcher or compositor integration.

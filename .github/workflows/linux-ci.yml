@@ -253,12 +253,18 @@ jobs:
           lib=tools/rife-ffi/target/release/libally_rife_ffi.so
           test -f "$lib"
           if nm -D --defined-only "$lib" | grep ally_rife_neutral_; then exit 1; fi
+          cp "$lib" "$RUNNER_TEMP/rife-ffi-default.so"
           cargo build --locked --release --features neutral-test --manifest-path tools/rife-ffi/Cargo.toml
           test "$(nm -D --defined-only "$lib" | grep -c ally_rife_neutral_)" = 8
           cc -std=c11 -Wall -Wextra -Werror -pedantic -DALLY_RIFE_NEUTRAL_TEST \
             -Itools/rife-ffi/include tools/rife-ffi/tests/header.c -Ltools/rife-ffi/target/release \
             -lally_rife_ffi -Wl,-rpath,"$PWD/tools/rife-ffi/target/release" -o "$RUNNER_TEMP/rife-ffi-header"
           "$RUNNER_TEMP/rife-ffi-header"
+          sudo apt-get install -y --no-install-recommends libssl-dev
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+            tools/rife-ffi/control/test_neutral_control.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-neutral-control"
+          timeout 90 "$RUNNER_TEMP/rife-neutral-control" "$PWD/$lib" "$RUNNER_TEMP/rife-ffi-default.so"
+          python3 -B tools/rife-ffi/control/verify_stage9_view.py
       - name: Verify native ORT API surface with generic and neutral mock libraries (no model)
         shell: bash
         run: |

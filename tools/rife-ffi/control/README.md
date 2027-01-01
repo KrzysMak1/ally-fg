@@ -1,0 +1,145 @@
+# Stage10 preparation: standalone neutral C++ control-owner handoff
+
+**Explicit development/neutral-test code only.** This is not a stock
+Gamescope patch or a production launch, worker admission, hardware
+attestation, model execution or generated presentation path. It
+requires the actual Rust neutral FFI at
+[`tools/rife-ffi`](../README.md); the default Rust release has no such
+symbols and is rejected. The C++ header itself refuses inclusion
+without `ALLYFG_EXPLICIT_NEUTRAL_CONTROL_TEST`. There is no automatic
+library discovery, environment activation or fallback provider.
+
+The future Stage9 controller's `RifeFullDiagnosticView` is the input
+shape: exact reduced A/B stamps and both owned native BGRA frames plus
+both planar RGB FP32 arrays. The template checks that structure without
+including or modifying any pinned compositor source. The neutral test uses the actual Stage8 `RifeReducedPairView` and
+Domain/slot types; a separate strict compile-only fixture instantiates
+the same offer template on the actual Stage9 `RifeFullDiagnosticView`
+with the existing Vulkan API-shaped declarations. Neither invokes
+stock source capture.
+Actual Stage9 wiring, validated real source and production process/
+hardware admission remain separate HOLDs.
+
+## Exact ownership and identity
+
+* Explicit trusted local **absolute** library path from a reviewed
+  neutral-test build only. Check it is a regular file, dlopen locally,
+  resolve all eight version-1 symbols and validate API version. This is
+  a compatibility guard, not authentication of an arbitrary shared
+  object. The caller must trust the binary (including its dependencies);
+  no untrusted/user-input library selection.
+* The single control owner creates one asynchronous neutral handle with
+  independently supplied generation, revocation, neutral fixture enum
+  and absolute admission deadline. The generation/revocation is fixed
+  for that owner. The external current predicate must independently
+  check the exact PairV1 and full capture stamps against the actual
+  retained source/current state. The outer owner must explicitly
+  request cancellation on authority loss even during idle/admission.
+  A nonzero timestamp, generation, revocation or synthetic receipt
+  is not hardware or display authority.
+* The one **background capture producer**, not the render thread or
+  the control owner, offers the exact independently supplied
+  `PairV1`. The bridge validates both Domain/source stamps, exact
+  original IDs/PTS, consecutive observed selection IDs, increasing
+  slot serial/stock sequence, fixed source extent and valid sizes.
+  The diagnostic two-frame serial never creates a real presentation
+  pair ID/deadline. Native spans must be exactly width×height×4 and
+  reduced spans exactly 1,179,648B each; four regions must be disjoint.
+  Normalized finite FLOAT32 is checked using little-endian bit patterns
+  (no `-ffast-math` floating-point predicates).
+* One preallocated bounded bank set (two ≤1920×1080×4 native buffers,
+  two fixed reduced arrays, one fixed flow and one fixed mask, about
+  21MiB total) is owned atomically Empty → Writing → Offered →
+  InFlight → ResultReady → Consuming. The producer uses a single
+  CAS to claim; busy never queues/replaces. Copy all four exact spans
+  before returning from the borrowed Stage9 view. Check current
+  identity/deadline before and after the private copies; no foreign
+  pointer survives. The producer performs no FFI or pipe IO, no mutex
+  wait, no GPU operation, and no render callback. Copies still take
+  time, so this is not a render-thread interface.
+* The explicit control thread alone opens/creates/polls/submits/takes/
+  finishes/cancels/destroys. After a successful pair, another pair must
+  advance both the exact external pair ID and the source diagnostic
+  pair serial, and retain the same domain and geometry. For shared B→A, the actual capture stamp plus SHA256 of
+  both owned native and reduced bytes must match prior B; if skipped,
+  original IDs/PTS and capture sequence/serial/observed IDs must
+  increase. No reuse of an already accepted pair, at most 32 consumed
+  pairs per session. Current and original absolute deadline are
+  rechecked before/after submit, including after any anchor hashing.
+
+## Typed result, cancellation and retirement
+
+The neutral FFI itself accepts actual RS01 data only with matching
+RA01 receipt and matching SA01 status; status alone is not data or
+hardware. The C++ control owner additionally checks the full polled
+identity (including generation-only initial state), result PairV1,
+lengths and reserved/hardware fields, expected neutral fixture model/
+report/profile hashes and independently computed SHA256 of exact
+retained native A, native B and concatenated copied flow+mask.
+Backward flow bounds ±383/±255 and mask [0,1] are independently
+checked with integer bits. Any mismatch poisons/cancels the session.
+No typed result is made Ready if external current/deadline changed
+during take or hash validation.
+
+A one-shot control-owner diagnostic callback sees the immutable
+exact PairKey+capture identity, retained native frames, typed flow/
+mask arrays and evidence only within that invocation. No callbacks
+are executed under locks; this design has no shared mutex. The
+callback must be bounded, nonthrowing, cannot retain spans, and must
+**never present or enqueue a real image**. Current is rechecked
+immediately before and after callback/hash use. A callback already
+completed before cancellation cannot be retroactively undone; this
+is local neutral diagnostic data, never authority to display. The
+independently authored current predicate must be safe to run on
+both capture producer and control thread, not re-enter the owner.
+
+Any thread may request atomic cancellation, but only the one control
+owner calls actual FFI and owns cleanup. No producer mutates a bank
+while control holds it; cancellation cannot reclaim a still-writing
+producer. Finish requires a successfully consumed pair, empty bank
+claimed Closing, idle neutral session and new bounded absolute
+deadline. Terminal state is accepted only from exact own handle/key
+and `process_retired=1`; COMPLETE/CANCELED/FAILED are distinguishable.
+A failed submit may have installed the offered key before failing, so
+cleanup accepts only the known prior or attempted identity, never
+result consumption on error. CLEANUP_PENDING retains handle and
+library and requires an explicit control retry; no automatic retry
+loop. Unknown cleanup or ambiguous status is quarantined. Destroy
+only after proven retirement and calls quiesced; OK and
+PANIC_CONSUMED both consume, other statuses retain. The destroy status
+is preserved separately from the terminal phase. Unresolved live
+handle on destructor is intentionally quarantined with the loaded
+library (best-effort first cancel on control owner only, no unproved
+join/unload). Do not abandon and start another controller. The outer
+owner must quiesce the producer and every control call before object
+destruction. This is not a proof of real vendor descendant ownership.
+
+## Verification
+
+Compile and run from repository root with a trusted local neutral
+build and the separate default release build, plus C++23, libdl and
+OpenSSL development headers:
+
+```sh
+g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+    tools/rife-ffi/control/test_neutral_control.cpp -ldl -lcrypto -pthread \
+    -o /tmp/ally-rife-neutral-control
+# Supply actual explicit feature-built and default release libraries:
+timeout 90 /tmp/ally-rife-neutral-control "$NEUTRAL_LIBRARY" "$DEFAULT_LIBRARY"
+python3 -B tools/rife-ffi/control/verify_stage9_view.py
+```
+
+The test dynamically loads the actual Rust C ABI, refuses the default
+symbol-less release, and exercises the actual neutral Python supervisor
+and private process-owner/RS01/RA01/SC01 chain. A distinct background
+producer copies the full native + reduced spans then mutates all four
+foreign arrays immediately. Two exact adjacent pairs verify shared
+anchor identity and copied native/reduced bytes, actual result SHA and
+numeric bounds, one-shot use and terminal process retirement. Other
+cases reject mismatched revocation/observed stamp and stale current,
+cancel during input/in-flight and before/during result consumption,
+refuse active destroy/finish, reject absent RA01 despite status, and
+reject matching shared anchor metadata with different native bytes or
+  a replayed source diagnostic serial despite a fresh external pair ID.
+All fields and reports are neutral fixtures, not a trained model or
+physical NPU. No frame or raw field bytes are emitted to stdout.
