@@ -66,6 +66,23 @@ fn spawn(mode: &str) -> (Controller, FixtureChild, FixtureChild) {
         .stdin(Stdio::from(nin_r))
         .stdout(Stdio::from(nout_w))
         .stderr(Stdio::null());
+    // Native fixture has only private stdin/stdout and null stderr.
+    // CI runners may keep unrelated descriptors inheritable; close them
+    // on exec in the child only, preserving Rust's exec-error pipe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let native = FixtureChild(cmd.spawn().unwrap());
     drop(cmd);
     let inherited = [
@@ -131,7 +148,15 @@ fn current(pair: &Arc<RetainedPair>) -> impl Fn(&RetainedPair) -> bool + Sync + 
 }
 #[test]
 fn actual_python_supervisor_native_rs_ra_and_terminal_rust_controller() {
+    // Runner/jobserver may have ambient inheritable descriptors. Reproduce
+    // with an owned unrelated pipe; native fixture must inherit only stdio.
+    let (stray, _stray_writer) = pipe();
+    assert_eq!(
+        unsafe { libc::fcntl(stray.as_raw_fd(), libc::F_SETFD, 0) },
+        0
+    );
     let (mut c, mut native, mut supervisor) = spawn("normal");
+    assert_eq!(unsafe { libc::fcntl(stray.as_raw_fd(), libc::F_GETFD) }, 0);
     c.admit(|| true).unwrap();
     let pair = retained(5000);
     let frame = vec![0; FRAME_BYTES];
