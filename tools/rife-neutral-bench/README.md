@@ -98,3 +98,29 @@ Use a new private phase-log directory for each comparison. Each probe creates
 an exclusive mode-0600 log with a unique random suffix; repeated process IDs
 cannot collide. A missing log or nonzero terminal result is not a successful
 measurement. No source hash overlap experiment is enabled by these tools.
+
+## Adjacent-pair sustained diagnostic
+
+`sliding.cpp` uses one already admitted Stage10 session and six genuine
+adjacent neutral pairs. Each subsequent A is the exact previous B capture
+stamp and immutable source content; each new B receives its own current
+stamp. The first pair's originals and subsequent synthetic B arrays are
+allocated before their respective timing window. The same reduced zero
+input is used by the fixed neutral wire peer. Every pair retains the
+original A-ready + 250ms deadline, not a fresh 250ms from new B. Elapsed
+pair timing starts immediately after the new B observation (not the exact
+B-ready timestamp); rows include A age, actual control phase and
+whether deadline is still live. The first pair includes lazy fixture
+imports if cold; use the explicit warm timing interpreter above for
+comparisons. Failure stops that session; no replay/retry of the pair.
+Only terminal COMPLETE plus retired process and consumed handle marks
+a session successful.
+
+```sh
+g++ -O2 -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+    tools/rife-neutral-bench/sliding.cpp -ldl -lcrypto -pthread -o /tmp/ally-rife-neutral-sliding
+timeout 20 /tmp/ally-rife-neutral-sliding "$NEUTRAL_LIBRARY"
+```
+
+This is CPU transport and retained-anchor validation only, not a sustained
+game, hardware NPU, renderer, or physical presentation benchmark.
