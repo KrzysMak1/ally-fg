@@ -155,6 +155,18 @@ jobs:
           "$RUNNER_TEMP/ally-test-python/bin/python" -B -m unittest discover -s tools/npu-preflight -v
           "$RUNNER_TEMP/ally-test-python/bin/python" -B -m unittest discover -s tools/npu-model-port -v
           "$RUNNER_TEMP/ally-test-python/bin/python" -B -m unittest discover -s tools/xdna-hardware-evidence -v
+      - name: Verify native ORT API surface with generic and neutral mock libraries (no model)
+        shell: bash
+        run: |
+          set -euo pipefail
+          headers="$RUNNER_TEMP/ort-api25-headers"
+          mkdir -p "$headers"
+          for header in onnxruntime_c_api.h onnxruntime_ep_c_api.h; do
+            curl --fail --location --max-time 30 --output "$headers/$header"               "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.25.0/include/onnxruntime/core/session/$header"
+          done
+          lib=$(find "$RUNNER_TEMP/ally-test-python" -type f -name 'libonnxruntime.so.1.32.0' -print -quit)
+          test -f "$lib"
+          bash tools/npu-model-port/test_ort_run_profile_probe.sh "$headers" "$lib"
 
   gamescope-source-tests:
     runs-on: ubuntu-latest
