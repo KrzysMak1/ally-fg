@@ -73,3 +73,5 @@ successful cancellation or free an object still referenced by an
 event. Keep the candidate isolated or quarantine until teardown proof.
 The Wayland presentation order/atomic cancellation and real nested
 validation remain separate HOLDs. The query cannot authorize FG.
+
+The independent wire-only asynchronous import lifecycle is described in [ASYNC-DMABUF-IMPORT.md](ASYNC-DMABUF-IMPORT.md); actual export/import remains gated.

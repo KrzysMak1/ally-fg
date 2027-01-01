@@ -286,6 +286,7 @@ jobs:
             tools/gamescope-integration/test_generated_output_release.cpp \
             $(pkg-config --libs wayland-client wayland-server) -o "$dir/generated-release"
           timeout 5 "$dir/generated-release"
+          bash tools/gamescope-integration/test-async-dmabuf.sh
       - name: Test linux-dmabuf v4 feedback on a private neutral Wayland socket
         shell: bash
         run: |
