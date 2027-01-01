@@ -9,17 +9,26 @@ here launches Gamescope, starts a gaming session, installs packages, changes
 system files, activates WSI or selects an NPU model. The ordinary CachyOS
 Gamescope remains untouched.
 
-Accepted source profiles are exactly Stage **0–7** or **0–8** with all
-corresponding ordered patches; a pending Stage 9 or any extra stage is
-refused. The upstream revision is always
+Accepted source profiles are exactly Stage **0–7**, **0–8** or **0–9** with
+all corresponding ordered patches; Stage9 must match its exact qualified
+patch SHA-256 `20367c52a7d47bcaf5d8933ba9459dd10d66c3d7d59eeb8efa057d145327cc4b`.
+Any later stage or altered Stage9 patch is refused. The upstream revision is always
 `7b1e43e0d713808195b561b1544a9c37ad6ad2a0`. Actual Arch CI for Stage 0–8
 passed **718/718** steps at ally-fg
 `e41d11a9513863f265ed729efc42d32517dd6f82` in
 [run 53207521365/job 164768550157](https://github.com/KrzysMak1/ally-fg/actions/runs/53207521365/job/164768550157).
 ELF SHA-256 `dc6966d19b15949bd179086bed4961a8f7a72788af28828261e359d904270a3a`,
 Build ID `557da7086b039e6e41aed55019440f02128dff52`, both generated shader
-headers unchanged from the Stage 7 build. This development tool has not
-staged that CI binary or run the real patched executable.
+headers unchanged from the Stage 7 build. Actual Stage 0–9 compile/link also passed 718/718 at
+`3b3fc1e174478beb06abf558cc15f7acf3e5ef3e` (tree
+`5e47b75894e5f18aaf935faf2ffd0e07089a6300`) in
+[run 53208312578/job 164771067928](https://github.com/KrzysMak1/ally-fg/actions/runs/53208312578/job/164771067928).
+ELF SHA-256 `d8f84816f8e902faca12ce155585c7a47cc312523bc353d6d11d967bd184b45b`,
+Build ID `bdd0a0d05f02a9cc402a5729e7216bedda2ad8e7`, both generated shader
+headers unchanged: DualPyr `048cda7aa76e7a533337637c1b0fbd026d8358df438b0a693ad6b3ebc327c9e6`,
+RIFE `5f3c05446ea79ac8b24eac6d408aba7061613d9ef633836b99df0f81c6d506ee`.
+This development tool has not staged either CI binary or run the real
+patched executable.
 
 ## Inputs and exact provenance
 
@@ -40,7 +49,7 @@ directory:
 
 ```bash
 set -euo pipefail
-src_repo="$(pwd -P)" # trusted exact Stage 0–7 or 0–8 source checkout
+src_repo="$(pwd -P)" # trusted exact Stage 0–7, 0–8 or 0–9 source checkout
 retain="$(mktemp -d "$HOME/allyfg-build-retained.XXXXXX")"
 { pacman -Q; RUNNER_TEMP="$retain" bash "$src_repo/tools/gamescope-integration/build-pinned-gamescope.sh"; } \
   2>&1 | tee "$retain/compile.log"
@@ -58,11 +67,11 @@ stage profile, commit, retained work directory and new isolated output:
 tool_repo=/absolute/trusted/ally-fg-tool-checkout
 python3 -B "$tool_repo/tools/gamescope-integration/stage_developer_bundle.py" stage \
   --work-root "${work[0]}" --ally-root "$src_repo" \
-  --ally-commit "$(git -C "$src_repo" rev-parse HEAD)" --stage-profile 0-8 \
+  --ally-commit "$(git -C "$src_repo" rev-parse HEAD)" --stage-profile 0-9 \
   --compile-log "$retain/compile.log" --host-lib-dir /usr/lib \
-  --output "$HOME/allyfg-developer-stage8"
+  --output "$HOME/allyfg-developer-stage9"
 python3 -B "$tool_repo/tools/gamescope-integration/stage_developer_bundle.py" verify \
-  "$HOME/allyfg-developer-stage8"
+  "$HOME/allyfg-developer-stage9"
 ```
 
 Use the actual host's canonical native library directories (e.g. /usr/lib
@@ -156,4 +165,6 @@ Tests use only neutral local ELF files and a tiny synthetic compiled DSO,
 synthetic Git/source/log manifests, inactive WSI JSON, actual atomic
 publication, tampered files and failed-publication cleanup. No compositor,
 capture, model, physical device, system installer, permissions modification
-or game is executed.
+or game is executed. Steam process lease/Quick Access preference and exact
+source selection remain separate diagnostics; no launch integration or
+actual NPU/presentation scheduler is qualified by this bundle.
