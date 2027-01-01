@@ -1,4 +1,4 @@
-//! Synchronous, fixed-resolution offscreen copy pass.
+//! Synchronous, fixed-resolution offscreen shader passes.
 use ash::{vk::*, Device, Entry, Instance};
 use std::error::Error;
 
@@ -26,6 +26,172 @@ pub enum Frame {
     B,
 }
 
+pub const DOWN_BYTES: usize = BYTES / 4;
+pub const MOTION_BYTES: usize = 192 * 128 * 8;
+const HALF: Format = Format::R16G16B16A16_SFLOAT;
+
+#[derive(Clone, Copy)]
+struct Spec {
+    extent: Extent3D,
+    format: Format,
+    size: usize,
+}
+const FULL: Spec = Spec {
+    extent: EXTENT,
+    format: FORMAT,
+    size: BYTES,
+};
+const DOWN: Spec = Spec {
+    extent: Extent3D {
+        width: 384,
+        height: 256,
+        depth: 1,
+    },
+    format: FORMAT,
+    size: DOWN_BYTES,
+};
+const MOTION: Spec = Spec {
+    extent: Extent3D {
+        width: 192,
+        height: 128,
+        depth: 1,
+    },
+    format: HALF,
+    size: MOTION_BYTES,
+};
+
+pub struct CopyPass(Pass);
+impl CopyPass {
+    /// # Safety
+    /// Use validated vs_main and ps_copy from tools/vulkan-shaders.
+    pub unsafe fn new(vertex: &[u32], fragment: &[u32]) -> Result<Self> {
+        Ok(Self(Pass::new(
+            vertex,
+            fragment,
+            c"ps_copy",
+            &[FULL, FULL],
+            FULL,
+        )?))
+    }
+    pub fn render(&mut self, a: &[u8], b: &[u8], frame: Frame) -> Result<Vec<u8>> {
+        self.0.render(
+            &[a, b],
+            match frame {
+                Frame::A => 2,
+                Frame::B => 1,
+            },
+            None,
+        )
+    }
+}
+
+pub struct DownscalePass(Pass);
+impl DownscalePass {
+    /// # Safety
+    /// Use validated vs_main and ps_downscale from tools/vulkan-shaders.
+    pub unsafe fn new(vertex: &[u32], fragment: &[u32]) -> Result<Self> {
+        Ok(Self(Pass::new(
+            vertex,
+            fragment,
+            c"ps_downscale",
+            &[FULL],
+            DOWN,
+        )?))
+    }
+    pub fn render(&mut self, frame: &[u8]) -> Result<Vec<u8>> {
+        self.0.render(&[frame], 0, None)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum MotionMode {
+    Extrapolate,
+    Interpolate,
+}
+
+/// Tightly packed BGRA8 frames and little-endian RGBA16F model outputs.
+/// Each model texture has 192x128 texels. No optical flow is estimated here.
+#[derive(Clone, Copy)]
+pub struct MotionInputs<'a> {
+    pub frame_a: &'a [u8],
+    pub frame_b: &'a [u8],
+    pub flow_a: &'a [u8],
+    pub flow_b: &'a [u8],
+    pub logits: &'a [u8],
+    pub down_a: &'a [u8],
+    pub down_b: &'a [u8],
+}
+impl MotionInputs<'_> {
+    pub fn validate(&self, phase: f32) -> Result<()> {
+        if !(0.0..=1.0).contains(&phase) {
+            return Err("phase must be finite and in [0,1]".into());
+        }
+        if self.frame_a.len() != BYTES
+            || self.frame_b.len() != BYTES
+            || self.down_a.len() != DOWN_BYTES
+            || self.down_b.len() != DOWN_BYTES
+        {
+            return Err("expected two 768x512 and two 384x256 BGRA8 frames".into());
+        }
+        for (name, data) in [
+            ("flow A", self.flow_a),
+            ("flow B", self.flow_b),
+            ("logits", self.logits),
+        ] {
+            if data.len() != MOTION_BYTES {
+                return Err(format!("{name}: expected {MOTION_BYTES} bytes").into());
+            }
+            if data.as_chunks::<2>().0.iter().any(|v| v[1] & 0x7c == 0x7c) {
+                return Err(format!("{name}: nonfinite binary16 lane").into());
+            }
+        }
+        Ok(())
+    }
+}
+pub struct MotionPass {
+    pass: Pass,
+    mode: MotionMode,
+}
+impl MotionPass {
+    /// # Safety
+    /// Use validated vs_main and the matching ps_extrap or ps_dualpyr_4tap
+    /// from tools/vulkan-shaders, with the original descriptor and Params ABI.
+    pub unsafe fn new(vertex: &[u32], fragment: &[u32], mode: MotionMode) -> Result<Self> {
+        let entry = match mode {
+            MotionMode::Extrapolate => c"ps_extrap",
+            MotionMode::Interpolate => c"ps_dualpyr_4tap",
+        };
+        let pass = Pass::new(
+            vertex,
+            fragment,
+            entry,
+            &[FULL, FULL, MOTION, MOTION, MOTION, DOWN, DOWN],
+            FULL,
+        )?;
+        Ok(Self { pass, mode })
+    }
+    pub fn render(&mut self, input: MotionInputs<'_>, phase: f32) -> Result<Vec<u8>> {
+        input.validate(phase)?;
+        let mode = match self.mode {
+            MotionMode::Extrapolate => 3,
+            MotionMode::Interpolate => 0,
+        };
+        // Original bindings 5 and 6 are B then A.
+        self.pass.render(
+            &[
+                input.frame_a,
+                input.frame_b,
+                input.flow_a,
+                input.flow_b,
+                input.logits,
+                input.down_b,
+                input.down_a,
+            ],
+            mode,
+            Some(phase),
+        )
+    }
+}
 struct Loader {
     instance: Instance,
     _entry: Entry,
@@ -41,7 +207,8 @@ type Cleanup = Box<dyn FnOnce(&Device)>;
 // are released last so no bound object can outlive its memory.
 struct Gpu {
     device: Device,
-    _loader: Loader,
+    loader: Option<Loader>,
+    pending: bool,
     queue: Queue,
     family: u32,
     memory: PhysicalDeviceMemoryProperties,
@@ -51,7 +218,19 @@ struct Gpu {
 impl Drop for Gpu {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.device.device_wait_idle();
+            // Only failed submissions or fence waits can leave work outstanding.
+            // Teardown must not free in-flight resources, even on host OOM.
+            if self.pending {
+                match self.device.device_wait_idle() {
+                    Ok(()) | Err(ash::vk::Result::ERROR_DEVICE_LOST) => {}
+                    Err(_) => {
+                        // Completion is unknown. Keep the loader and raw Vulkan
+                        // handles alive rather than destroying live resources.
+                        std::mem::forget(self.loader.take());
+                        return;
+                    }
+                }
+            }
             while let Some(f) = self.cleanup.pop() {
                 f(&self.device)
             }
@@ -69,11 +248,12 @@ struct Host {
     size: usize,
 }
 struct Texture {
+    extent: Extent3D,
     image: Image,
     view: ImageView,
 }
 impl Gpu {
-    unsafe fn open() -> Result<Self> {
+    unsafe fn open(motion: bool) -> Result<Self> {
         let entry = Entry::load()?;
         if entry
             .try_enumerate_instance_version()?
@@ -114,6 +294,18 @@ impl Gpu {
             {
                 continue;
             }
+            if motion
+                && !i
+                    .get_physical_device_format_properties(p, HALF)
+                    .optimal_tiling_features
+                    .contains(
+                        FormatFeatureFlags::TRANSFER_DST
+                            | FormatFeatureFlags::SAMPLED_IMAGE
+                            | FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
+                    )
+            {
+                continue;
+            }
             let Some(index) = i
                 .get_physical_device_queue_family_properties(p)
                 .iter()
@@ -138,12 +330,18 @@ impl Gpu {
                 family,
                 memory: i.get_physical_device_memory_properties(p),
                 device,
-                _loader: loader,
+                loader: Some(loader),
+                pending: false,
                 cleanup: vec![],
                 allocations: vec![],
             });
         }
-        Err("no Vulkan 1.3 graphics queue with dynamic rendering and BGRA8 support".into())
+        Err(if motion {
+            "no Vulkan 1.3 graphics queue with dynamic rendering, BGRA8 and filtered RGBA16F"
+        } else {
+            "no Vulkan 1.3 graphics queue with dynamic rendering and BGRA8 support"
+        }
+        .into())
     }
     unsafe fn alloc(
         &mut self,
@@ -185,12 +383,12 @@ impl Gpu {
             size,
         })
     }
-    unsafe fn texture(&mut self, usage: ImageUsageFlags) -> Result<Texture> {
+    unsafe fn texture(&mut self, spec: Spec, usage: ImageUsageFlags) -> Result<Texture> {
         let image = self.device.create_image(
             &ImageCreateInfo::default()
                 .image_type(ImageType::TYPE_2D)
-                .format(FORMAT)
-                .extent(EXTENT)
+                .format(spec.format)
+                .extent(spec.extent)
                 .mip_levels(1)
                 .array_layers(1)
                 .samples(SampleCountFlags::TYPE_1)
@@ -208,13 +406,17 @@ impl Gpu {
             &ImageViewCreateInfo::default()
                 .image(image)
                 .view_type(ImageViewType::TYPE_2D)
-                .format(FORMAT)
+                .format(spec.format)
                 .subresource_range(RANGE),
             None,
         )?;
         self.cleanup
             .push(Box::new(move |d| d.destroy_image_view(view, None)));
-        Ok(Texture { image, view })
+        Ok(Texture {
+            extent: spec.extent,
+            image,
+            view,
+        })
     }
     unsafe fn shader(&mut self, code: &[u32]) -> Result<ShaderModule> {
         let module = self
@@ -226,30 +428,38 @@ impl Gpu {
     }
 }
 
-pub struct CopyPass {
+struct Pass {
+    fence: Fence,
     gpu: Gpu,
-    uploads: [Host; 2],
+    uploads: Vec<Host>,
     params: Host,
     readback: Host,
     cmd: CommandBuffer,
-    pending: bool,
 }
-impl CopyPass {
-    /// # Safety
-    /// Supply trusted, validated vs_main and ps_copy SPIR-V from
-    /// tools/vulkan-shaders with the original descriptor and Params ABI.
-    pub unsafe fn new(vertex: &[u32], fragment: &[u32]) -> Result<Self> {
-        let mut g = Gpu::open()?;
-        let uploads = [
-            g.host(BYTES, BufferUsageFlags::TRANSFER_SRC)?,
-            g.host(BYTES, BufferUsageFlags::TRANSFER_SRC)?,
-        ];
+impl Pass {
+    unsafe fn new(
+        vertex: &[u32],
+        fragment: &[u32],
+        entry: &std::ffi::CStr,
+        specs: &[Spec],
+        output: Spec,
+    ) -> Result<Self> {
+        let mut g = Gpu::open(specs.iter().any(|s| s.format == HALF))?;
+        let mut inputs = Vec::new();
+        let mut uploads = Vec::new();
+        for &spec in specs {
+            uploads.push(g.host(spec.size, BufferUsageFlags::TRANSFER_SRC)?);
+            inputs.push(g.texture(
+                spec,
+                ImageUsageFlags::TRANSFER_DST | ImageUsageFlags::SAMPLED,
+            )?);
+        }
         let params = g.host(320, BufferUsageFlags::UNIFORM_BUFFER)?;
-        let readback = g.host(BYTES, BufferUsageFlags::TRANSFER_DST)?;
-        let usage = ImageUsageFlags::TRANSFER_DST | ImageUsageFlags::SAMPLED;
-        let inputs = [g.texture(usage)?, g.texture(usage)?];
-        let target =
-            g.texture(ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::TRANSFER_SRC)?;
+        let readback = g.host(output.size, BufferUsageFlags::TRANSFER_DST)?;
+        let target = g.texture(
+            output,
+            ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::TRANSFER_SRC,
+        )?;
         let vs = g.shader(vertex)?;
         let fs = g.shader(fragment)?;
         let d = &g.device;
@@ -267,19 +477,18 @@ impl CopyPass {
             .push(Box::new(move |d| d.destroy_sampler(sampler, None)));
         let sampled = DescriptorType::SAMPLED_IMAGE;
         let uniform = DescriptorType::UNIFORM_BUFFER;
-        let bindings = [
-            (0, sampled),
-            (1, sampled),
-            (7, DescriptorType::SAMPLER),
-            (8, uniform),
-        ]
-        .map(|(binding, ty)| {
-            DescriptorSetLayoutBinding::default()
-                .binding(binding)
-                .descriptor_type(ty)
-                .descriptor_count(1)
-                .stage_flags(ShaderStageFlags::FRAGMENT)
-        });
+        let count = inputs.len() as u32;
+        let bindings: Vec<_> = (0..count)
+            .map(|n| (n, sampled))
+            .chain([(7, DescriptorType::SAMPLER), (8, uniform)])
+            .map(|(binding, ty)| {
+                DescriptorSetLayoutBinding::default()
+                    .binding(binding)
+                    .descriptor_type(ty)
+                    .descriptor_count(1)
+                    .stage_flags(ShaderStageFlags::FRAGMENT)
+            })
+            .collect();
         let layout = d.create_descriptor_set_layout(
             &DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
             None,
@@ -287,7 +496,7 @@ impl CopyPass {
         g.cleanup.push(Box::new(move |d| {
             d.destroy_descriptor_set_layout(layout, None)
         }));
-        let sizes = [(sampled, 2), (DescriptorType::SAMPLER, 1), (uniform, 1)].map(
+        let sizes = [(sampled, count), (DescriptorType::SAMPLER, 1), (uniform, 1)].map(
             |(ty, descriptor_count)| DescriptorPoolSize {
                 ty,
                 descriptor_count,
@@ -306,30 +515,33 @@ impl CopyPass {
                 .descriptor_pool(pool)
                 .set_layouts(&[layout]),
         )?[0];
-        let infos = inputs.each_ref().map(|t| {
-            [DescriptorImageInfo::default()
-                .image_view(t.view)
-                .image_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
-        });
+        let infos: Vec<_> = inputs
+            .iter()
+            .map(|t| {
+                [DescriptorImageInfo::default()
+                    .image_view(t.view)
+                    .image_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+            })
+            .collect();
         let si = [DescriptorImageInfo::default().sampler(sampler)];
         let bi = [DescriptorBufferInfo::default()
             .buffer(params.buffer)
             .range(320)];
-        let [a, b, s, u] = bindings.map(|v| {
-            WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(v.binding)
-                .descriptor_type(v.descriptor_type)
-        });
-        d.update_descriptor_sets(
-            &[
-                a.image_info(&infos[0]),
-                b.image_info(&infos[1]),
-                s.image_info(&si),
-                u.buffer_info(&bi),
-            ],
-            &[],
-        );
+        let writes: Vec<_> = bindings
+            .iter()
+            .map(|v| {
+                let write = WriteDescriptorSet::default()
+                    .dst_set(set)
+                    .dst_binding(v.binding)
+                    .descriptor_type(v.descriptor_type);
+                match v.binding {
+                    7 => write.image_info(&si),
+                    8 => write.buffer_info(&bi),
+                    n => write.image_info(&infos[n as usize]),
+                }
+            })
+            .collect();
+        d.update_descriptor_sets(&writes, &[]);
         let pl = d.create_pipeline_layout(
             &PipelineLayoutCreateInfo::default().set_layouts(&[layout]),
             None,
@@ -344,15 +556,15 @@ impl CopyPass {
             PipelineShaderStageCreateInfo::default()
                 .stage(ShaderStageFlags::FRAGMENT)
                 .module(fs)
-                .name(c"ps_copy"),
+                .name(entry),
         ];
         let rect = Rect2D::default().extent(Extent2D {
-            width: WIDTH,
-            height: HEIGHT,
+            width: output.extent.width,
+            height: output.extent.height,
         });
         let vp = [Viewport::default()
-            .width(WIDTH as f32)
-            .height(HEIGHT as f32)
+            .width(output.extent.width as f32)
+            .height(output.extent.height as f32)
             .max_depth(1.)];
         let mut rendering =
             PipelineRenderingCreateInfo::default().color_attachment_formats(&[FORMAT]);
@@ -440,7 +652,7 @@ impl CopyPass {
             P::COLOR_ATTACHMENT_OUTPUT,
         );
         let region = [BufferImageCopy::default()
-            .image_extent(EXTENT)
+            .image_extent(output.extent)
             .image_subresource(
                 ImageSubresourceLayers::default()
                     .aspect_mask(ImageAspectFlags::COLOR)
@@ -448,7 +660,13 @@ impl CopyPass {
             )];
         for (src, t) in uploads.iter().zip(inputs) {
             transition(t.image, initial, upload);
-            d.cmd_copy_buffer_to_image(cmd, src.buffer, t.image, upload.0, &region);
+            d.cmd_copy_buffer_to_image(
+                cmd,
+                src.buffer,
+                t.image,
+                upload.0,
+                &[region[0].image_extent(t.extent)],
+            );
             transition(
                 t.image,
                 upload,
@@ -500,55 +718,67 @@ impl CopyPass {
             &[],
         );
         d.end_command_buffer(cmd)?;
+        let fence = d.create_fence(&FenceCreateInfo::default(), None)?;
+        g.cleanup
+            .push(Box::new(move |d| d.destroy_fence(fence, None)));
         Ok(Self {
             gpu: g,
             uploads,
             params,
             readback,
             cmd,
-            pending: false,
+            fence,
         })
     }
-    /// Inputs and output are tightly packed BGRA8. ps_copy forces opaque alpha.
-    pub fn render(&mut self, a: &[u8], b: &[u8], frame: Frame) -> Result<Vec<u8>> {
-        if self.pending {
+    fn render(&mut self, data: &[&[u8]], mode: i32, phase: Option<f32>) -> Result<Vec<u8>> {
+        if self.gpu.pending {
             return Err("previous submission failed; recreate pass".into());
         }
-        if a.len() != BYTES || b.len() != BYTES {
-            return Err("expected two 768x512 BGRA8 frames".into());
+        if data.len() != self.uploads.len()
+            || self
+                .uploads
+                .iter()
+                .zip(data)
+                .any(|(buf, bytes)| buf.size != bytes.len())
+        {
+            return Err("invalid input texture count or byte length".into());
         }
         let mut params = [0u8; 320];
         params[..4].copy_from_slice(&(WIDTH as f32).to_ne_bytes());
         params[4..8].copy_from_slice(&(HEIGHT as f32).to_ne_bytes());
-        params[8] = match frame {
-            Frame::A => 2,
-            Frame::B => 1,
-        };
+        params[8..12].copy_from_slice(&mode.to_le_bytes());
+        if let Some(alpha) = phase {
+            params[24..28].copy_from_slice(&alpha.to_le_bytes());
+            params[44..48].copy_from_slice(&2i32.to_le_bytes());
+        }
         let d = &self.gpu.device;
-        let mut out = vec![0u8; BYTES];
+        let mut out = vec![0u8; self.readback.size];
         // Exclusive access and queue completion prevent host/device races.
         // Coherent memory requires no explicit flush or invalidate.
         unsafe {
-            for (buf, data) in [
-                (self.uploads[0], a),
-                (self.uploads[1], b),
-                (self.params, &params[..]),
-            ] {
+            for (buf, data) in self
+                .uploads
+                .iter()
+                .zip(data.iter().copied())
+                .chain([(&self.params, &params[..])])
+            {
                 let ptr = d.map_memory(buf.memory, 0, buf.size as u64, MemoryMapFlags::empty())?;
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast(), buf.size);
                 d.unmap_memory(buf.memory);
             }
-            self.pending = true;
+            d.reset_fences(&[self.fence])?;
+            self.gpu.pending = true;
             d.queue_submit(
                 self.gpu.queue,
                 &[SubmitInfo::default().command_buffers(&[self.cmd])],
-                Fence::null(),
+                self.fence,
             )?;
-            d.queue_wait_idle(self.gpu.queue)?;
-            self.pending = false;
+            // On timeout the pass stays poisoned. Only Drop may drain outstanding work.
+            d.wait_for_fences(&[self.fence], true, 5_000_000_000)?;
+            self.gpu.pending = false;
             let m = self.readback.memory;
-            let ptr = d.map_memory(m, 0, BYTES as u64, MemoryMapFlags::empty())?;
-            std::ptr::copy_nonoverlapping(ptr.cast(), out.as_mut_ptr(), BYTES);
+            let ptr = d.map_memory(m, 0, out.len() as u64, MemoryMapFlags::empty())?;
+            std::ptr::copy_nonoverlapping(ptr.cast(), out.as_mut_ptr(), out.len());
             d.unmap_memory(m);
         }
         Ok(out)

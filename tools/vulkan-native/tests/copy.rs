@@ -42,3 +42,29 @@ fn copy() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Vulkan 1.3 and trusted ALLY_SPV_DIR"]
+fn downscale() -> Result<()> {
+    let path = PathBuf::from(std::env::var("ALLY_SPV_DIR")?);
+    let load = |name: &str| ash::util::read_spv(&mut File::open(path.join(name))?);
+    let mut pass = unsafe {
+        ally_vulkan_native::DownscalePass::new(&load("vs_main.spv")?, &load("ps_downscale.spv")?)?
+    };
+    let a = fixture(0);
+    let output = pass.render(&a)?;
+    assert_eq!(output.len(), BYTES / 4);
+    let mut max = 0;
+    for (i, v) in output.into_iter().enumerate() {
+        let stride = WIDTH as usize * 4;
+        let start = (i / (stride / 2)) * 2 * stride + 8 * ((i / 4) % (WIDTH as usize / 2)) + i % 4;
+        let sum = [0, 4, stride, stride + 4]
+            .map(|offset| a[start + offset] as u16)
+            .iter()
+            .sum::<u16>();
+        max = max.max(v.abs_diff((sum / 4) as u8));
+    }
+    println!("downscale max error {max}");
+    assert!(max <= 1);
+    Ok(())
+}
