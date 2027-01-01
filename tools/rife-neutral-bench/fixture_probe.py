@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 import time
 
 # Invoked by generated absolute trusted local wrapper, never via stock path.
@@ -65,6 +66,9 @@ try:
 finally:
     # Metadata only, after fixture closes the private protocol. Exclusive
     # per-child file in caller-created private benchmark output directory.
-    path = Path(output) / f"{mode}-{os.getpid()}.json"
-    with path.open("x", encoding="utf-8") as file:
+    # PID alone is not unique across PID namespaces or later runs.
+    # Exclusive random suffix keeps reused output roots from falsely
+    # changing the fixture's terminal result due to a log-name collision.
+    fd, _ = tempfile.mkstemp(prefix=f"{mode}-{os.getpid()}-", suffix=".json", dir=output)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
         json.dump(metrics, file, sort_keys=True)

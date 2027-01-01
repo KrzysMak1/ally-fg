@@ -81,3 +81,20 @@ latency. The separate validation-only copy microbenchmark is intentionally
 narrow; no overall performance improvement is established. To reproduce,
 use the warm mode above and preserve the complete CSV, including failures,
 admission, consume and terminal measurements; do not widen deadlines or retry.
+
+For smaller alternating A/B comparisons, pass an explicit sample count
+1..16 after the trusted library path (default remains 16). The additional
+Stage10 phase metrics distinguish first successful submit-state observation
+(including the control step) and Ready-state validation step. The interval
+between them includes asynchronous Rust/pipe work, scheduling, and poll
+granularity; it is not pure inference. The status rows record actual offer
+enum, terminal phase and destroy result; failed terminal cleanup or
+cancellation remains a failed sample, even if a receipt was consumed before
+expiry. After one-shot consumption Stage10 waits for an Idle observation
+before its single FINISH request; this is not a retry of the pair or
+relaxation of the original deadline.
+
+Use a new private phase-log directory for each comparison. Each probe creates
+an exclusive mode-0600 log with a unique random suffix; repeated process IDs
+cannot collide. A missing log or nonzero terminal result is not a successful
+measurement. No source hash overlap experiment is enabled by these tools.
