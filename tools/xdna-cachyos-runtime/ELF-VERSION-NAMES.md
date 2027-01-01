@@ -22,7 +22,11 @@ describe the version requirements and definitions. The optional
 x86-64 PT_DYNAMIC/string table reader and additionally walks the
 bounded GNU version-needed and version-defined structures
 (`DT_VERNEED/DT_VERNEEDNUM`, `DT_VERDEF/DT_VERDEFNUM` via file-backed
-PT_LOAD mappings). It checks exact linked record counts, offsets,
+PT_LOAD mappings). The opt-in validates every LOAD file/memory size,
+file range, virtual overflow and alignment; PT_DYNAMIC must agree with
+its declared file offset, and each dynamic string-table/version-record
+span must have exactly one file-backed virtual mapping, including rejection
+of partial/identical overlapping LOADs. It checks exact linked record counts, offsets,
 string and index bounds, SysV ELF name hashes, dependency names and
 primary definitions; it does not count the base SONAME marker as an
 available version. No section-header assumption. Missing, malformed,
@@ -99,5 +103,6 @@ python3 -B -m unittest discover -s tools/xdna-cachyos-runtime -p 'test_elf*.py' 
 The version tests compile tiny neutral DSOs with a shared SONAME but
 different version scripts, link a consumer against one, then verify
 the correct candidate and refuse the wrong version without executing
-any DSO. Malformed counts and unsafe aliases fail closed. Existing
+any DSO. Malformed counts, hashes, invalid/overlapping LOADs, unmapped PT_DYNAMIC
+and unsafe aliases fail closed. Existing
 direct audit behavior is unchanged by default.
