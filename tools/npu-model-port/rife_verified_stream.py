@@ -1,0 +1,296 @@
+"""Private typed RIFE per-run result seam; no production launcher or capture."""
+from dataclasses import dataclass
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import select
+import stat
+import struct
+import threading
+import time
+
+import native_rife_stream as stream
+import native_rife_admit as admission
+
+H, W = stream.H, stream.W
+FLOW_BYTES = 4*H*W*4
+MASK_BYTES = H*W*4
+PAYLOAD_BYTES = FLOW_BYTES+MASK_BYTES
+# RS01, version, flags, payload bytes; epoch/source identity; native geometry;
+# original and floor-midpoint PTS; exact absolute deadline; four SHA digests.
+HEADER = struct.Struct("<4sHHIQQQQIIQQQQ32s32s32s32s")
+PIN = bytes.fromhex(admission.PINNED)
+U64 = 2**64
+_OPEN_TOKEN = object()
+
+
+@dataclass(frozen=True)
+class PairKey:
+    generation: int
+    pair: int
+    first: int
+    second: int
+    width: int
+    height: int
+    a_pts: int
+    b_pts: int
+    deadline: int
+
+    @property
+    def midpoint(self):
+        return self.a_pts+(self.b_pts-self.a_pts)//2
+
+    def validate(self):
+        ids=(self.generation,self.pair,self.first,self.second)
+        if (any(type(x) is not int or not 0<x<U64 for x in ids)
+                or self.second<=self.first
+                or type(self.width) is not int or not 2<=self.width<=1920
+                or type(self.height) is not int or not 2<=self.height<=1080
+                or type(self.a_pts) is not int or type(self.b_pts) is not int
+                or not 0<=self.a_pts<self.b_pts<U64-1
+                or not 2<=self.b_pts-self.a_pts<=250_000_000
+                or type(self.deadline) is not int or not 0<self.deadline<U64
+                or stream.remaining(self.deadline)>30):
+            raise ValueError("Invalid retained pair identity or deadline")
+
+
+def digest(value):
+    if (type(value) is not str or len(value)!=64
+            or any(c not in "0123456789abcdef" for c in value)):
+        raise ValueError("Invalid evidence digest")
+    raw=bytes.fromhex(value)
+    if not any(raw):
+        raise ValueError("Empty evidence digest")
+    return raw
+
+
+def _pack_candidate(candidate):
+    # Input is the native NCHW result from run_pair_until, not an external
+    # inference source. Preserve actual backward flow and sigmoid mask.
+    import numpy as np
+    stream.validate_candidate(candidate)
+    raw=np.frombuffer(candidate,"<f4")
+    flow=raw[:4*H*W].reshape(4,H,W).transpose(1,2,0).copy(order="C").tobytes()
+    mask=candidate[4*H*W*4:]
+    return flow+mask
+
+
+def _encode(key,candidate,report,profile):
+    key.validate()
+    payload=_pack_candidate(candidate)
+    report_sha=digest(report["report_sha256"])
+    profile_sha=digest(profile["sha256"])
+    field_sha=hashlib.sha256(payload).digest()
+    header=HEADER.pack(b"RS01",1,0,PAYLOAD_BYTES,key.generation,key.pair,
+                       key.first,key.second,key.width,key.height,key.a_pts,key.b_pts,
+                       key.midpoint,key.deadline,PIN,report_sha,profile_sha,field_sha)
+    return header,payload
+
+
+@dataclass(frozen=True)
+class VerifiedRecord:
+    key: PairKey
+    report_sha256: str
+    profile_sha256: str
+    field_sha256: str
+    flow: bytes
+    mask: bytes
+
+
+def decode_record(header,payload,expected,expected_report,expected_profile,expected_field,is_current):
+    """Reference receiver: only complete records for the exact retained pair.
+
+    Digests are integrity/correlation evidence from trusted local supervisor,
+    not physical attestation. Caller must independently check current epoch
+    and cancellation immediately before using the result.
+    """
+    import numpy as np
+    if not callable(is_current) or not is_current(expected):
+        raise ValueError("Canceled or stale retained pair")
+    expected.validate()
+    if len(header)!=HEADER.size or len(payload)!=PAYLOAD_BYTES:
+        raise ValueError("Incomplete RS01 record")
+    (magic,version,flags,length,generation,pair,first,second,w,h,a_pts,b_pts,midpoint,
+     deadline,model_sha,report_sha,profile_sha,field_sha)=HEADER.unpack(header)
+    received=PairKey(generation,pair,first,second,w,h,a_pts,b_pts,deadline)
+    if ((magic,version,flags,length)!=(b"RS01",1,0,PAYLOAD_BYTES)
+            or received!=expected or midpoint!=expected.midpoint
+            or model_sha!=PIN or report_sha!=digest(expected_report)
+            or profile_sha!=digest(expected_profile) or field_sha!=digest(expected_field)
+            or field_sha!=hashlib.sha256(payload).digest()):
+        raise ValueError("RS01 identity or evidence mismatch")
+    flow=payload[:FLOW_BYTES]
+    mask=payload[FLOW_BYTES:]
+    lanes=np.frombuffer(flow,"<f4").reshape(H,W,4)
+    weights=np.frombuffer(mask,"<f4")
+    if (not np.isfinite(lanes).all() or not np.isfinite(weights).all()
+            or (np.abs(lanes)>[383,255,383,255]).any()
+            or weights.min()<0 or weights.max()>1):
+        raise ValueError("Invalid packed fields")
+    expected.validate()
+    if not is_current(expected):
+        raise ValueError("Canceled or stale retained pair")
+    return VerifiedRecord(expected,report_sha.hex(),profile_sha.hex(),field_sha.hex(),
+                          flow,mask)
+
+
+def private_writer(fd):
+    # Caller transfers an already-inherited anonymous write-only descriptor.
+    # Refuse stdout/stderr/stdin aliases even if duplicated to fd >= 3.
+    if type(fd) is not int or fd<3:
+        raise ValueError("Private result descriptor required")
+    info=os.fstat(fd)
+    if (not stat.S_ISFIFO(info.st_mode)
+            or not os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:[")
+            or fcntl.fcntl(fd,fcntl.F_GETFL)&os.O_ACCMODE!=os.O_WRONLY):
+        raise ValueError("Anonymous write-only result pipe required")
+    for standard in (0,1,2):
+        try:
+            other=os.fstat(standard)
+        except OSError:
+            continue
+        if (info.st_dev,info.st_ino)==(other.st_dev,other.st_ino):
+            raise ValueError("Standard stream aliases forbidden")
+    os.set_inheritable(fd,False)
+    os.set_blocking(fd,False)
+    return fd
+
+
+class PrivateResultStream:
+    """One trusted admitted session, one outstanding pair, no result queue.
+
+    This owns the result fd, but the caller owns the native process group.
+    Cancellation poisons the seam; caller must terminate that group exactly
+    once using admission.terminate_owned_group, not independently poll/wait.
+    """
+    def __init__(self,token,child,root,report,generation,fd):
+        # Internal factory only; no accidental direct unadmitted construction.
+        if token is not _OPEN_TOKEN:
+            raise ValueError("Use admitted private stream factory")
+        self.child=child
+        self.root=root
+        self.report=dict(report_sha256=report["report_sha256"],counts=dict(report["counts"]))
+        self.generation=generation
+        self.fd=fd
+        self.lock=threading.Lock()
+        self.active=None
+        self.poisoned=False
+        self.last_pair=0
+        self.last_second=0
+        self.last_b_pts=None
+        self.geometry=None
+        self.count=0
+
+    @classmethod
+    def open(cls,child,root,model,compile_timeout,generation,fd):
+        if type(generation) is not int or not 0<generation<U64:
+            raise ValueError("Invalid source generation")
+        if type(compile_timeout) is not int or not 1<=compile_timeout<=3600:
+            raise ValueError("Invalid compile timeout")
+        fd=private_writer(fd)
+        try:
+            report=stream.open_admitted(child,root,model,compile_timeout)
+            digest(report["report_sha256"])
+            return cls(_OPEN_TOKEN,child,root,report,generation,fd)
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _live(self,key):
+        with self.lock:
+            if self.poisoned or self.active!=key or self.fd is None:
+                raise RuntimeError("Canceled or stale pair")
+        key.validate()
+
+    def cancel(self):
+        # No close concurrent with a writer: numeric fd could be reused.
+        # Mark canceled now; active publisher closes on unwind.
+        with self.lock:
+            self.poisoned=True
+            if self.active is None and self.fd is not None:
+                os.close(self.fd)
+                self.fd=None
+
+    def _write(self,key,parts):
+        # Bounded nonblocking writes, cancellation observed at least every
+        # poll/iteration. Receiver discards any partial record on EOF.
+        for data in parts:
+            view=memoryview(data)
+            while view:
+                self._live(key)
+                wait=min(0.05,stream.remaining(key.deadline))
+                if not select.select([],[self.fd],[],wait)[1]:
+                    continue
+                try:
+                    written=os.write(self.fd,view[:65536])
+                except BlockingIOError:
+                    continue
+                if written<=0:
+                    raise OSError("Private result short write")
+                view=view[written:]
+        self._live(key)
+
+    def publish(self,key,a,b):
+        try:
+            key.validate()
+        except TimeoutError:
+            self.cancel()
+            raise
+        with self.lock:
+            if (self.poisoned or self.fd is None or self.active is not None
+                    or self.count>=stream.MAX_PAIRS or key.generation!=self.generation
+                    or key.pair<=self.last_pair or key.first<self.last_second
+                    or (self.geometry is not None and (key.width,key.height)!=self.geometry)
+                    or (self.last_b_pts is not None and
+                        ((key.first==self.last_second and key.a_pts!=self.last_b_pts)
+                         or (key.first>self.last_second and key.a_pts<=self.last_b_pts)))):
+                raise ValueError("Busy, invalid or stale retained pair")
+            self.active=key
+        try:
+            candidate,profile=stream.run_pair_until(
+                self.child,self.root,self.report,key.generation,key.pair,
+                key.first,key.second,a,b,key.deadline)
+            self._live(key)
+            header,payload=_encode(key,candidate,self.report,profile)
+            del candidate
+            receipt=dict(pair=key.pair,profile=dict(profile),report_sha256=self.report["report_sha256"],
+                         field_sha256=HEADER.unpack(header)[-1].hex(),
+                         hardware_verified=False,streaming_qualified=False)
+            if (stream.profile_record(self.root,key.generation,key.pair)!=profile
+                    or admission.report_summary(self.root)!=self.report):
+                raise ValueError("Evidence changed before private result write")
+            self._write(key,(header,payload))
+            if (stream.profile_record(self.root,key.generation,key.pair)!=profile
+                    or admission.report_summary(self.root)!=self.report):
+                raise ValueError("Evidence changed during private result write")
+            self._live(key)
+            with self.lock:
+                if self.poisoned or self.active!=key:
+                    raise RuntimeError("Canceled private result")
+                self.last_pair=key.pair
+                self.last_second=key.second
+                self.last_b_pts=key.b_pts
+                self.geometry=(key.width,key.height)
+                self.count+=1
+                self.active=None
+            return receipt
+        except BaseException:
+            with self.lock:
+                self.poisoned=True
+                self.active=None
+                if self.fd is not None:
+                    os.close(self.fd)
+                    self.fd=None
+            raise
+
+    def close(self):
+        # Caller closes child input only after idle successful completion,
+        # observes DONE/EOF, waitid and terminates group/rechecks evidence.
+        with self.lock:
+            if self.active is not None:
+                raise RuntimeError("Close only after active pair completes; cancel instead")
+            self.poisoned=True
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd=None
