@@ -46,3 +46,10 @@ and a C11 compiler
 ```sh
 python3 -B -m unittest test_rife_vaiml test_native_rife_admit test_native_rife_stream test_rife_verified_stream
 ```
+
+For separately authorized physical target trials, the
+[existing hardware-correlation qualifier](../xdna-hardware-evidence/QUALIFY-RIFE.md)
+now also accepts explicit VAIML levels and a three-level comparison command.
+It uses separate Python VitisAI sessions with fresh private cache and exact
+XDNA attribution evidence, not the native stream or live FG. It does not
+select a production level or substitute CPU/GPU model execution.

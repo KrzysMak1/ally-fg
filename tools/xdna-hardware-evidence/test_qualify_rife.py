@@ -131,6 +131,24 @@ class QualificationTests(unittest.TestCase):
             self.run_qualification()
         self.session.end_profiling.assert_called_once()
 
+    def test_explicit_vaiml_config_change_blocks_physical_workload(self):
+        import sys
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"npu-model-port"))
+        from native_rife_admit import vaiml_bytes
+        from tempfile import TemporaryDirectory
+        temp=TemporaryDirectory();self.addCleanup(temp.cleanup)
+        root=Path(temp.name);path=root/"rife_vaiml.json"
+        def admit(model,root,*,vaiml_level):
+            self.assertEqual(vaiml_level,2);path.write_bytes(vaiml_bytes(2));return self.session
+        self.midpoint.admit.side_effect=admit
+        def mutate(names,feed):
+            result=self.run_model(names,feed);path.write_bytes(vaiml_bytes(3));return result
+        self.session.run.side_effect=mutate
+        with self.assertRaisesRegex(q.Blocked,"warmup"):
+            q.qualify(self.midpoint,Path("/local/pinned.onnx"),root,BDF,"format",2,vaiml_level=2)
+        self.collect.assert_not_called()
+        self.assertEqual(self.session.run.call_count,1)
+
     def test_cloud_refusal_precedes_model_import(self):
         with patch.object(q, "host_check", side_effect=q.Blocked("HOLD: device unavailable")), \
                 patch.object(q, "load_midpoint") as load, \

@@ -25,7 +25,7 @@ class Blocked(RuntimeError):
 
 
 def host_check(bdf):
-    if os.geteuid() == 0:
+    if os.geteuid() == 0 or os.getuid() != os.geteuid():
         raise Blocked("HOLD: run as the normal device user, not root")
     if not re.fullmatch(evidence.BDF_RE, bdf):
         raise Blocked("HOLD: invalid XDNA PCI BDF")
@@ -83,7 +83,7 @@ def pairs(midpoint, count):
     return [dict(a=frames[i % 3], b=frames[(i + 1) % 3]) for i in range(count + 1)]
 
 
-def qualify(midpoint, model, root, bdf, abi, count):
+def qualify(midpoint, model, root, bdf, abi, count, *, vaiml_level=None):
     """Retain one session between both physical counter snapshots."""
     if type(count) is not int or not 1 <= count <= MAX_PAIRS:
         raise Blocked("HOLD: pair count outside 1..32")
@@ -93,13 +93,26 @@ def qualify(midpoint, model, root, bdf, abi, count):
     try:
         feeds = pairs(midpoint, count)
         phase = "pinned model and exclusive VitisAI compiler admission"
-        session = midpoint.admit(model, root)
+        if vaiml_level is None:
+            session = midpoint.admit(model, root)
+            requested = {}
+            def verify_config(): return None
+        else:
+            from native_rife_admit import vaiml_bytes, profile_result
+            vaiml_bytes(vaiml_level)
+            session = midpoint.admit(model, root, vaiml_level=vaiml_level)
+            requested = profile_result(root,vaiml_level)
+            def verify_config():
+                if profile_result(root,vaiml_level) != requested:
+                    raise ValueError("VAIML config changed")
         admission = compiler_evidence(midpoint, root)
+        verify_config()
         # Admission validates the pinned graph, signed local provenance is
         # not inferred, checks deviceStat all=NPU, and disables CPU fallback.
         phase = "warmup"
         flow, mask = session.run(["flow", "mask"], feeds[0])
         midpoint.validate(flow, mask)
+        verify_config()
         phase = "baseline XDNA context snapshot"
         before = evidence.collect(bdf, os.getpid(), abi)
         if before["origin"] != "local_xrt_snapshot":
@@ -111,10 +124,12 @@ def qualify(midpoint, model, root, bdf, abi, count):
         timings = []
         start = time.monotonic_ns()
         for feed in feeds[1:]:
+            verify_config()
             run_start = time.monotonic_ns()
             flow, mask = session.run(["flow", "mask"], feed)
             run_end = time.monotonic_ns()
             midpoint.validate(flow, mask)
+            verify_config()
             if run_end <= run_start:
                 raise ValueError("invalid inference duration")
             timings.append(run_end - run_start)
@@ -135,7 +150,8 @@ def qualify(midpoint, model, root, bdf, abi, count):
         phase = "unchanged compiler assignment report"
         if compiler_evidence(midpoint, root) != admission:
             raise ValueError("compiler evidence changed during workload")
-        return dict(status="correlated_rife_xdna_activity", model_sha256=PINNED_MODEL,
+        verify_config()
+        return dict(status="correlated_rife_xdna_activity", model_sha256=PINNED_MODEL, **requested,
                     input_kind="deterministic_synthetic_rgb", warmup_runs=1,
                     measured_runs=count, compiler=admission, profile=profiling,
                     before_report_sha256=before["report_sha256"],
@@ -168,6 +184,7 @@ def main():
     parser.add_argument("--abi", choices=("format", "json"), required=True,
                         help="selector advertised by installed xrt-smi examine --help")
     parser.add_argument("--pairs", type=int, default=16)
+    parser.add_argument("--vaiml-level", type=int, choices=(1,2,3))
     parser.add_argument("--output", type=Path, required=True, help="new local summary file")
     args = parser.parse_args()
     try:
@@ -177,10 +194,18 @@ def main():
             raise Blocked("HOLD: new output path required")
         # No vendor import or model read in the absence of the real device.
         device = host_check(args.bdf)
+        if args.vaiml_level is not None and device.get("device") != "0x17f0":
+            raise Blocked("HOLD: explicit VAIML comparison requires selected 1022:17f0 XDNA family")
         midpoint = load_midpoint()
         with tempfile.TemporaryDirectory(prefix="ally-rife-xdna-") as work:
             result = qualify(midpoint, args.model, Path(work).resolve(),
-                             args.bdf, args.abi, args.pairs)
+                             args.bdf, args.abi, args.pairs, vaiml_level=args.vaiml_level)
+            if args.vaiml_level is not None:
+                from native_rife_admit import profile_result
+                if any(result.get(k)!=v for k,v in profile_result(Path(work),args.vaiml_level).items()):
+                    raise Blocked("HOLD: VAIML configuration changed during teardown")
+                if compiler_evidence(midpoint,Path(work))!=result["compiler"]:
+                    raise Blocked("HOLD: compiler evidence changed during teardown")
         if result["context_evidence"]["device"] != device:
             raise Blocked("HOLD: selected XDNA identity changed")
         fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)

@@ -116,7 +116,7 @@ def check_report(report):
         raise RuntimeError("Incomplete NPU placement")
 
 
-def admit(model, root):
+def admit(model, root, *, vaiml_level=None):
     if EP not in ort.get_available_providers():
         raise RuntimeError("VitisAI unavailable. Refusing inference.")
     if os.getenv("XLNX_ONNX_EP_REPORT_FILE") != REPORT:
@@ -131,15 +131,33 @@ def admit(model, root):
     options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
     config = {"cache_dir": str(root), "cache_key": "rife422",
               "enable_cache_file_io_in_mem": "0"}
+    if vaiml_level is not None:
+        from native_rife_admit import vaiml_bytes, profile_result
+        expected = vaiml_bytes(vaiml_level)
+        info = root.stat()
+        if root.resolve(strict=True) != root or info.st_uid != os.getuid() or info.st_mode & 0o077 or any(root.iterdir()):
+            raise RuntimeError("Private empty VAIML cache required")
+        path = root / "rife_vaiml.json"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd,"wb") as out:
+            out.write(expected)
+        profile_result(root,vaiml_level)
+        config["config_file"] = str(path)
+        if not hasattr(ort.InferenceSession,"get_provider_graph_assignment_info"):
+            raise RuntimeError("Explicit VAIML trial requires exact graph assignment API")
     session = ort.InferenceSession(data, options, providers=[EP], provider_options=[config],
                                    enable_fallback=False, read_config_from_model=False)
     session.disable_fallback()
     if session.get_providers() not in ([EP], [EP, "CPUExecutionProvider"]):
         raise RuntimeError("Unexpected providers")
+    if vaiml_level is not None and not hasattr(session,"get_provider_graph_assignment_info"):
+        raise RuntimeError("Explicit VAIML trial requires exact graph assignment API")
     if hasattr(session, "get_provider_graph_assignment_info"):
         groups = session.get_provider_graph_assignment_info()
         if not groups or any(g.ep_name != EP or not g.get_nodes() for g in groups):
             raise RuntimeError("Invalid ORT assignment")
+    if vaiml_level is not None:
+        profile_result(root,vaiml_level)
     reports = list(root.rglob(REPORT))
     if len(reports) != 1 or reports[0].is_symlink():
         raise RuntimeError("Expected one fresh AMD compiler report")

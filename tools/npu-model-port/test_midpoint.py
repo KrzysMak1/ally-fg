@@ -94,6 +94,18 @@ class Pair(unittest.TestCase):
 
         self.constructor = self.enterContext(patch.object(m.ort, "InferenceSession", side_effect=create))
 
+    def test_explicit_vaiml_private_config_and_no_fallback(self):
+        from native_rife_admit import vaiml_bytes
+        with TemporaryDirectory() as work:
+            root=Path(work)
+            session=m.admit(self.model,root,vaiml_level=2)
+            self.assertIs(session,self.session)
+            self.assertEqual((root/"rife_vaiml.json").read_bytes(),vaiml_bytes(2))
+            self.assertEqual((root/"rife_vaiml.json").stat().st_mode&0o777,0o600)
+            self.assertEqual(self.constructor.call_args.kwargs["provider_options"][0]["config_file"],str(root/"rife_vaiml.json"))
+            with self.assertRaises(RuntimeError):m.admit(self.model,root,vaiml_level=2)
+        self.assertEqual(self.constructor.call_count,1)
+
     def run_pair(self):
         return m.midpoint(self.model, io.BytesIO(frame(10)+frame(31)))
 

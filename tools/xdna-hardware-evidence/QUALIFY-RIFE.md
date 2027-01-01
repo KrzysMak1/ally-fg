@@ -73,3 +73,54 @@ model weights or hardware:
 ```sh
 python3 -B -m unittest discover -s tools/xdna-hardware-evidence -v
 ```
+
+## Explicit BF16 VAIML requested-level comparison (physical target only)
+
+The existing Python VitisAI hardware qualifier now accepts
+`--vaiml-level 1`, `2`, or `3`. The level-omitted path is unchanged.
+For explicit level only, it requires the graph-assignment API, a fresh
+private empty cache, exclusive mode-0600 configuration created from the
+same fixed Ryzen AI 1.9 BF16 VAIML schema as the native admission tool,
+exact requested configuration bytes before and after the session and
+before/after measured runs, and the same strict all-NPU report, assignment,
+per-run provider/profile, pinned model and same-session XDNA counter gates.
+No CPU/GPU model fallback. Input/output user tensor ABI remains FP32.
+The selected driver-bound `1022:17f0` device family is required for this
+explicit experiment; it does not uniquely identify the handheld.
+
+After independently establishing the actual ROG Xbox Ally X / Z2 Extreme,
+trusted SDK/Python/driver, exact BDF and installed xrt-smi selector, an
+explicit local developer may compare all three requested levels with:
+Use an existing, caller-controlled private output directory; the path-based
+publication is not an isolation boundary against hostile same-UID processes.
+
+```sh
+/trusted/venv/bin/python -B tools/xdna-hardware-evidence/compare_vaiml_levels.py \
+  --model /trusted/lite.onnx --bdf YOUR_BDF --abi format --pairs 16 \
+  --trial-timeout 1800 --output /private/new-vaiml-comparison.json
+```
+
+This launches **three separate Python VitisAI qualification processes**, one
+per level, with fresh private caches and independently measured warmup,
+compiler/report/profile and balanced attributable XDNA counter activity.
+The parent uses the existing unreaped process-group cleanup, bounds trial
+wait, rechecks actual BDF/device identity between trials, checks exact
+model/config/evidence hashes and validates the child's PID, same-session
+counter summary and measured latency before retaining results. It stops on
+first missing/failed gate, no retries or partial comparison output. Child
+logs are suppressed from the comparison output; run a single explicit
+qualifier if developer troubleshooting is needed. A private mode-0600 JSON
+with per-level evidence/timing is published only after all three pass, via
+a complete same-directory temporary file flushed/fsynced and an atomic
+no-replace hardlink; no partial or previous output overwritten. The model/SDK
+must already be present; no installer/download, no game/desktop/Steam capture or presentation activation.
+
+This is the existing Python hardware-correlation route, not native private
+stream or actual application pipeline performance. Requested config hashes
+do not prove SDK honored optimizer levels or that opaque provider operators
+never use CPU internally. It reports no winning level and leaves hardware
+attestation, NPU-only attestation, BF16 quality comparison and live pipeline
+qualification false. Compare latency only on the same actual device,
+SDK/driver/TDP settings; independent quality and real-time acceptance are
+still required. The development cloud has no device, so only neutral tests
+and host-refusal path are exercised here.
