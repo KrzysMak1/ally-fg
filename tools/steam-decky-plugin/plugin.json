@@ -1,0 +1,10 @@
+{
+  "name": "Ally-FG",
+  "author": "Ally-FG contributors",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["gaming", "preferences"],
+    "description": "Per-game Ally-FG preference panel and truthful NPU/runtime status. Inactive until backend qualification."
+  }
+}

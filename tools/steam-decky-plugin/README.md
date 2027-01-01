@@ -2,7 +2,7 @@
 
 This scope is intended for the right-side Quick Access Menu in Steam Gaming
 Mode on CachyOS. It does **not** make Linux frame generation ready or install
-Decky, Steam or Gamescope. The plugin frontend will use the official
+Decky, Steam or Gamescope. The plugin frontend uses the official
 [Decky plugin template](https://github.com/SteamDeckHomebrew/decky-plugin-template)
 API and Decky's local backend RPC, not an unauthenticated network service.
 
@@ -31,8 +31,8 @@ AppID, no selected game, or disabled preferences do not authorize a frame.
 generation/revocation seam, not a Decky RPC or readiness grant. Every live
 source, hardware and presentation gate remains independently mandatory.
 
-This does not install a Decky plugin; the UI and live compositor integration
-are separate work. Desktop Big Picture/Decky compatibility and real Gaming
+This does not install a Decky plugin. Frontend source is in `src/`, but
+actual UI execution and live compositor integration remain separate work. Desktop Big Picture/Decky compatibility and real Gaming
 Mode on the target handheld still require verification.
 
 ## Neutral tests
@@ -50,3 +50,11 @@ create a new trusted launch or authorize a retained frame. The separate [Steam g
 describes the required owner-bound source checks. The actual live
 selector must independently revoke epochs on every setting/launch/focus change
 and bind window, surface, geometry and display identity before any capture.
+
+## Quick Access frontend
+
+The Decky QAM panel, pinned build instructions, supported Steam context
+checks, explicit no-active-runtime state and neutral frontend fixtures are
+in [FRONTEND.md](FRONTEND.md). It uses the above three RPC methods directly
+and never holds capture authority. A real user-side install or Steam
+session is not part of this source qualification.

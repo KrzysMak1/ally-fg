@@ -160,6 +160,36 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -Itools/afgp-ffi/include tools/afgp-ffi/tests/header.c -Ltools/afgp-ffi/target/release -lally_afgp_ffi -Wl,-rpath,"$PWD/tools/afgp-ffi/target/release" -o "$RUNNER_TEMP/afgp-c-header"
           "$RUNNER_TEMP/afgp-c-header"
 
+  steam-qam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/steam-decky-plugin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: tools/steam-decky-plugin/package.json
+          run_install: false
+      - name: Build and verify inactive Steam Quick Access panel
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build
+          test -s dist/index.js
+          sha256sum dist/index.js
+          python3 -B -m unittest -v test_main
+
   npu-abi-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
