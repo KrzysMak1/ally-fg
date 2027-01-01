@@ -10,6 +10,9 @@
 #include <string.h>
 #include <time.h>
 #include "onnxruntime_c_api.h"
+#ifdef __FAST_MATH__
+#error "Native field validation requires strict IEEE NaN semantics"
+#endif
 #if ORT_API_VERSION != 25
 #error "Use the reviewed upstream ORT v1.25.0 C headers"
 #endif
@@ -49,6 +52,11 @@ static int valid_inputs(const float *p) {
         if (!isfinite(p[i]) || p[i]<0.0f || p[i]>1.0f) return 0;
     return 1;
 }
+/* Every output element must be written by each run. A zero fill is not
+ * evidence because zero is valid in both flow and mask. */
+static void poison_outputs(float *p) {
+    for (size_t i=0;i<OUTPUT_FLOATS;++i) p[i]=NAN;
+}
 static int valid_outputs(const float *p) {
     for (size_t i=0;i<OUTPUT_FLOATS;++i) {
         size_t c=i/PIXELS;
@@ -59,6 +67,9 @@ static int valid_outputs(const float *p) {
         } else if (fabsf(value)>(c%2 ? 255.0f : 383.0f)) return 0;
     }
     return 1;
+}
+static int valid_candidate(OrtValue *const outputs[2],OrtValue *flow,OrtValue *mask,const float *p) {
+    return outputs[0]==flow && outputs[1]==mask && valid_outputs(p);
 }
 int native_rife_stream(const OrtApi *api,OrtSession *session,const char *cache) {
     OrtMemoryInfo *memory=NULL;
@@ -117,13 +128,12 @@ int native_rife_stream(const OrtApi *api,OrtSession *session,const char *cache) 
         char prefix[4096];
         int n=snprintf(prefix,sizeof(prefix),"%s/rife_%" PRIu64 "_%" PRIu64,cache,gen,pair);
         if (n<0 || (size_t)n>=sizeof(prefix)) goto done;
-        memset(outputs_data,0,OUTPUT_FLOATS*sizeof(float));
+        poison_outputs(outputs_data);
         CHECK(api->CreateRunOptions(&run));
         CHECK(api->RunOptionsEnableProfiling(run,prefix));
         CHECK(api->Run(session,run,input_names,inputs,2,output_names,2,outputs));
         phase="pair output validation";
-        if (outputs[0]!=flow || outputs[1]!=mask || !valid_outputs(outputs_data) ||
-            !deadline_ok(deadline)) goto done;
+        if (!valid_candidate(outputs,flow,mask,outputs_data) || !deadline_ok(deadline)) goto done;
         /* Private candidate only; supervisor verifies before ACK. */
         memcpy(header,"RFR1",4);
         put32(header+4,OUTPUT_FLOATS*sizeof(float));
