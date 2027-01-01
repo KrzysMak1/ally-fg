@@ -31,7 +31,8 @@ on_exit() {
 trap on_exit EXIT
 
 printf 'Ally-FG commit: '
-git -C "$root" rev-parse HEAD
+# The container checkout may belong to the runner UID; scope trust to this path only.
+git -c safe.directory="$root" -C "$root" rev-parse HEAD
 printf 'Gamescope commit: %s\n' "$pin"
 gcc --version | head -n 1
 g++ --version | head -n 1

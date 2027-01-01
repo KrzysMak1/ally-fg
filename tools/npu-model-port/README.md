@@ -121,3 +121,33 @@ cache must bind the graph, compiler/configuration, provider, driver,
 firmware and hardware target and have separate reload validation.
 No physical compilation or inference was completed in development
 without the actual vendor runtime and hardware.
+
+## Streaming gate (not implemented)
+
+[RQ01](RQ01.md) holds a bounded batch until the ORT session profile has
+finished and the worker exits successfully. It cannot provide a truthful
+per-pair streaming response just by keeping the Python session alive:
+`end_profiling()` finalizes the session trace. Do not release unverified
+results or use a previously verified pair as evidence for another pair.
+
+Upstream ORT [1.23.2 run options](https://github.com/microsoft/onnxruntime/blob/v1.23.2/include/onnxruntime/core/framework/run_options.h)
+do not expose run-level profiling. The [ORT C API](https://github.com/microsoft/onnxruntime/blob/v1.32.0/include/onnxruntime/core/session/onnxruntime_c_api.h)
+documents `RunOptionsEnableProfiling` since 1.25, and the
+[1.32.0 session implementation](https://github.com/microsoft/onnxruntime/blob/v1.32.0/onnxruntime/core/session/inference_session.cc)
+finalizes each requested run's trace when session-level profiling is
+disabled. The locally inspected generic ORT 1.32.0 Python `RunOptions`
+had no such profiling methods or properties. Its providers were CPU and
+Azure, not VitisAI. This is not a test of the actual AMD vendor runtime.
+
+A future separate streaming worker requires a matching AMD vendor
+runtime with a verified per-run profiling interface (possibly its C API
+at 1.25 or newer, if that build genuinely exposes it). It must admit the
+pinned RIFE graph and fresh all-NPU compiler report before accepting
+input, retain one bounded session, correlate each request to a distinct
+profile with exactly one completed model run and exclusive VitisAI kernel
+events, and discard output on missing evidence, report changes or deadline
+failure. Keep the two source IDs and geometry in every reply; the parent
+must bound its queue and terminate an unresponsive worker. This protocol
+must remain distinct from the original DualPyr AFGP ABI. Physical XDNA,
+BF16 quality and performance qualification also remain mandatory.
+No streaming activation or CPU/GPU model fallback is provided.
