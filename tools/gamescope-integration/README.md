@@ -106,8 +106,8 @@ Gaming Mode compositor modifications, private protocol calls or
 running game capture are necessary for the stage-0 source check.
 
 The patch was checked against the exact upstream source. The headers
-were independently compiled and tested with C++20 and the pinned Meson -fno-exceptions / -ffast-math flags. Worker start uses checked pthread_create, with a failure-injection test; the compositor-wide exception behavior is unchanged. **A complete
-Gamescope compile or live compositor run has not been performed.**
+were independently compiled and tested with C++20 and the pinned Meson -fno-exceptions / -ffast-math flags. Worker start uses checked pthread_create, with a failure-injection test; the compositor-wide exception behavior is unchanged. **A live compositor run has not been performed.** The
+source-only fixtures are separate from the full compile gate below.
 See [INTEGRATION.md](INTEGRATION.md) for the next exact source seams,
 GPU lifetime and actual VRR/presentation requirements.
 
@@ -116,10 +116,21 @@ GPU lifetime and actual VRR/presentation requirements.
 See [STOCK-SNAPSHOT.md](STOCK-SNAPSHOT.md). The incremental source patch
 records a bounded diagnostic GPU readback in the existing ordinary real
 base composition command, not a second client-buffer read/submission.
-It is separately default-off and checked only against pinned source,
-the actual Vulkan declarations and API-shaped mocked objects.
-No full Gamescope compile, real readback, NPU inference or presentation
-has been qualified.
+It is separately default-off. Source checks cover the pinned source,
+the actual Vulkan declarations and API-shaped mocked objects. A full
+stock stage 0+1 no-VR compile passed; real readback, NPU inference and
+presentation remain unqualified.
+
+## Stage-2 experimental nested feedback identity
+
+See [WAYLAND-IDENTITY.md](WAYLAND-IDENTITY.md). This incremental patch
+correlates a narrow ordinary nested Wayland direct-base presentation
+with the exact stock feedback proxy and raw host clock ID. It tracks
+stock proxy ownership through plane teardown and uses a separate default-off
+metadata gate. It does not insert generated frames or change scheduling.
+Source/strict fixture and private socketpair tests are distinct from a
+full combined build and a real nested session; neither runtime nor
+physical NPU is qualified.
 
 ## Actual compositor compile gate
 

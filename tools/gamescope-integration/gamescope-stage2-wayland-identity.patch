@@ -1,0 +1,386 @@
+diff --git a/src/AllyFG/present_identity.hpp b/src/AllyFG/present_identity.hpp
+new file mode 100644
+index 0000000..5005f9c
+--- /dev/null
++++ b/src/AllyFG/present_identity.hpp
+@@ -0,0 +1,91 @@
++#pragma once
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <cstdlib>
++#include <limits>
++#include <optional>
++#include <unordered_set>
++
++// Metadata only: no texture ownership, scheduling or feedback synthesis.
++namespace allyfg::gamescope_integration {
++struct PresentIdentity {
++    uint32_t app=0;
++    uint64_t window=0,commit=0;
++    explicit operator bool() const noexcept {return app&&window&&commit;}
++};
++inline uint32_t presentation_target_app() noexcept {
++    static const uint32_t target=[]() noexcept {
++        const char* text=std::getenv("ALLYFG_PRESENT_APPID");
++        if(!text||!*text)return uint32_t{0};
++        uint32_t n=0;
++        for(;*text;++text){
++            if(*text<'0'||*text>'9')return uint32_t{0};
++            const uint32_t digit=uint32_t(*text-'0');
++            if(n>(std::numeric_limits<uint32_t>::max()-digit)/10)return uint32_t{0};
++            n=n*10+digit;
++        }
++        return n;
++    }();
++    return target;
++}
++struct PresentToken {
++    PresentIdentity identity;
++    uint32_t clock_id;
++    uint64_t serial;
++};
++// Process-wide monotonic identity; connector/plane recreation cannot reset it.
++// Saturation disables new metadata instead of wrapping to an old token.
++inline uint64_t allocate_present_serial() noexcept {
++    static std::atomic<uint64_t> serial{0};
++    auto old=serial.load(std::memory_order_relaxed);
++    while(old!=std::numeric_limits<uint64_t>::max()){
++        if(serial.compare_exchange_weak(old,old+1,std::memory_order_relaxed))return old+1;
++    }
++    return 0;
++}
++// Ownership mirrors the outstanding stock proxies, not the bounded diagnostic
++// slots. No cap or eviction here: dropping a stock feedback changes timing.
++// Only the proxy's dispatch/creation/destruction thread may touch this set.
++template<class Proxy> class FeedbackOwners {
++public:
++    bool add(Proxy* proxy){return proxy&&proxies_.insert(proxy).second;}
++    bool remove(Proxy* proxy){return proxies_.erase(proxy)!=0;}
++    template<class Destroy> void destroy_all(Destroy destroy){
++        while(!proxies_.empty()){
++            auto it=proxies_.begin();auto proxy=*it;proxies_.erase(it);destroy(proxy);
++        }
++    }
++private:
++    std::unordered_set<Proxy*> proxies_;
++};
++class IdentitySlots {
++public:
++    bool add(const void* proxy,PresentIdentity identity,uint32_t clock_id) noexcept {
++        if(!proxy||!identity)return false;
++        Slot* free=nullptr;
++        for(auto& slot:slots_){
++            if(slot.proxy==proxy)return false;
++            if(!slot.proxy&&!free)free=&slot;
++        }
++        if(!free)return false;
++        const auto serial=allocate_present_serial();
++        if(!serial)return false;
++        *free={proxy,{identity,clock_id,serial}};
++        return true;
++    }
++    std::optional<PresentToken> take(const void* proxy) noexcept {
++        if(!proxy)return {};
++        for(auto& slot:slots_)if(slot.proxy==proxy){
++            auto token=slot.token;
++            slot={};
++            return token;
++        }
++        return {};
++    }
++    void clear() noexcept {slots_={};}
++private:
++    struct Slot {const void* proxy=nullptr;PresentToken token{};};
++    std::array<Slot,16> slots_{};
++};
++}
+diff --git a/src/Backends/WaylandBackend.cpp b/src/Backends/WaylandBackend.cpp
+index 20aa780..9aa718b 100644
+--- a/src/Backends/WaylandBackend.cpp
++++ b/src/Backends/WaylandBackend.cpp
+@@ -12,6 +12,7 @@
+ #include "Utils/TempFiles.h"
+ 
+ #include <cstring>
++#include <cstdio>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <csignal>
+@@ -216,8 +217,8 @@ namespace gamescope
+ 
+         uint32_t GetScale() const;
+ 
+-        void Present( std::optional<WaylandPlaneState> oState );
+-        void Present( const FrameInfo_t::Layer_t *pLayer );
++        void Present( std::optional<WaylandPlaneState> oState, allyfg::gamescope_integration::PresentIdentity identity = {} );
++        void Present( const FrameInfo_t::Layer_t *pLayer, allyfg::gamescope_integration::PresentIdentity identity = {} );
+ 
+         void CommitLibDecor( libdecor_configuration *pConfiguration );
+         void Commit();
+@@ -246,6 +247,17 @@ namespace gamescope
+         void Wayland_PresentationFeedback_Presented( struct wp_presentation_feedback *pFeedback, uint32_t uTVSecHi, uint32_t uTVSecLo, uint32_t uTVNSec, uint32_t uRefresh, uint32_t uSeqHi, uint32_t uSeqLo, uint32_t uFlags );
+         void Wayland_PresentationFeedback_Discarded( struct wp_presentation_feedback *pFeedback );
+         static const wp_presentation_feedback_listener s_PresentationFeedbackListener;
++        // Every stock feedback proxy has this plane as listener data. Keep
++        // ownership independent of optional bounded diagnostic metadata.
++        allyfg::gamescope_integration::FeedbackOwners<struct wp_presentation_feedback> m_PresentationFeedbackOwners;
++        // Existing stock proxy, only associated after exact attach and
++        // before the explicit surface commit. No additional proxy creation.
++        struct {
++            struct wp_presentation_feedback* proxy = nullptr;
++            allyfg::gamescope_integration::PresentIdentity identity{};
++        } m_AllyPendingPresent;
++        allyfg::gamescope_integration::IdentitySlots m_AllyPresentSlots;
++
+ 
+         void Wayland_FrogColorManagedSurface_PreferredMetadata(
+             frog_color_managed_surface *pFrogSurface,
+@@ -740,6 +752,8 @@ namespace gamescope
+         xdg_wm_base *GetXDGWMBase() const { return m_pXdgWmBase; }
+         wp_viewporter *GetViewporter() const { return m_pViewporter; }
+         wp_presentation *GetPresentation() const { return m_pPresentation; }
++        std::optional<uint32_t> AllyPresentationClock() const { return m_AllyPresentationClock; }
++
+         frog_color_management_factory_v1 *GetFrogColorManagementFactory() const { return m_pFrogColorMgmtFactory; }
+         wp_color_manager_v1 *GetWPColorManager() const { return m_pWPColorManager; }
+         wp_image_description_v1 *GetWPImageDescription( GamescopeAppTextureColorspace eColorspace ) const { return m_pWPImageDescriptions[ (uint32_t)eColorspace ]; }
+@@ -828,6 +842,9 @@ namespace gamescope
+         PrivateRc<CWaylandFb> m_pOwnedBlackFb;
+         PrivateRc<CVulkanTexture> m_pBlackTexture;
+         wp_presentation *m_pPresentation = nullptr;
++        std::optional<uint32_t> m_AllyPresentationClock;
++        bool m_AllyClockConflict = false;
++
+         frog_color_management_factory_v1 *m_pFrogColorMgmtFactory = nullptr;
+         wp_color_manager_v1 *m_pWPColorManager = nullptr;
+         wp_image_description_v1 *m_pWPImageDescriptions[ GamescopeAppTextureColorspace_Count ]{};
+@@ -1153,7 +1170,16 @@ namespace gamescope
+                 }
+ 
+                 for ( int i = 0; uCurrentPlane < std::size( m_Planes ); i++ )
+-                    m_Planes[uCurrentPlane++].Present( i < pFrameInfo->layers.count() ? &pFrameInfo->layers.get( i ) : nullptr );
++                {
++                    allyfg::gamescope_integration::PresentIdentity identity{};
++                    if ( i == 0 && uCurrentPlane == 0 && !bNeedsBacking && pFrameInfo->layers.count() == 1 &&
++                         !pFrameInfo->bRepeatFrame && !pFrameInfo->bFadingOut &&
++                         pFrameInfo->allyFgPresent.texture == pFrameInfo->layers.get(0).tex.get() )
++                    {
++                        identity = pFrameInfo->allyFgPresent.identity;
++                    }
++                    m_Planes[uCurrentPlane++].Present( i < pFrameInfo->layers.count() ? &pFrameInfo->layers.get( i ) : nullptr, identity );
++                }
+             }
+             else
+             {
+@@ -1384,6 +1410,12 @@ namespace gamescope
+     {
+         std::scoped_lock lock{ m_PlaneStateLock };
+ 
++        // Drop queued and future feedback events before the listener owner dies
++        // or libdecor/surface teardown can dispatch additional events.
++        m_AllyPendingPresent = {};
++        m_AllyPresentSlots.clear();
++        m_PresentationFeedbackOwners.destroy_all( []( auto* proxy ) { wp_presentation_feedback_destroy( proxy ); } );
++
+         m_eWindowState = LIBDECOR_WINDOW_STATE_NONE;
+         m_pOutputs.clear();
+         m_bNeedsDecorCommit = false;
+@@ -1481,8 +1513,10 @@ namespace gamescope
+         return m_uFractionalScale;
+     }
+ 
+-    void CWaylandPlane::Present( std::optional<WaylandPlaneState> oState )
++    void CWaylandPlane::Present( std::optional<WaylandPlaneState> oState, allyfg::gamescope_integration::PresentIdentity identity )
+     {
++        m_AllyPendingPresent = {};
++        struct wp_presentation_feedback* allyFeedback = nullptr;
+         {
+             std::unique_lock lock( m_PlaneStateLock );
+             m_oCurrentPlaneState = oState;
+@@ -1495,7 +1529,22 @@ namespace gamescope
+             if ( m_pFrame )
+             {
+                 struct wp_presentation_feedback *pFeedback = wp_presentation_feedback( m_pBackend->GetPresentation(), m_pSurface );
+-                wp_presentation_feedback_add_listener( pFeedback, &s_PresentationFeedbackListener, this );
++                if ( pFeedback )
++                {
++                    if ( wp_presentation_feedback_add_listener( pFeedback, &s_PresentationFeedbackListener, this ) == 0 )
++                    {
++                        (void)m_PresentationFeedbackOwners.add( pFeedback );
++                        if ( identity )
++                        {
++                            allyFeedback = pFeedback;
++                        }
++                    }
++                    else
++                    {
++                        wp_presentation_feedback_destroy( pFeedback );
++                    }
++                }
++
+             }
+ 
+             if ( m_pWPColorManagedSurface )
+@@ -1644,6 +1693,11 @@ namespace gamescope
+             wl_surface_damage( m_pSurface, 0, 0, INT32_MAX, INT32_MAX );
+             wl_surface_set_opaque_region( m_pSurface, oState->bOpaque ? m_pBackend->GetFullRegion() : nullptr );
+             wl_surface_set_buffer_scale( m_pSurface, 1 );
++            // Not reached on unmapped/awaiting-configure early return.
++            if ( allyFeedback )
++            {
++                m_AllyPendingPresent = { allyFeedback, identity };
++            }
+         }
+         else
+         {
+@@ -1663,6 +1717,7 @@ namespace gamescope
+ 
+     void CWaylandPlane::CommitLibDecor( libdecor_configuration *pConfiguration )
+     {
++        m_AllyPendingPresent = {}; // No identity across a possible decor commit.
+         int32_t uScale = GetScale();
+         libdecor_state *pState = libdecor_state_new(
+             WaylandScaleToLogical( g_nOutputWidth, uScale ),
+@@ -1673,6 +1728,15 @@ namespace gamescope
+ 
+     void CWaylandPlane::Commit()
+     {
++        // libdecor can issue another surface commit. Do not assign an
++        // identity on that path; stock feedback remains untouched.
++        auto clock = m_pBackend->AllyPresentationClock();
++        if ( !m_bNeedsDecorCommit && !m_bToplevelStateReset && !m_bUnmappedAwaitingConfigure &&
++             m_AllyPendingPresent.proxy && clock )
++        {
++            (void)m_AllyPresentSlots.add( m_AllyPendingPresent.proxy, m_AllyPendingPresent.identity, *clock );
++        }
++        m_AllyPendingPresent = {};
+         if ( m_bNeedsDecorCommit )
+         {
+             CommitLibDecor( nullptr );
+@@ -1699,7 +1763,7 @@ namespace gamescope
+         return libdecor_frame_get_xdg_toplevel( m_pFrame );
+     }
+ 
+-    void CWaylandPlane::Present( const FrameInfo_t::Layer_t *pLayer )
++    void CWaylandPlane::Present( const FrameInfo_t::Layer_t *pLayer, allyfg::gamescope_integration::PresentIdentity identity )
+     {
+         CWaylandFb *pWaylandFb = pLayer && pLayer->tex != nullptr ? static_cast<CWaylandFb*>( pLayer->tex->GetBackendFb()->EnsureImported() ) : nullptr;
+         wl_buffer *pBuffer = pWaylandFb ? pWaylandFb->GetHostBuffer() : nullptr;
+@@ -1724,7 +1788,7 @@ namespace gamescope
+                     .pHDRMetadata = pLayer->hdr_metadata_blob,
+                     .bOpaque     = pLayer->zpos == g_zposBase,
+                     .uFractionalScale = GetScale(),
+-                } ) );
++                } ), identity );
+         }
+         else
+         {
+@@ -1824,6 +1888,17 @@ namespace gamescope
+     }
+     void CWaylandPlane::Wayland_PresentationFeedback_Presented( struct wp_presentation_feedback *pFeedback, uint32_t uTVSecHi, uint32_t uTVSecLo, uint32_t uTVNSec, uint32_t uRefreshCycle, uint32_t uSeqHi, uint32_t uSeqLo, uint32_t uFlags )
+     {
++        if ( !m_PresentationFeedbackOwners.remove( pFeedback ) )
++            return;
++        if ( m_AllyPendingPresent.proxy == pFeedback )
++            m_AllyPendingPresent = {};
++        auto allyClock = m_pBackend->AllyPresentationClock();
++        if ( auto token = m_AllyPresentSlots.take( pFeedback ); token && allyClock &&
++             *allyClock == token->clock_id && uTVNSec < 1'000'000'000u )
++            std::fprintf(stderr, "AllyFG nested feedback: presented token=%llu app=%u window=%llu commit=%llu clock=%u sec_hi=%u sec_lo=%u nsec=%u refresh=%u seq_hi=%u seq_lo=%u flags=%u\n",
++                static_cast<unsigned long long>(token->serial), token->identity.app,
++                static_cast<unsigned long long>(token->identity.window), static_cast<unsigned long long>(token->identity.commit),
++                token->clock_id, uTVSecHi, uTVSecLo, uTVNSec, uRefreshCycle, uSeqHi, uSeqLo, uFlags);
+         uint64_t ulTime = ( ( ( uint64_t( uTVSecHi ) << 32ul ) | uTVSecLo ) * 1'000'000'000lu ) +
+                           ( uint64_t( uTVNSec ) );
+ 
+@@ -1853,6 +1928,16 @@ namespace gamescope
+     }
+     void CWaylandPlane::Wayland_PresentationFeedback_Discarded( struct wp_presentation_feedback *pFeedback )
+     {
++        if ( !m_PresentationFeedbackOwners.remove( pFeedback ) )
++            return;
++        if ( m_AllyPendingPresent.proxy == pFeedback )
++            m_AllyPendingPresent = {};
++        auto allyClock = m_pBackend->AllyPresentationClock();
++        if ( auto token = m_AllyPresentSlots.take( pFeedback ); token && allyClock && *allyClock == token->clock_id )
++            std::fprintf(stderr, "AllyFG nested feedback: discarded token=%llu app=%u window=%llu commit=%llu clock=%u\n",
++                static_cast<unsigned long long>(token->serial), token->identity.app,
++                static_cast<unsigned long long>(token->identity.window), static_cast<unsigned long long>(token->identity.commit), token->clock_id);
++
+         wp_presentation_feedback_destroy( pFeedback );
+ 
+         // Nudge so that steamcompmgr releases commits.
+@@ -2603,6 +2688,22 @@ namespace gamescope
+         else if ( !strcmp( pInterface, wp_presentation_interface.name ) )
+         {
+             m_pPresentation = (wp_presentation *)wl_registry_bind( pRegistry, uName, &wp_presentation_interface, 1u );
++            if ( allyfg::gamescope_integration::presentation_target_app() )
++            {
++                static const wp_presentation_listener listener = {
++                    .clock_id = []( void* data, wp_presentation*, uint32_t clock_id ) {
++                        auto* backend = static_cast<CWaylandBackend*>(data);
++                        if ( backend->m_AllyPresentationClock && *backend->m_AllyPresentationClock != clock_id )
++                        {
++                            backend->m_AllyClockConflict = true;
++                            backend->m_AllyPresentationClock.reset();
++                        }
++                        if ( !backend->m_AllyClockConflict )
++                            backend->m_AllyPresentationClock = clock_id;
++                    },
++                };
++                wp_presentation_add_listener( m_pPresentation, &listener, this );
++            }
+         }
+         else if ( !strcmp( pInterface, wl_output_interface.name ) )
+         {
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index 0e99470..c440ac5 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -20,6 +20,7 @@
+ #include "Timeline.h"
+ #include "gamescope_shared.h"
+ #include "backend.h"
++#include "AllyFG/present_identity.hpp"
+ 
+ #include "shaders/descriptor_set_constants.h"
+ 
+@@ -290,6 +291,13 @@ enum AlphaBlendingMode_t
+ struct wlr_surface;
+ struct FrameInfo_t
+ {
++	// Optional nested diagnostics only. Raw pointer used for same-call
++	// equality, not retained beyond the ordinary FrameInfo.
++	struct {
++		allyfg::gamescope_integration::PresentIdentity identity{};
++		const CVulkanTexture* texture=nullptr;
++	} allyFgPresent;
++
+ 	// Provenance is set only by ordinary real-base paint, not inferred by layer index.
+ 	struct AllyFgBase {
+ 		uint32_t app_id=0;
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index dbd2628..b76ff07 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -2979,6 +2979,19 @@ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *
+ 								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint };
+ 	}
+ 
++	const uint32_t allyPresentTarget = allyFgLiveBase ? allyfg::gamescope_integration::presentation_target_app() : 0;
++	if ( allyPresentTarget && layer && lastCommit && w && w == pFocus->focusWindow && pFocus == GetCurrentFocus() &&
++		 w->appID == allyPresentTarget && lastCommit->appID == allyPresentTarget && lastCommit->done &&
++		 !lastCommit->abandoned.load() && !lastCommit->is_steam && !window_is_steam(w) &&
++		 !w->isOverlay && !w->isExternalOverlay && !w->isSteamStreamingClient &&
++		 !pFocus->overrideWindow && !frameInfo->bFadingOut && !frameInfo->bRepeatFrame &&
++		 !cv_paint_debug_pause_base_plane && !lastCommit->bOverrideContent &&
++		 lastCommit->surf && lastCommit->surf == w->main_surface() && lastCommit->win_seq == w->seq &&
++		 layer->tex == lastCommit->vulkanTex && layer->zpos == g_zposBase )
++	{
++		frameInfo->allyFgPresent = { { allyPresentTarget, w->seq, lastCommit->commitID }, layer->tex.get() };
++	}
++
+ 	// Subsurfaces and popups are painted here instead of paint_all so their
+ 	// layers are drawn above the base plane they belong to.
+ 	if ( layer && ( flags & ( PaintWindowFlag::BasePlane | PaintWindowFlag::SurfaceTree ) ) && lastCommit )

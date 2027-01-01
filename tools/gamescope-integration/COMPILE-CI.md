@@ -31,8 +31,16 @@ versions are logged; Arch's rolling package set and its image tag are
 not a bit-for-bit reproducible package snapshot.
 
 Pinned upstream source hashes are verified using the existing probe,
-then stage 0 and stock-command stage 1 patches are checked and applied.
-The embedded headers must match the standalone sources. No redundant
+then stage 0, stock-command stage 1 and nested feedback identity stage 2
+patches are checked and applied, in that order. All six embedded headers
+must match the standalone sources. Stage 2's metadata gate remains
+explicit opt-in; its stock feedback ownership fix does not add or evict
+stock feedback requests. The previous stage 0+1 source compile passed
+on public run [53194491050](https://github.com/KrzysMak1/ally-fg/actions/runs/53194491050)
+(job 164727223880, 716/716 steps, executable SHA-256
+`4840b3c03ce0c9d711a9822642bd5436ae7e0310c8cd862f4903b6a2fac3e907`).
+That is **not** a stage 2 compile result; the new combination must pass
+its own full build. No redundant
 source/mock test suite is executed by this compile job. Meson builds the
 ordinary full no-VR compositor configuration (DRM/Wayland/WSI/PipeWire)
 with the source's actual C++23 and no-exceptions build flags. Input

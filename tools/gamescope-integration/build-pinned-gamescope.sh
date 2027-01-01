@@ -75,12 +75,12 @@ git -C "$source_tree" submodule status
 # The reviewed inputs (31 hashes, including actual Meson flags) must match
 # pristine upstream. This is a source admission step, not a second mock CI.
 python3 "$integration/probe.py" --source-tree "$source_tree"
-for patch in gamescope-stage0-observer.patch gamescope-stage1-stock-snapshot.patch; do
+for patch in gamescope-stage0-observer.patch gamescope-stage1-stock-snapshot.patch gamescope-stage2-wayland-identity.patch; do
     sha256sum "$integration/$patch"
     git -C "$source_tree" apply --check "$integration/$patch"
     git -C "$source_tree" apply "$integration/$patch"
 done
-for header in observer.hpp latest_worker.hpp pair_gate.hpp stock_snapshot.hpp snapshot_slots.hpp; do
+for header in observer.hpp latest_worker.hpp pair_gate.hpp stock_snapshot.hpp snapshot_slots.hpp present_identity.hpp; do
     cmp "$integration/$header" "$source_tree/src/AllyFG/$header"
 done
 git -C "$source_tree" diff --check

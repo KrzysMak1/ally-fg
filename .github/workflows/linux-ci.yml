@@ -148,9 +148,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Vulkan headers for source-only snapshot fixtures
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan-dev
-      - name: Verify pinned upstream source and both experimental patches
+      - name: Install source-only Vulkan and Wayland fixture dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan-dev libwayland-dev libwayland-bin wayland-protocols libffi-dev pkg-config
+      - name: Verify pinned upstream source and all three experimental patches
         shell: bash
         run: |
           set -euo pipefail
@@ -172,3 +172,25 @@ jobs:
             g++ -std=c++20 -fno-exceptions -ffast-math -pthread -Wall -Wextra -Werror -pedantic "tools/gamescope-integration/test_$name.cpp" -o "$RUNNER_TEMP/allyfg-$name-test"
             "$RUNNER_TEMP/allyfg-$name-test"
           done
+      - name: Test presentation identity and actual Wayland feedback proxy lifetime
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/allyfg-feedback-protocol"
+          mkdir -p "$dir"
+          protocol="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/presentation-time/presentation-time.xml"
+          test -r "$protocol"
+          wayland-scanner --version
+          pkg-config --modversion wayland-client wayland-server wayland-protocols
+          sha256sum "$protocol"
+          wayland-scanner client-header "$protocol" "$dir/presentation-time-client.h"
+          wayland-scanner server-header "$protocol" "$dir/presentation-time-server.h"
+          wayland-scanner private-code "$protocol" "$dir/presentation-time.c"
+          cc $(pkg-config --cflags wayland-client) -c "$dir/presentation-time.c" -o "$dir/presentation-time.o"
+          flags=(-std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Wmisleading-indentation -Werror)
+          g++ "${flags[@]}" tools/gamescope-integration/test_present_identity.cpp -o "$dir/identity"
+          "$dir/identity"
+          g++ "${flags[@]}" -I "$dir" $(pkg-config --cflags wayland-client wayland-server) \
+            tools/gamescope-integration/test_wayland_feedback_destroy.cpp "$dir/presentation-time.o" \
+            $(pkg-config --libs wayland-client wayland-server) -o "$dir/lifetime"
+          timeout 5 "$dir/lifetime"
