@@ -56,9 +56,14 @@ SHA-256 `ef39de11196083a41e865737f71e89a9ce3d61b94d2dbbed9b156cd89d6bb97f`.
   `st_rdev` under /dev/dri (metadata only, no DRM open). It compares the
   canonical physical sysfs device path, **not raw dev_t**, because primary
   and render DRM nodes may differ. All devices must resolve, one tranche
-  must target the main physical device, and duplicate pairs across
-  resolved same-physical-device/flags are rejected. Unresolved devices
-  yield structural output marked unqualified and nonzero exit.
+  must target the same locally mapped main physical device, and duplicate
+  pairs across resolved same-physical-device/flags are rejected. This
+  establishes only a mapping in the diagnostic process's local namespace.
+  A supplied connected socket may be forwarded or proxied: local sysfs and
+  device-node identity alone cannot establish that the actual Wayland peer
+  uses the same DRM device numbering/namespace. That equivalence must be
+  independently verified by the future trusted process owner. No overall
+  host-device qualification is asserted by this collector.
 - Ordered tranche flags, target nodes and exact fourcc/modifier pairs are
   reported, not unioned across host devices. The scanout flag is only a
   preference hint, not proof of actual allocation or direct scanout.
@@ -84,7 +89,9 @@ c++ -std=c++20 -Wall -Wextra -Werror -pedantic -I"$T" \
 python3 -B tools/gamescope-integration/test_dmabuf_feedback_wire.py --binary "$T/probe"
 ```
 
-The parser test uses neutral memfds and verifies FD closure, native-endian
+The parser test first verifies exact JSON for a synthetic resolved device
+with escaped physical-path characters and for an unresolved device; then
+uses neutral memfds and verifies FD closure, native-endian
 unaligned array parsing, multi-event formats, duplicate-table entries,
 table reuse, pending/done atomicity and malformed event rejection.
 The socketpair peer test sends a real Wayland registry/global with
@@ -118,10 +125,15 @@ global, legacy event on a v4 binding, malformed/incomplete feedback or
 timeout returns HOLD. An initial valid snapshot is observational only;
 the diagnostic disconnects and cannot claim continuing validity.
 
-Successful device-resolved output records `feedback_collected=true` and
-`device_identity_verified=true`; unresolved node identity returns
-nonzero with the latter false. All output explicitly keeps
-`allocator_qualified=false` and `import_verified=false`.
+A complete structural snapshot reports `feedback_collected=true` and
+`local_device_identity_resolved=true` only if all local node mappings and
+main/tranche physical matches resolve. Nevertheless the diagnostic returns
+nonzero (HOLD), explicitly keeps `peer_namespace_equivalence_verified=false`
+and `device_identity_verified=false` because it cannot prove the actual
+peer uses that local device namespace. It also keeps
+`allocator_qualified=false` and `import_verified=false`. A future caller
+must establish peer/local namespace equivalence independently; a forwarded
+socket, local sysfs match or successful protocol exchange alone is not proof.
 This parser supplies only host default-device/format/modifier evidence.
 A future dedicated allocation path must intersect the exact chosen
 physical device and specific tranche with **surface-specific feedback**
