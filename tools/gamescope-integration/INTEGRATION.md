@@ -2,16 +2,19 @@
 
 Pinned upstream:
 [ValveSoftware/gamescope @ 7b1e43e0d713808195b561b1544a9c37ad6ad2a0](https://github.com/ValveSoftware/gamescope/tree/7b1e43e0d713808195b561b1544a9c37ad6ad2a0).
-The pinned Stage 0–6 patch stack implements **default-off diagnostic**
+The pinned Stage 0–7 patch stack implements **default-off diagnostic**
 seams, not generated display integration. Stages 0/1 observe and stage
 selected real-base content in the stock command; 2/3 associate exact
 nested feedback and raw per-image capability; 4 performs the original
 DualPyr four-tap compute resize; 5 corrects raw SDR admission; 6 links
 the exact accepted capture/stock sequence and composite output to a
-nested feedback object. The actual full no-VR Arch build/link passed
-717/717 steps at the exact Stage 0–6 source revision; see
-[compile CI evidence](COMPILE-CI.md). Strict source checks,
-[software graphics parity](DOWNSCALE-DIAGNOSTIC.md) and
+nested feedback object; 7 adds the separate aligned-corner RIFE FP32
+input diagnostic, not model handoff. The actual full no-VR Arch build/link
+passed **718/718** steps at exact ally-fg revision
+`234bbb45727bd8729c01d933044196dcfa7fed01`, [run 53205943572/job 164763582147](https://github.com/KrzysMak1/ally-fg/actions/runs/53205943572/job/164763582147);
+see [compile CI evidence](COMPILE-CI.md) for executable and generated
+header fingerprints. Strict source checks (38/38), actual RIFE software
+Vulkan shader tests (6/6), [software graphics parity](DOWNSCALE-DIAGNOSTIC.md) and
 private protocol fixtures are distinct from physical runtime evidence.
 The source references below describe the remaining actual integration,
 not authority to activate any generated GPU or display path.
@@ -120,15 +123,25 @@ source seam, not a live Stage-4 worker handoff. The RIFE transport
 a neutral Python supervisor/native peer; the
 [direct process-group owner](../rs01-owner/README.md) has been integrated
 in the [neutral seven-pipe topology](../rs01-controller/OWNED-NEUTRAL.md);
-production launch is still separate. Integrate exact inherited endpoints,
+production launch is still separate. The [neutral C/C++ FFI bridge](../rife-ffi/README.md)
+published at `6eec948` passed 7/7 actual neutral tests and default release
+exports no neutral symbols. It owns copied full-resolution BGRA and
+reduced FP32 A/B, exact receipts/status and process cleanup, not real
+inference or presentation. The [native SDK environment gate](../xdna-cachyos-runtime/NATIVE-ENV.md)
+published at `974d0f9` is a separate trusted local API/version/device
+snapshot, not hardware/model admission. Integrate exact inherited endpoints,
 same-session model/hardware evidence, actual current pair and independent
 process exit/descendant retirement before accepting motion fields.
 The RIFE model input is aligned-corner bilinear RGB FLOAT32 normalized
 to [0,1] at 384×256 ([exact contract](../npu-model-port/MIDPOINT.md));
 the Stage-4 four-tap packed BGRA8 resize is a DualPyr filter. Do not mix
 these contracts. A separate [direct RIFE GPU reduction](../rife-vulkan-input/README.md)
-passed neutral software Vulkan parity; live source integration remains needed.
-The [reduced-slot adapter](RIFE-STAGE4-INPUT.md) only verifies identical reduced pixels.
+passed neutral software Vulkan parity. [Stage 7](STOCK-RIFE-INPUT.md) now
+builds the same shader in the actual stock command with private reduced
+slots only. It does not expose a production tensor or retain matching
+full-resolution originals. The [reduced-slot adapter](RIFE-STAGE4-INPUT.md)
+only verifies identical reduced pixels; real nested capture and exact
+full-resolution + reduced pair ownership remain unqualified.
 
 
 ## 3. Compose into an owned GPU texture, not the game's buffer
@@ -156,7 +169,11 @@ same-device pool; the [allocation/import coordinator](DEDICATED-IMPORT-COORDINAT
 passed separate neutral ownership tests, not actual GPU import. Recheck exact current feedback/physical device/connection
 and actual image creation/export; the current explicit-linear
 storage/transfer-source/sampled output profile is not the RIFE graphics
-color-attachment profile. Qualify the exact producer usage, immutable
+color-attachment profile. The separate [formatless RIFE allocation gate](DEDICATED-OUTPUT-ALLOCATOR.md#explicit-formatless-rife-variant-inactive)
+(`604ffc7`) requires the actual enabled logical device feature and exact
+modifier's storage-write-without-format feature, not aggregate format
+support; its 17 mock cases are not physical allocation/import proof.
+Qualify the exact producer usage, immutable
 layout, queue ownership, command/descriptor retirement and host release
 before initializing a generated pool. No stock ring reuse and no
 unqualified imported texture may be submitted.
@@ -230,14 +247,16 @@ Relevant scheduler and backend seams at pinned revision:
 
 ## Acceptance order
 
-1. **Compile and source diagnostics: passed for the exact Stage 0–6
-   stack.** Independent source/mock checks and actual full no-VR build
+1. **Compile and source diagnostics: passed for the exact Stage 0–7
+   stack.** Independent 38/38 source checks, actual 6/6 software shader
+   tests and actual full no-VR build
    evidence are recorded. Re-run after new stock changes. This does not
    execute the compositor. Keep default real-only output.
 2. **Real nested observation:** run a controlled genuine nested
    explicit-sync game fixture, verify selected real-base provenance,
    acquired fence and CPU/GPU visibility, actual modifier/tiling,
-   snapshot retirement and exact Stage-6 composite feedback identity.
+   snapshot retirement, exact Stage-6 composite feedback identity and
+   Stage-7 reduced-input identity where explicitly selected.
    Check focus, re-commit, geometry transitions, teardown and discarded
    feedback. The existing software-only capability probe returns HOLD;
    no fake DRM syncobj or host-clock authority.
