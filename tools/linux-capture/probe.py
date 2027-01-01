@@ -3,6 +3,7 @@ import argparse
 from contextlib import suppress
 import json
 import os
+import time
 import uuid
 import zlib
 
@@ -131,7 +132,9 @@ def capture(consume):
         close_portal(bus, session, "Session")
 
 
-def live():
+def live(start=None, count=1, seconds=10):
+    if not 1 <= count <= 120 or not 1 <= seconds <= 30:
+        raise ValueError("invalid capture limits")
     import gi
     for namespace in ("Gst", "GstApp", "GstVideo"):
         gi.require_version(namespace, "1.0")
@@ -146,22 +149,30 @@ def live():
         source.set_property("fd", fd)
         source.set_property(*destination)
         try:
+            deadline = time.monotonic() + seconds
+            consume = describe if start is None else start(deadline)
             pipeline.set_state(Gst.State.PLAYING)
-            sample = pipeline.get_by_name("sink").emit("try-pull-sample", 10 * Gst.SECOND)
-            if sample is None:
-                error = pipeline.get_bus().pop_filtered(Gst.MessageType.ERROR)
-                raise RuntimeError(error.parse_error()[0] if error else "no frame in 10 s")
-            info = GstVideo.VideoInfo.new_from_caps(sample.get_caps())
-            buf = sample.get_buffer()
-            layout = GstVideo.buffer_get_video_meta(buf) or info
-            ok, mapped = buf.map(Gst.MapFlags.READ)
-            if not ok:
-                raise RuntimeError("cannot map frame for CPU read")
-            try:
-                return describe(memoryview(mapped.data), info.width, info.height,
-                                layout.stride[0], info.finfo.name, buf.pts, layout.offset[0])
-            finally:
-                buf.unmap(mapped)
+            sink = pipeline.get_by_name("sink")
+            for _ in range(count):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("capture deadline exceeded")
+                sample = sink.emit("try-pull-sample", int(left * Gst.SECOND))
+                if sample is None:
+                    error = pipeline.get_bus().pop_filtered(Gst.MessageType.ERROR)
+                    raise RuntimeError(error.parse_error()[0] if error else "frame unavailable before deadline")
+                info = GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+                buf = sample.get_buffer()
+                layout = GstVideo.buffer_get_video_meta(buf) or info
+                ok, mapped = buf.map(Gst.MapFlags.READ)
+                if not ok:
+                    raise RuntimeError("cannot map frame for CPU read")
+                try:
+                    result = consume(memoryview(mapped.data), info.width, info.height,
+                                    layout.stride[0], info.finfo.name, buf.pts, layout.offset[0])
+                finally:
+                    buf.unmap(mapped)
+            return result
         finally:
             pipeline.set_state(Gst.State.NULL)
 
