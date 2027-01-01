@@ -12,6 +12,7 @@ PINNED_COMMIT="7b1e43e0d713808195b561b1544a9c37ad6ad2a0"
 # SHA-256 of exact reviewed upstream source inputs at PINNED_COMMIT.
 # No Gamescope code or protocol XML is bundled.
 SOURCE_FILES={
+    "meson.build":"a3e318c18cf69ad566c534b9fc57446d8826c6674078b2b19a89ab6461598417",
     "LICENSE":"fe04efb56a11cf8c945e18b76e5844ea72437f06984207163c6b79d3b928018d",
     "README.md":"1a31bf052f336565305e0b178fbc1fac4a45dc16547d10e4d735cdad9b7b713f",
     "protocol/gamescope-action-binding.xml":"d48b3d8af7b081ea36e3bca11c2ee657b001dc12fb9425adbc9e4e6956236a88",

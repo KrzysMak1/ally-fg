@@ -1,5 +1,6 @@
 #include "latest_worker.hpp"
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <iostream>
 #include <semaphore>
@@ -9,8 +10,12 @@ using namespace allyfg::gamescope_integration;
 using namespace std::chrono_literals;
 
 int main() {
+    LatestWorker<int,int> unavailable([](int,const std::atomic_bool&)->std::optional<int>{
+        assert(false);return {};
+    },+[](pthread_t*,const pthread_attr_t*,void*(*)(void*),void*) noexcept ->int{return EAGAIN;});
+    assert(!unavailable.submit(7)&&!unavailable.take());
     std::binary_semaphore entered_first(0),release_first(0),entered_latest(0),release_latest(0);
-    LatestWorker<int,int> worker([&](int value,std::stop_token)->std::optional<int> {
+    LatestWorker<int,int> worker([&](int value,const std::atomic_bool&)->std::optional<int> {
         if (value==1) {
             entered_first.release();
             release_first.acquire();

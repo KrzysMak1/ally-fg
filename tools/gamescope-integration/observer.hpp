@@ -42,7 +42,7 @@ inline void observe_base_metadata(const Observation& observation) {
     // Construct the worker lazily only for an explicitly selected eligible app.
     // The test/observer handler emits metadata only, never model outputs.
     static LatestWorker<Observation,Observation> worker(
-        [](Observation o,std::stop_token)->std::optional<Observation> {
+        [](Observation o,const std::atomic_bool&)->std::optional<Observation> {
             // At most occasional diagnostics; no compositor/render-thread I/O.
             static std::uint64_t observed=0;
             if (++observed==1||observed%120==0) {

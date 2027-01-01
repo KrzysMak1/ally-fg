@@ -95,6 +95,19 @@ class PinnedSourceTest(unittest.TestCase):
                 self.assertEqual((root/"src/AllyFG"/name).read_bytes(),(HERE/name).read_bytes())
             self.assertIn(b"observe_base_metadata", (root/"src/steamcompmgr.cpp").read_bytes())
 
+    @unittest.skipUnless(shutil.which("g++"),"requires C++20 compiler")
+    def test_pinned_no_exceptions_observer_and_worker(self):
+        meson=(Path(SOURCE)/"meson.build").read_text()
+        self.assertIn("'-fno-exceptions'",meson)
+        self.assertIn("'-ffast-math'",meson)
+        with tempfile.TemporaryDirectory() as work:
+            for name in ("latest_worker","observer"):
+                output=Path(work)/name
+                subprocess.run(["g++","-std=c++20","-fno-exceptions","-ffast-math",
+                    "-pthread","-Wall","-Wextra","-Werror","-pedantic",
+                    str(HERE/f"test_{name}.cpp"),"-o",str(output)],check=True)
+                subprocess.run([str(output)],check=True)
+
     def test_changed_source_is_rejected(self):
         with tempfile.TemporaryDirectory() as work:
             root=Path(work)

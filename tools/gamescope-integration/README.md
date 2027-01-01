@@ -26,7 +26,7 @@ upstream notices on any derivative source or binaries. This directory does
 not bundle the compositor or protocol XML; the patch contains minimal
 upstream context and its notice is included in UPSTREAM-NOTICE.txt.
 
-`probe.py --source-tree` checks the hashes of 26 reviewed source files,
+`probe.py --source-tree` checks the hashes of 27 reviewed source files,
 then parses the actual private PipeWire and swapchain XML contracts.
 This verifies exact reviewed inputs, **not an entire repository, a package
 build, or the user's installed version**. A newer/distro-patched revision
@@ -106,7 +106,7 @@ Gaming Mode compositor modifications, private protocol calls or
 running game capture are necessary for the stage-0 source check.
 
 The patch was checked against the exact upstream source. The headers
-were independently compiled and tested with C++20. **A complete
+were independently compiled and tested with C++20 and the pinned Meson -fno-exceptions / -ffast-math flags. Worker start uses checked pthread_create, with a failure-injection test; the compositor-wide exception behavior is unchanged. **A complete
 Gamescope compile or live compositor run has not been performed.**
 See [INTEGRATION.md](INTEGRATION.md) for the next exact source seams,
 GPU lifetime and actual VRR/presentation requirements.
@@ -119,7 +119,7 @@ GAMESCOPE_SOURCE_DIR=/path/to/reviewed/gamescope \
     python3 -m unittest discover -s tools/gamescope-integration -v
 
 for name in pair_gate latest_worker observer; do
-    g++ -std=c++20 -pthread -Wall -Wextra -Werror -pedantic \
+    g++ -std=c++20 -fno-exceptions -ffast-math -pthread -Wall -Wextra -Werror -pedantic \
         "tools/gamescope-integration/test_${name}.cpp" -o "/tmp/allyfg-${name}-test"
     "/tmp/allyfg-${name}-test"
 done
