@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import selectors
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,17 +39,27 @@ def unique_object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"duplicate JSON key {key}")
+            raise ValueError("duplicate JSON key")
         result[key] = value
     return result
 
 
 def read_json_bytes(path):
-    with path.open("rb") as file:
-        raw = file.read(MAX_JSON_BYTES + 1)
-    if len(raw) > MAX_JSON_BYTES:
+    # One descriptor: fstat the exact opened object. O_NONBLOCK prevents
+    # waiting for a writer if the supplied path resolves to a FIFO.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("JSON input must be a regular file")
+        raw = bytearray()
+        while len(raw) <= MAX_JSON_BYTES:
+            chunk = os.read(fd, min(65536, MAX_JSON_BYTES + 1 - len(raw)))
+            if not chunk:
+                return bytes(raw)
+            raw.extend(chunk)
         raise ValueError("JSON report exceeds size limit")
-    return raw
+    finally:
+        os.close(fd)
 
 
 def decode(raw):
