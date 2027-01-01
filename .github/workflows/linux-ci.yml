@@ -384,6 +384,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           python3 -B -m unittest discover -s tools/gamescope-integration -v
           python3 -B tools/gamescope-integration/verify_native_launch_peer.py
+          python3 -B tools/steam-launch-owner/verify_nested_title_source.py
           g++ -std=c++23 -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_native_launch_peer.cpp \
             $(pkg-config --cflags --libs wayland-server) -o "$RUNNER_TEMP/ally-native-launch-peer"
           timeout 12 "$RUNNER_TEMP/ally-native-launch-peer"
