@@ -6,6 +6,7 @@
  */
 #include <vulkan/vulkan.h>
 #include "generated_output_preflight.h"
+#include "dedicated_output_allocator.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,12 @@ int main(int argc,char **argv)
     AllyOutputResult output=ally_output_preflight(gpu,vkGetPhysicalDeviceFormatProperties2,
         vkGetPhysicalDeviceImageFormatProperties2,1920,1080,output_ext);
     printf("generated_output_1920x1080_linear_argb_query=%s\n",ally_output_result_name(output));
+    const AllyOutputDispatch physical_query={
+        .enumerate_extensions=vkEnumerateDeviceExtensionProperties,.properties=vkGetPhysicalDeviceProperties2};
+    uint8_t device_uuid[VK_UUID_SIZE];AllyDrmNode primary,render;int has_primary;
+    printf("generated_output_physical_identity=%s\n",
+        ally_output_physical_identity(&physical_query,gpu,device_uuid,&primary,&has_primary,&render)
+        ?"query-only":"hold");
     puts("generated_output_host_device_proven=false\ngenerated_output_allocation_ready=false");
     VkPhysicalDeviceDrmPropertiesEXT drm={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
     if(has_ext(ext,count,VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)){

@@ -108,7 +108,8 @@ a Linux dev container with development Vulkan package installed:
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -pedantic \
-    tools/gamescope-integration/nested_software_probe.c -lvulkan \
+    tools/gamescope-integration/nested_software_probe.c \
+    tools/gamescope-integration/dedicated_output_allocator.c -lvulkan \
     -o /tmp/ally-nested-software-probe
 python3 tools/gamescope-integration/nested_software_probe.py \
     --icd /path/to/lvp_icd.x86_64.json \
