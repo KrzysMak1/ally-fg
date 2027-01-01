@@ -124,17 +124,56 @@ def boot_identity():
         os.close(fd)
 
 
-def time_namespace_identity():
+def time_namespace_fd_identity(path):
     # The procfs magic link must be followed to the actual NSFS descriptor.
-    # Linux NS_GET_NSTYPE (_IO(0xb7, 3)) must report CLONE_NEWTIME.
-    fd = os.open("/proc/self/ns/time", os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
+        # Linux NS_GET_NSTYPE (_IO(0xb7, 3)) -> CLONE_NEWTIME.
         if fcntl.ioctl(fd, 0xb703) != 0x80:
             raise ValueError("not a time namespace")
         info = os.fstat(fd)
         return (info.st_dev, info.st_ino)
     finally:
         os.close(fd)
+
+
+def monotonic_offset(raw):
+    rows = raw.decode("ascii").splitlines()
+    offsets = {}
+    for row in rows:
+        fields = row.split()
+        if (len(fields) != 3 or fields[0] not in ("monotonic", "boottime")
+                or fields[0] in offsets or not re.fullmatch(r"-?[0-9]{1,19}", fields[1])
+                or not re.fullmatch(r"[0-9]{1,9}", fields[2])):
+            raise ValueError("invalid time namespace offset")
+        sec, nsec = map(int, fields[1:])
+        if not -(1 << 63) <= sec < (1 << 63) or not 0 <= nsec < 1_000_000_000:
+            raise ValueError("time namespace offset bound")
+        offsets[fields[0]] = (sec, nsec)
+    if set(offsets) != {"monotonic", "boottime"}:
+        raise ValueError("incomplete time namespace offsets")
+    return offsets["monotonic"]
+
+
+def time_namespace_identity():
+    current = "/proc/self/ns/time"
+    children = "/proc/self/ns/time_for_children"
+    ns = time_namespace_fd_identity(current)
+    # Linux proc_timens_show_offsets reports the *children* namespace.
+    # Require it to be the actual current namespace before using its offset.
+    if time_namespace_fd_identity(children) != ns:
+        raise ValueError("different child time namespace")
+    fd = os.open("/proc/self/timens_offsets", os.O_RDONLY | FD_FLAGS)
+    try:
+        raw = os.read(fd, 257)
+        if len(raw) >= 257 or os.read(fd, 1):
+            raise ValueError("time namespace offset size")
+        offset = monotonic_offset(raw)
+    finally:
+        os.close(fd)
+    if time_namespace_fd_identity(children) != ns or time_namespace_fd_identity(current) != ns:
+        raise ValueError("time namespace changed")
+    return (*ns, *offset)
 
 
 def diagnostic_clock():
@@ -158,8 +197,10 @@ def diagnostic_validate(data):
     if type(data["boot_id"]) is not str or not BOOT_ID.fullmatch(data["boot_id"]):
         raise ValueError("invalid diagnostic boot")
     ns = data["time_namespace"]
-    if (type(ns) is not list or len(ns) != 2 or
-            any(type(n) is not int or not 0 <= n <= MAX_REVISION for n in ns) or ns[1] == 0):
+    if (type(ns) is not list or len(ns) != 4 or
+            any(type(n) is not int for n in ns) or
+            not 0 <= ns[0] <= MAX_REVISION or not 1 <= ns[1] <= MAX_REVISION or
+            not -(1 << 63) <= ns[2] < (1 << 63) or not 0 <= ns[3] < 1_000_000_000):
         raise ValueError("invalid diagnostic time namespace")
     for key in ("published_ns", "steam_session", "launch_epoch", "preference_revision"):
         if type(data[key]) is not int or not 1 <= data[key] < MAX_REVISION:
