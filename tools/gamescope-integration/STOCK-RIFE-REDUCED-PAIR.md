@@ -1,9 +1,10 @@
 # Stage 8: owned completed RIFE FP32 reduced-pair diagnostic
 
-**Source/API-shaped test candidate only. Full Stage0–8 stock build and
-real nested runtime remain HOLD.** The exact Stage0–7 no-VR compositor
-compile has passed separately; no device/driver/runtime qualification
-follows from it. This overlay adds no second GPU command, submission,
+**Source/API-shaped tests and actual Stage 0–8 full Arch build passed;
+real nested runtime remains HOLD.** Exact Stage 0–8 build 718/718 at
+`e41d11a9513863f265ed729efc42d32517dd6f82`, [run 53207521365/job 164768550157](https://github.com/KrzysMak1/ally-fg/actions/runs/53207521365/job/164768550157).
+See [compile evidence](COMPILE-CI.md) for executable/headers. Independent
+source checks 43/43; no device/driver/runtime qualification follows. This overlay adds no second GPU command, submission,
 wait, source buffer reference, NPU call, FFI submission, process launch
 or generated presentation. No actual model execution or CPU/GPU model
 fallback. No real game data or desktop are used in tests.
