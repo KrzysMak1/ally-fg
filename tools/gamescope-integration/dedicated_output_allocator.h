@@ -70,6 +70,7 @@ typedef enum {
     ALLY_ALLOC_QUERY_HOLD, ALLY_ALLOC_IMAGE_HOLD, ALLY_ALLOC_MODIFIER_HOLD,
     ALLY_ALLOC_MEMORY_TYPE_HOLD, ALLY_ALLOC_MEMORY_HOLD, ALLY_ALLOC_BIND_HOLD,
     ALLY_ALLOC_LAYOUT_HOLD, ALLY_ALLOC_VIEW_HOLD, ALLY_ALLOC_EXPORT_HOLD,
+    ALLY_ALLOC_RIFE_FEATURE_HOLD,
 } AllyAllocationResult;
 
 /* Read-only physical identity check usable by the software probe; does not
@@ -84,6 +85,24 @@ int ally_output_physical_identity(const AllyOutputDispatch *d,VkPhysicalDevice g
 AllyAllocationResult ally_output_allocate_unsubmitted(const AllyOutputDispatch *d,
     const AllyOutputEvidence *e,uint64_t current_epoch,uint64_t current_feedback,
     uint32_t width,uint32_t height,AllyDedicatedOutput *out);
+
+/* Additional trusted actual logical-device creation evidence. The function
+   pointer must belong to the same instance and physical device. This is not
+   inferred from the physical feature or passed as an untrusted CLI flag. */
+typedef struct {
+    PFN_vkGetPhysicalDeviceFeatures get_features;
+    VkBool32 shader_write_without_format_enabled;
+} AllyRifeOutputFeatures;
+/* Read-only exact modifier feature2 gate, not logical enablement, device
+   identity, feedback authority or allocation permission. Vulkan 1.3 only. */
+int ally_output_rife_feature_preflight(const AllyOutputDispatch *d,
+    PFN_vkGetPhysicalDeviceFeatures get_features,VkPhysicalDevice physical,
+    int modifier_extensions_advertised);
+/* Explicit opt-in; the ordinary allocator never requires this feature.
+   Same current owner/device/feedback/extent/cleanup rules as ordinary. */
+AllyAllocationResult ally_output_allocate_rife_unsubmitted(const AllyOutputDispatch *d,
+    const AllyOutputEvidence *e,const AllyRifeOutputFeatures *rife,uint64_t current_epoch,
+    uint64_t current_feedback,uint32_t width,uint32_t height,AllyDedicatedOutput *out);
 
 /* Sole owner, never submitted nor attached. Do NOT call after GPU or host
    handoff unless separate retirement has been proved by the real owner.

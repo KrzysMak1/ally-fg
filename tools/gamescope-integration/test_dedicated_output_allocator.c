@@ -29,7 +29,8 @@ static VKAPI_ATTR void VKAPI_CALL properties(VkPhysicalDevice p,VkPhysicalDevice
 {
     assert(p==gpu);
     props->properties.deviceType=fault==2?VK_PHYSICAL_DEVICE_TYPE_CPU:VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-    props->properties.apiVersion=VK_API_VERSION_1_3;
+    props->properties.apiVersion=fault==28?VK_API_VERSION_1_2:VK_API_VERSION_1_3;
+    if(!props->pNext)return;
     VkPhysicalDeviceIDProperties *id=props->pNext;
     assert(id->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES);
     memset(id->deviceUUID,9,VK_UUID_SIZE);
@@ -125,6 +126,43 @@ static VKAPI_ATTR VkResult VKAPI_CALL get_fd(VkDevice d,const VkMemoryGetFdInfoK
     export_fd=memfd_create("neutral-vulkan-export-fault",0);assert(export_fd>=0);
     assert(ftruncate(export_fd,fault==18?32:64)==0&&pwrite(export_fd,"X",1,0)==1);*out=export_fd;return VK_SUCCESS;
 }
+#ifndef ALLY_ALLOCATOR_TEST_FIXTURE_ONLY
+static int rife_fault,rife_query_calls;
+static VKAPI_ATTR void VKAPI_CALL rife_features(VkPhysicalDevice p,VkPhysicalDeviceFeatures *out)
+{assert(p==gpu);out->shaderStorageImageWriteWithoutFormat=rife_fault==1?VK_FALSE:VK_TRUE;}
+static VKAPI_ATTR void VKAPI_CALL rife_formats(VkPhysicalDevice p,VkFormat format,VkFormatProperties2 *props)
+{
+    const VkBaseOutStructure *next=props->pNext;
+    if(next->sType==VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT){formats(p,format,props);return;}
+    assert(p==gpu&&format==VK_FORMAT_B8G8R8A8_UNORM);
+    VkFormatProperties3 *p3=props->pNext;
+    assert(p3->sType==VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3);
+    /* Aggregate optimal support must never substitute for exact modifier. */
+    p3->optimalTilingFeatures=VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
+    VkDrmFormatModifierPropertiesList2EXT *list=p3->pNext;
+    assert(list->sType==VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT&&!list->pNext);
+    ++rife_query_calls;
+    uint32_t first=rife_fault==2?129:rife_fault==3?0:
+        (rife_fault==4||rife_fault==13)?2:(rife_fault>=14&&rife_fault<=16)?128:1;
+    if(!list->pDrmFormatModifierProperties){list->drmFormatModifierCount=first;return;}
+    /* Vulkan reports the number of entries written, limited by the actual
+       input capacity. Growing lists must not hide a new duplicate. */
+    uint32_t actual=rife_fault==8?0:rife_fault==12?2:rife_fault==13?1:
+        rife_fault==14?129:rife_fault==15?127:first;
+    uint32_t capacity=list->drmFormatModifierCount;
+    uint32_t count=actual<capacity?actual:capacity;
+    for(uint32_t n=0;n<count;++n)list->pDrmFormatModifierProperties[n]=(VkDrmFormatModifierProperties2EXT){
+        .drmFormatModifier=rife_fault==5?1:
+            (rife_fault==4||(rife_fault==12&&n==1)||(rife_fault==14&&n==128))?0:n,
+        .drmFormatModifierPlaneCount=rife_fault==6?2:1,
+        .drmFormatModifierTilingFeatures=VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT|VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT|
+            VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT|(rife_fault==7?0:VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT)};
+    list->drmFormatModifierCount=count;
+    if(rife_fault==9)list->pDrmFormatModifierProperties[0].drmFormatModifierTilingFeatures&=~VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT;
+    if(rife_fault==10)list->pDrmFormatModifierProperties[0].drmFormatModifierTilingFeatures&=~VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT;
+    if(rife_fault==11)list->pDrmFormatModifierProperties[0].drmFormatModifierTilingFeatures&=~VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
+}
+#endif
 static AllyOutputDispatch dispatch={
     enum_ext,properties,formats,query_image,memory_props,
     create_image,destroy_image,actual_modifier,requirements,allocate,free_mem,bind,layout,create_view,destroy_view,get_fd
@@ -188,6 +226,38 @@ int main(void)
     evidence.enabled_external_extensions=7;out.fd=10;
     assert(ally_output_allocate_unsubmitted(&dispatch,&evidence,11,22,4,4,&out)==ALLY_ALLOC_ARGUMENT_HOLD);
     assert(!creates);
+    /* Explicit RIFE opt-in: ordinary allocation remains unchanged even
+       when exact formatless capability is absent; RIFE never allocates. */
+    evidence.enabled_external_extensions=7;out=ALLY_DEDICATED_OUTPUT_EMPTY;
+    AllyOutputDispatch rife_dispatch=dispatch;rife_dispatch.formats=rife_formats;
+    AllyRifeOutputFeatures extra={.get_features=rife_features,.shader_write_without_format_enabled=VK_TRUE};
+    for(rife_fault=0;rife_fault<=16;++rife_fault){
+        creates=images=memory=views=export_calls=stage=rife_query_calls=0;export_fd=-1;
+        AllyAllocationResult res=ally_output_allocate_rife_unsubmitted(&rife_dispatch,&evidence,&extra,11,22,4,4,&out);
+        if(!rife_fault||rife_fault==16){assert(res==ALLY_ALLOCATED_UNSUBMITTED&&creates==1&&rife_query_calls==2);assert(ally_output_destroy_unsubmitted(&rife_dispatch,&out));}
+        else{assert(res==ALLY_ALLOC_RIFE_FEATURE_HOLD&&!creates&&!export_calls&&!out.image);}
+        assert(!images&&!memory&&!views&&out.fd==-1);
+    }
+    rife_fault=7;creates=rife_query_calls=0;
+    assert(ally_output_allocate_unsubmitted(&rife_dispatch,&evidence,11,22,4,4,&out)==ALLY_ALLOCATED_UNSUBMITTED);
+    assert(creates==1&&!rife_query_calls);assert(ally_output_destroy_unsubmitted(&rife_dispatch,&out));
+    creates=rife_query_calls=export_calls=0;rife_fault=0;
+    extra.shader_write_without_format_enabled=VK_FALSE;
+    assert(ally_output_allocate_rife_unsubmitted(&rife_dispatch,&evidence,&extra,11,22,4,4,&out)==ALLY_ALLOC_RIFE_FEATURE_HOLD);
+    extra.shader_write_without_format_enabled=VK_TRUE;
+    assert(ally_output_allocate_rife_unsubmitted(&rife_dispatch,&evidence,NULL,11,22,4,4,&out)==ALLY_ALLOC_RIFE_FEATURE_HOLD);
+    extra.get_features=NULL;
+    assert(ally_output_allocate_rife_unsubmitted(&rife_dispatch,&evidence,&extra,11,22,4,4,&out)==ALLY_ALLOC_RIFE_FEATURE_HOLD);
+    extra.get_features=rife_features;evidence.logical_api_version=VK_API_VERSION_1_2;
+    assert(ally_output_allocate_rife_unsubmitted(&rife_dispatch,&evidence,&extra,11,22,4,4,&out)==ALLY_ALLOC_RIFE_FEATURE_HOLD);
+    evidence.logical_api_version=VK_API_VERSION_1_3;
+    fault=28;
+    assert(ally_output_allocate_rife_unsubmitted(&rife_dispatch,&evidence,&extra,11,22,4,4,&out)==ALLY_ALLOC_RIFE_FEATURE_HOLD);
+    fault=0;
+    assert(!ally_output_rife_feature_preflight(&rife_dispatch,rife_features,gpu,0));
+    assert(!ally_output_rife_feature_preflight(&rife_dispatch,NULL,gpu,1));
+    assert(ally_output_allocate_rife_unsubmitted(&rife_dispatch,&evidence,&extra,11,23,4,4,&out)==ALLY_ALLOC_EVIDENCE_HOLD);
+    assert(!creates&&!rife_query_calls&&!export_calls&&out.fd==-1);
 }
 
 #endif

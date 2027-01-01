@@ -114,3 +114,46 @@ compiles under strict C++23, allowing a future C++ control adapter.
 The actual cloud preflight retains HOLD and makes no GPU resource call.
 
 The inactive coordinator that binds this allocation to the exact asynchronous import and future pool registration is documented in [DEDICATED-IMPORT-COORDINATOR.md](DEDICATED-IMPORT-COORDINATOR.md). It does not activate allocation, GPU recording or presentation in Gamescope.
+
+## Explicit formatless RIFE variant (inactive)
+
+The caller-owned RIFE compute shader requires the additional logical
+`shaderStorageImageWriteWithoutFormat` enable and exact
+`VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT` for the actual
+BGRA8 image tiling. The existing ordinary allocator's 32-bit modifier
+features cannot prove this. `ally_output_allocate_rife_unsubmitted` is
+an explicit separate opt-in; `ally_output_allocate_unsubmitted` retains
+its existing behavior, usage, format and source call sites.
+
+The RIFE entry first retains the complete ordinary device identity,
+current epoch/feedback, exact linear modifier and external-memory
+preflight. It then requires the trusted owner-provided **actual enabled**
+logical feature, negotiated Vulkan >=1.3, the same owner's physical
+feature query dispatch, a physical integrated/discrete GPU with API
+>=1.3, and actual `VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat`.
+The bounded exact BGRA8 `VkFormatProperties2` query chains
+`VkFormatProperties3` and `VkDrmFormatModifierPropertiesList2EXT`; only a
+unique explicit modifier 0, plane count 1, with all four `FormatFeatureFlags2`
+(STORAGE_IMAGE, TRANSFER_SRC, SAMPLED_IMAGE and STORAGE_WRITE_WITHOUT_FORMAT)
+qualifies. Aggregate optimal format features or another modifier cannot
+substitute. The second query supplies a fixed 129-entry capacity (one beyond the
+128-entry admitted maximum), so growth cannot hide behind truncation to
+the previous count. Duplicate/missing/unstable count entries are rejected before
+any image creation/export. The ordinary allocator's existing identical
+resource/cleanup implementation is used only after the additional gate.
+No format or usage is widened, and no stock caller or existing import
+coordinator is switched to this variant. A future adapter must opt in and
+still recheck the actual target and current receipt/ownership before
+recording/submission as required by the external RIFE recorder.
+
+The standalone read-only `ally_output_rife_feature_preflight` cannot prove
+logical enablement/device association/host feedback by itself. The actual
+CPU-only software probe prints `generated_output_rife_formatless_linear=hold`
+and `generated_output_rife_allocation_ready=false`; no resource calls.
+The strict mock PFN fixture tests 17 feature/mapper cases (including exact
+modifier feature loss while aggregate optimal advertises formatless write,
+duplicates, wrong plane, growth/shrink at small and 128-entry counts,
+and stable 128-entry admission), unenabled/missing physical
+feature dispatch, effective/physical API <1.3 and stale feedback. Ordinary
+allocation still succeeds without the extra feature query. No actual DRM
+allocation, import, rendering or hardware qualification takes place.

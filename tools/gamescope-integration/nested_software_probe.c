@@ -84,11 +84,16 @@ int main(int argc,char **argv)
         vkGetPhysicalDeviceImageFormatProperties2,1920,1080,output_ext);
     printf("generated_output_1920x1080_linear_argb_query=%s\n",ally_output_result_name(output));
     const AllyOutputDispatch physical_query={
-        .enumerate_extensions=vkEnumerateDeviceExtensionProperties,.properties=vkGetPhysicalDeviceProperties2};
+        .enumerate_extensions=vkEnumerateDeviceExtensionProperties,.properties=vkGetPhysicalDeviceProperties2,
+        .formats=vkGetPhysicalDeviceFormatProperties2};
     uint8_t device_uuid[VK_UUID_SIZE];AllyDrmNode primary,render;int has_primary;
     printf("generated_output_physical_identity=%s\n",
         ally_output_physical_identity(&physical_query,gpu,device_uuid,&primary,&has_primary,&render)
         ?"query-only":"hold");
+    printf("generated_output_rife_formatless_linear=%s\n",
+        ally_output_rife_feature_preflight(&physical_query,vkGetPhysicalDeviceFeatures,gpu,output_ext)
+        ?"query-only":"hold");
+    puts("generated_output_rife_allocation_ready=false");
     puts("generated_output_host_device_proven=false\ngenerated_output_allocation_ready=false");
     VkPhysicalDeviceDrmPropertiesEXT drm={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
     if(has_ext(ext,count,VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)){

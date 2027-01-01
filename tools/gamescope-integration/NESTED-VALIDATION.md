@@ -157,3 +157,8 @@ test buffers would need to validate lifetime/recommits/identity and
 frame deadlines before handing any pixels to a mandatory real NPU.
 
 Dedicated generated allocation is still HOLD; the exact read-only query and stock import blockers are documented in [GENERATED-OUTPUT-ALLOCATION.md](GENERATED-OUTPUT-ALLOCATION.md).
+
+The read-only RIFE-specific extra allocator gate also emits
+`generated_output_rife_formatless_linear=hold` and
+`generated_output_rife_allocation_ready=false` on the CPU-only probe.
+This is not a GPU dispatch or a device/logical-feature admission.

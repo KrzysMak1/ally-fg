@@ -88,6 +88,8 @@ jobs:
           cat "$RUNNER_TEMP/nested-software.log"
           test "$result" -eq 3
           grep -Fx 'generated_output_physical_identity=hold' "$RUNNER_TEMP/nested-software.log"
+          grep -Fx 'generated_output_rife_formatless_linear=hold' "$RUNNER_TEMP/nested-software.log"
+          grep -Fx 'generated_output_rife_allocation_ready=false' "$RUNNER_TEMP/nested-software.log"
           grep -Fx 'generated_output_allocation_ready=false' "$RUNNER_TEMP/nested-software.log"
           grep -Fx 'generated_output_host_device_proven=false' "$RUNNER_TEMP/nested-software.log"
           grep -Fx 'nested_runtime_ready=false' "$RUNNER_TEMP/nested-software.log"

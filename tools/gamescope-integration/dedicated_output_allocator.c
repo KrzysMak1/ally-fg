@@ -74,8 +74,51 @@ int ally_output_destroy_unsubmitted(const AllyOutputDispatch *d,AllyDedicatedOut
        !out->raw_view||out->fd<0)return 0;
     cleanup(d,out);return 1;
 }
-AllyAllocationResult ally_output_allocate_unsubmitted(const AllyOutputDispatch *d,
-    const AllyOutputEvidence *e,uint64_t current_epoch,uint64_t current_feedback,
+int ally_output_rife_feature_preflight(const AllyOutputDispatch *d,
+    PFN_vkGetPhysicalDeviceFeatures get_features,VkPhysicalDevice physical,
+    int modifier_extensions_advertised)
+{
+    if(!d||!d->properties||!d->formats||!get_features||!physical||!modifier_extensions_advertised)
+        return 0;
+    VkPhysicalDeviceProperties2 properties={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    d->properties(physical,&properties);
+    if(properties.properties.apiVersion<VK_API_VERSION_1_3||
+       (properties.properties.deviceType!=VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU&&
+        properties.properties.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU))return 0;
+    VkPhysicalDeviceFeatures features={0};get_features(physical,&features);
+    if(features.shaderStorageImageWriteWithoutFormat!=VK_TRUE)return 0;
+    VkDrmFormatModifierPropertiesList2EXT list={.sType=VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT};
+    VkFormatProperties3 p3={.sType=VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,.pNext=&list};
+    VkFormatProperties2 p2={.sType=VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,.pNext=&p3};
+    d->formats(physical,VK_FORMAT_B8G8R8A8_UNORM,&p2);
+    uint32_t count=list.drmFormatModifierCount;
+    VkDrmFormatModifierProperties2EXT entries[129]={0};
+    if(!count||count>128)return 0;
+    /* The second query reports the number written, not the full count if
+       its capacity truncates growth. Always provide one sentinel beyond
+       the admitted maximum, then require exactly the first count. */
+    list.drmFormatModifierCount=129;
+    list.pDrmFormatModifierProperties=entries;
+    d->formats(physical,VK_FORMAT_B8G8R8A8_UNORM,&p2);
+    if(list.drmFormatModifierCount!=count)return 0;
+    const VkFormatFeatureFlags2 required=VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT|
+        VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT|
+        VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
+    unsigned matches=0;
+    for(uint32_t n=0;n<count;++n){
+        const VkDrmFormatModifierProperties2EXT *entry=&entries[n];
+        if(entry->drmFormatModifier!=0)continue;
+        ++matches;
+        if(entry->drmFormatModifierPlaneCount!=1||
+           (entry->drmFormatModifierTilingFeatures&required)!=required)return 0;
+    }
+    /* Neither p3.optimalTilingFeatures nor another modifier is authority
+       for explicit linear modifier 0, even when the ordinary query passed. */
+    return matches==1;
+}
+static AllyAllocationResult allocate_impl(const AllyOutputDispatch *d,
+    const AllyOutputEvidence *e,const AllyRifeOutputFeatures *rife,int require_rife,
+    uint64_t current_epoch,uint64_t current_feedback,
     uint32_t width,uint32_t height,AllyDedicatedOutput *out)
 {
     if(!complete_dispatch(d)||!empty(out)||!width||!height||width>4096||height>4096)
@@ -95,6 +138,10 @@ AllyAllocationResult ally_output_allocate_unsubmitted(const AllyOutputDispatch *
         return ALLY_ALLOC_EVIDENCE_HOLD;
     if(ally_output_preflight(e->physical,d->formats,d->query_image,width,height,1)!=ALLY_OUTPUT_QUERY_ONLY)
         return ALLY_ALLOC_QUERY_HOLD;
+    if(require_rife&&(!rife||!rife->get_features||rife->shader_write_without_format_enabled!=VK_TRUE||
+       e->logical_api_version<VK_API_VERSION_1_3||
+       !ally_output_rife_feature_preflight(d,rife->get_features,e->physical,1)))
+        return ALLY_ALLOC_RIFE_FEATURE_HOLD;
 
     AllyDedicatedOutput x=ALLY_DEDICATED_OUTPUT_EMPTY;
     x.device=e->logical;x.width=width;x.height=height;x.connection_epoch=current_epoch;x.feedback_serial=current_feedback;
@@ -182,4 +229,17 @@ AllyAllocationResult ally_output_allocate_unsubmitted(const AllyOutputDispatch *
     *out=x;return ALLY_ALLOCATED_UNSUBMITTED;
 fail:
     cleanup(d,&x);return result;
+}
+
+AllyAllocationResult ally_output_allocate_unsubmitted(const AllyOutputDispatch *d,
+    const AllyOutputEvidence *e,uint64_t current_epoch,uint64_t current_feedback,
+    uint32_t width,uint32_t height,AllyDedicatedOutput *out)
+{
+    return allocate_impl(d,e,NULL,0,current_epoch,current_feedback,width,height,out);
+}
+AllyAllocationResult ally_output_allocate_rife_unsubmitted(const AllyOutputDispatch *d,
+    const AllyOutputEvidence *e,const AllyRifeOutputFeatures *rife,uint64_t current_epoch,
+    uint64_t current_feedback,uint32_t width,uint32_t height,AllyDedicatedOutput *out)
+{
+    return allocate_impl(d,e,rife,1,current_epoch,current_feedback,width,height,out);
 }
