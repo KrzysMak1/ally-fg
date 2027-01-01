@@ -4,7 +4,6 @@ import json
 import os
 import secrets
 import stat
-import threading
 
 from main import (DIAGNOSTIC, DIAGNOSTIC_MAX_BYTES, DIAGNOSTIC_PHASES, FD_FLAGS,
                   SETTINGS, LOCK, diagnostic_clock, diagnostic_validate)
@@ -31,7 +30,7 @@ class OwnerDiagnosticPublisher:
     """
     def __init__(self, boundary):
         if (type(boundary) is not SelectionBoundary or os.getuid() == 0 or
-                os.getuid() != os.geteuid() or threading.get_ident() != boundary.owner):
+                os.getuid() != os.geteuid() or not boundary.owns_current_thread()):
             raise ValueError("exact normal-user serialized selection boundary required")
         self.boundary = boundary
         self.last = None
@@ -58,6 +57,8 @@ class OwnerDiagnosticPublisher:
         return diagnostic_validate(record)
 
     def _write_under_boundary(self, stamp, phase):
+        if not self.boundary.owns_current_thread():
+            raise ValueError("wrong diagnostic owner")
         record = self._record(stamp, phase)
         owner = self.boundary
         reader = owner.reader
@@ -118,7 +119,7 @@ class OwnerDiagnosticPublisher:
         return True
 
     def publish(self, stamp, phase):
-        if (threading.get_ident() != self.boundary.owner or type(stamp) is not BoundaryStamp
+        if (not self.boundary.owns_current_thread() or type(stamp) is not BoundaryStamp
                 or type(phase) is not str or phase not in DIAGNOSTIC_PHASES):
             return False
         # Boundary.use requires the exact issued stamp object, rechecks
@@ -147,7 +148,7 @@ class OwnerDiagnosticPublisher:
         # Best effort only; if identity changed do not delete another
         # publication. A race cannot grant authority: backend always
         # returns HOLD and expires every record. No unrelated file removal.
-        if threading.get_ident() != self.boundary.owner:
+        if not self.boundary.owns_current_thread():
             return False
         published, self.last = self.last, None
         if published is None:

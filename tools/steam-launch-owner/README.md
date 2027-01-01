@@ -36,6 +36,16 @@ cannot supply an enduring game lease even if descendants keep running.
 ## Control owner contract
 
 `LaunchOwner` is single-owner control-thread state, **not render-thread**
+code. It is bound to the exact original process and thread lifetime:
+PID, Python and native thread IDs, retained Thread object and a private
+thread-local token must all still match before reading/mutating the lease,
+accepting a socket, changing master or closing/unlinking the endpoint.
+Numeric identifier reuse, a replacement Python thread or inherited
+fork child does not inherit authority. A wrong-owner registration does
+not consume its caller's socket. The original owner must revoke/close
+before leaving its thread; abandonment is HOLD, not permission for a
+new thread to reclaim resources or an existing endpoint. This is a
+trusted local serialization guard, not authentication of arbitrary Python
 code. It binds a pathname SOCK_SEQPACKET endpoint in a held directory FD;
 no network access, no abstract/global endpoint. The wire is one 16-byte
 little-endian `ALS1`, version 1, exact configured AppID and direct child PID

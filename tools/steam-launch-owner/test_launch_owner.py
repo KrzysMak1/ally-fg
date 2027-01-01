@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
+from unittest.mock import patch
+import launch_owner
 import unittest
 from pathlib import Path
 
@@ -103,6 +106,47 @@ class Tests(unittest.TestCase):
             self.assertIsNone(self.owner._accept_connected(r,time.monotonic()+1))
         self.assertEqual(self.owner.current_launch(),b)
 
+    def test_wrong_thread_has_no_lease_or_socket_effect(self):
+        p=self.child(2); sender,launch=self.register(p,123)
+        self.owner.set_master(True); candidate=self.owner.current_candidate()
+        s,r=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+        with s,r:
+            observed=[]
+            def foreign():
+                observed.extend([self.owner.current_launch(),self.owner.current_candidate(),
+                                 self.owner.is_current(candidate),self.owner.set_master(False),
+                                 self.owner.accept_next(),self.owner._accept_connected(r,time.monotonic()),
+                                 self.owner.close()])
+            thread=threading.Thread(target=foreign);thread.start();thread.join(2)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(observed,[None,None,False,False,None,None,False])
+            self.assertGreaterEqual(r.fileno(),0) # rejected caller retains borrowed socket
+        self.assertEqual(self.owner.current_launch(),launch)
+        self.assertTrue(self.owner.is_current(candidate))
+        self.assertFalse(self.owner.closed)
+
+    def test_owner_lifetime_not_numeric_id_or_inherited_pid(self):
+        abandoned=[]
+        def create():abandoned.append(LaunchOwner(None,session=31))
+        old=threading.Thread(target=create);old.start();old.join(2)
+        self.assertFalse(old.is_alive());owner=abandoned[0]
+        observed=[]
+        def reuse():
+            # Deliberately simulate all numeric IDs and Thread object reused;
+            # actual TLS token remains absent in the replacement thread.
+            token=owner._owner
+            with patch.object(launch_owner,"get_ident",return_value=token.ident), \
+                 patch.object(launch_owner,"get_native_id",return_value=token.native), \
+                 patch.object(launch_owner,"current_thread",return_value=token.thread):
+                observed.extend([owner.owns_current_thread(),owner.set_master(True),owner.close()])
+        new=threading.Thread(target=reuse);new.start();new.join(2)
+        self.assertFalse(new.is_alive());self.assertEqual(observed,[False,False,False])
+        self.assertFalse(owner.master);self.assertFalse(owner.closed)
+        with patch.object(launch_owner,"getpid",return_value=os.getpid()+1):
+            self.assertFalse(self.owner.owns_current_thread())
+            self.assertFalse(self.owner.set_master(True))
+            self.assertFalse(self.owner.close())
+        self.assertTrue(self.owner.owns_current_thread());self.assertFalse(self.owner.closed)
     def test_strict_appid_no_environment_inference(self):
         for value in ('0','769','01','-1',' 1','4294967296','１２３',''):
             with self.assertRaises(ValueError): candidate_appid(value)

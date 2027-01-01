@@ -67,6 +67,14 @@ exact live launcher candidate, disk revision and C++ source selection.
 Source loss or replacement changes the exact token and revokes before
 use. Only the exact object issued by this owner is accepted; stale or
 copied stamp, reentry or other-thread calls cannot invoke the action.
+The boundary accepts only the launcher's exact original owner lifetime
+(PID, Python/native thread IDs, retained Thread object and private TLS token),
+not a reused numeric identifier. It shares that exact guard with the
+status publisher; foreign or inherited owners cannot read/use a stamp,
+revoke/close the boundary or publish/invalidate another owner's report.
+Wrong-owner refusal does not mutate the current legitimate owner's state
+or unlink any file. Explicit retirement on the original thread is required;
+no automatic ownership transfer or recovery of an abandoned owner.
 
 `use` keeps the shared lock through the bounded synchronous callback and
 post-check, so a cooperating writer cannot change prefs within that

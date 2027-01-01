@@ -3,6 +3,7 @@ import argparse
 import array
 from dataclasses import dataclass
 import os
+from os import getpid
 from pathlib import Path
 import secrets
 import select
@@ -12,6 +13,7 @@ import struct
 import subprocess
 import sys
 import time
+from threading import get_ident, get_native_id, current_thread, local
 
 MAX_U64 = (1 << 64) - 1
 MAX_U32 = (1 << 32) - 1
@@ -166,12 +168,33 @@ class Candidate:
     revision: int  # never reuse an old candidate after master revoke
 
 
+class OwnerThreadIdentity:
+    """Nontransferable same-process Python owner lifetime, not authentication."""
+    def __init__(self):
+        self.pid = getpid()
+        self.ident = get_ident()
+        self.native = get_native_id()
+        self.thread = current_thread()
+        self._token = object()
+        self._local = local()
+        self._local.token = self._token
+
+    def current(self):
+        # Numeric IDs (even native IDs) can be reused. A retained Thread
+        # object and this thread's local token cannot be inherited by a
+        # new Python thread. A fork also fails the process ID check.
+        return (getpid() == self.pid and get_ident() == self.ident and
+                get_native_id() == self.native and current_thread() is self.thread and
+                getattr(self._local, "token", None) is self._token)
+
+
 class LaunchOwner:
     """One exclusive control thread; polling must precede every admission boundary."""
     def __init__(self, path, session=None):
         if session is None: session = secrets.randbelow(MAX_U64 - 1) + 1
         if type(session) is not int or not 1 <= session < MAX_U64:
             raise ValueError('invalid owner session')
+        self._owner = OwnerThreadIdentity()
         self.session = session
         self.epoch = self.revision = 0
         self.seen_children = set()
@@ -196,13 +219,18 @@ class LaunchOwner:
             self.close()
             raise
 
+    def owns_current_thread(self):
+        return self._owner.current()
+
     def _drop(self):
+        if not self.owns_current_thread(): return False
         if self.lease is not None:
             _launch, conn, childfd, peerfd = self.lease
             self.lease = None
             conn.close(); os.close(childfd); os.close(peerfd)
 
     def close(self):
+        if not self.owns_current_thread(): return False
         self.closed = True
         self._drop()
         if self.listener is not None:
@@ -218,6 +246,7 @@ class LaunchOwner:
                 os.close(self.directory); self.directory = None
 
     def current_launch(self):
+        if not self.owns_current_thread(): return None
         if self.lease is None: return None
         launch, conn, childfd, peerfd = self.lease
         if not quiet_alive(conn.fileno(), childfd, peerfd):
@@ -225,6 +254,7 @@ class LaunchOwner:
         return launch
 
     def set_master(self, enabled):
+        if not self.owns_current_thread(): return False
         if type(enabled) is not bool: raise ValueError('boolean master required')
         if self.closed or self.master == enabled: return
         self.master = False
@@ -243,6 +273,7 @@ class LaunchOwner:
 
     def accept_next(self, timeout=0.0):
         """Bounded one candidate; control thread only. No render-thread blocking."""
+        if not self.owns_current_thread(): return None
         if type(timeout) not in (int, float) or not 0 <= timeout <= MAX_WAIT:
             raise ValueError('registration wait out of range')
         if self.listener is None: return None
@@ -257,6 +288,9 @@ class LaunchOwner:
 
     def _accept_connected(self, conn, end):
         """Consume one owner-accepted socket (private socketpair fixture uses same path)."""
+        # A foreign caller retains its socket; never consume/close it or
+        # alter either owner's descriptor state on this refusal.
+        if not self.owns_current_thread(): return None
         peerfd = None; received = []
         try:
             if (self.closed or conn.family != socket.AF_UNIX or

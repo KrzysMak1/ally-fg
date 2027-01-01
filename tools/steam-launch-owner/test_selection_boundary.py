@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
+import launch_owner
 import unittest
 import json
 from unittest.mock import patch
@@ -207,6 +209,39 @@ class BoundaryTests(unittest.TestCase):
             self.assertFalse(publisher.publish(stamp,"presentation_review"))
         self.assertFalse(path.exists())
         self.assertIsNone(self.store.get_status(42)["owner_diagnostic"])
+    @patch("main.time_namespace_identity",return_value=(17,111,0,0))
+    def test_foreign_reused_identity_cannot_use_boundary_or_status(self,_clock):
+        stamp=self.enabled()
+        publisher=OwnerDiagnosticPublisher(self.boundary)
+        self.addCleanup(publisher.invalidate)
+        path=Path(self.temp.name)/PRIVATE/DIAGNOSTIC
+        self.assertTrue(publisher.publish(stamp,"source_selection"))
+        saved=path.read_bytes()
+        observed=[]
+        def foreign():
+            token=self.launch._owner
+            with patch.object(launch_owner,"get_ident",return_value=token.ident), \
+                 patch.object(launch_owner,"get_native_id",return_value=token.native), \
+                 patch.object(launch_owner,"current_thread",return_value=token.thread):
+                observed.extend([self.boundary.snapshot(),self.boundary.use(stamp,self.use),
+                                 self.boundary.close(),publisher.publish(stamp,"npu_admission"),
+                                 publisher.invalidate()])
+                try:OwnerDiagnosticPublisher(self.boundary)
+                except ValueError:observed.append("publisher refused")
+                try:SelectionBoundary(self.launch,self.reader,self.port)
+                except ValueError:observed.append("boundary refused")
+        thread=threading.Thread(target=foreign);thread.start();thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(observed,[None,False,False,False,False,"publisher refused","boundary refused"])
+        with patch.object(launch_owner,"getpid",return_value=os.getpid()+1):
+            self.assertIsNone(self.boundary.snapshot())
+            self.assertFalse(self.boundary.use(stamp,self.use))
+            self.assertFalse(self.boundary.close())
+            self.assertFalse(publisher.invalidate())
+        self.assertEqual(path.read_bytes(),saved)
+        self.assertEqual(self.calls,0);self.assertFalse(self.boundary.closed)
+        self.assertTrue(self.boundary.use(stamp,self.use));self.assertEqual(self.calls,1)
+        self.assertTrue(publisher.invalidate());self.assertFalse(path.exists())
     def test_master_off_and_replaced_source(self):
         stamp=self.enabled();self.assertTrue(self.port.observe(42,surface=99));self.assertFalse(self.boundary.use(stamp,self.use));self.assertEqual(self.calls,0)
         self.assertIsNone(self.boundary.snapshot());self.port.observe(42,surface=99);new=self.boundary.snapshot();self.assertIsNotNone(new)
