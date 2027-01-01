@@ -44,6 +44,24 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/header.c \
 /tmp/afgp-header
 ```
 
+On Linux the additional `actual_ffi_cpp_host_policy_bridge` unit test
+compiles a small C++20 shared fixture with `-fno-exceptions` and loads
+it only from Rust's `#[cfg(test)]` module, using the actual
+`ally_afgp_submit` / `ally_afgp_poll` C ABI function pointers and the
+existing neutral normal/slow Python mock child. No test-only create
+function, exported mock symbol, production build dependency or
+alternative inference backend is added. Compiler and Python3 must be
+available to run these tests. Test output is created in an exclusively
+claimed private directory; collisions are refused and cleanup removes
+only the known output and empty directory. The C++ fixture owns synthetic BGRA buffers
+and passes real ABI completions into the existing HostClockAdmission
+and PairGate policies: exact nonadjacent pairs, static-anchor mismatch,
+clock conflicts, NPU gate false, generation cancel, deadline expiry,
+one-shot use and last-real identity. The positive policy branch uses
+explicitly synthetic evidence, not actual verified NPU execution;
+the test does not implement a production lookahead scheduler, real
+presentation or model. It never uses a compositor or physical device.
+
 Rust ABI transfer tests instantiate the existing test-only mock internally,
 not via production create. The C fixture checks actual layout/linking and
 invalid/no-model-read path. No physical NPU or Gamescope test is claimed.

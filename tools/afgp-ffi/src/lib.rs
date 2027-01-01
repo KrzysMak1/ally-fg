@@ -327,3 +327,7 @@ mod tests {
         assert_eq!(unsafe { ally_afgp_stop(h) }, OK);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/host_bridge/mod.rs"]
+mod host_bridge;
