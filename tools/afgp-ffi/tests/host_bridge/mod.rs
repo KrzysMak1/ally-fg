@@ -67,8 +67,7 @@ fn neutral_handle(mode: &str) -> Box<Handle> {
     })
 }
 
-#[test]
-fn actual_ffi_cpp_host_policy_bridge() {
+fn run_cpp_fixture(source: &str, symbol: &std::ffi::CStr) {
     // Only the test process compiles/loads this fixture. No build.rs, no
     // production mock symbol, no alternative runtime provider/model.
     let temp = Temp::new().expect("claim private test fixture directory");
@@ -85,7 +84,7 @@ fn actual_ffi_cpp_host_policy_bridge() {
             "-pedantic",
             "-fno-exceptions",
             "-ffast-math",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/host_bridge.cpp"),
+            source,
             "-o",
         ])
         .arg(&shared)
@@ -98,7 +97,7 @@ fn actual_ffi_cpp_host_policy_bridge() {
     let raw = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     assert!(!raw.is_null(), "load test-only host fixture");
     let library = Library(raw);
-    let symbol = unsafe { libc::dlsym(library.0, c"run_host_bridge".as_ptr()) };
+    let symbol = unsafe { libc::dlsym(library.0, symbol.as_ptr()) };
     assert!(!symbol.is_null(), "resolve only test-only host entry");
     let run: TestFn = unsafe { std::mem::transmute(symbol) };
     let normal = neutral_handle("normal");
@@ -114,6 +113,22 @@ fn actual_ffi_cpp_host_policy_bridge() {
     assert_eq!(stop_normal, OK);
     assert_eq!(stop_slow, OK);
     assert_eq!(result, 0, "C++ fixture assertion line");
+}
+
+#[test]
+fn actual_ffi_cpp_host_policy_bridge() {
+    run_cpp_fixture(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/host_bridge.cpp"),
+        c"run_host_bridge",
+    );
+}
+
+#[test]
+fn actual_owned_snapshot_adapter_bridge() {
+    run_cpp_fixture(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/owned_adapter.cpp"),
+        c"run_owned_adapter",
+    );
 }
 
 #[test]

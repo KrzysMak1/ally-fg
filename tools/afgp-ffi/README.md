@@ -62,6 +62,15 @@ explicitly synthetic evidence, not actual verified NPU execution;
 the test does not implement a production lookahead scheduler, real
 presentation or model. It never uses a compositor or physical device.
 
+The separate `actual_owned_snapshot_adapter_bridge` unit test exercises
+the standalone [completed-slot adapter](../gamescope-integration/OWNED-AFGP-ADAPTER.md)
+using the real async C ABI with the same trusted neutral mock child.
+A controlled call-recording fixture additionally verifies immutable
+copy ownership across slot reclaim, replacement on BUSY, bounded
+latest result and deadline/lifecycle rejection. No stock compositor
+patch includes or activates this adapter, and synthetic evidence IDs
+are not hardware qualification.
+
 Rust ABI transfer tests instantiate the existing test-only mock internally,
 not via production create. The C fixture checks actual layout/linking and
 invalid/no-model-read path. No physical NPU or Gamescope test is claimed.
