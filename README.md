@@ -79,6 +79,15 @@ Two NPU-only paths are being developed. The original DualPyr model remains the p
 
 The [native Rust Vulkan compositor](tools/vulkan-native/README.md) accepts external motion/logit data and executes the original shader passes at native source extents up to 1920 × 1080. The [RIFE compositor](tools/rife-renderer/README.md) implements its distinct aligned-corner flow/mask contract. The [AFGP NPU worker](tools/npu-preflight/WORKER.md) and [Rust IPC client](tools/afgp-client/README.md) connect the original model pipeline with a local, bounded, fail-closed protocol. Controlled software Vulkan tests matched 4,423,680 pixels exactly across 12 draw/readback cases. This validates rendering, **not motion inference**.
 
+### Physical XDNA qualification (required)
+
+Two explicit device-side qualification commands are provided:
+
+- [Original DualPyr XDNA qualifier](tools/npu-preflight/QUALIFY.md) warms the three trusted Linux contexts, runs the actual original host pipeline, checks VitisAI graph assignment and brackets the workload with process-specific XRT command counters.
+- [Portable RIFE XDNA qualifier](tools/xdna-hardware-evidence/QUALIFY-RIFE.md) admits the pinned exported model with the AMD BF16 compiler report and strict per-run VitisAI evidence; the same session stays alive across counter snapshots.
+
+The [hardware counter collector](tools/xdna-hardware-evidence/README.md) correlates a PCI device, process, context and workload interval. Counter activity and provider labels alone are not complete hardware attestation or proof of zero provider-internal CPU work. No physical XDNA run has been verified yet. Keep generated frames disabled in the gaming path unless the actual hardware evidence and quality/latency checks are qualified.
+
 ### NPU and model compatibility
 
 The [CachyOS XDNA runtime guide and preflight](tools/xdna-cachyos-runtime/README.md) checks host driver/device identity, permissions and XRT, and optionally prepares a user-local environment from trusted vendor wheels without fetching packages. This is not a verified installation on the Ally.
