@@ -66,3 +66,26 @@ untouched output. No CPU work represents inference. This is diagnostic only;
 real imported DMA-BUF UNORM view compatibility, explicit synchronization,
 hardware format/modifier support, per-frame deadlines, GPU→NPU transfer,
 actual XDNA model execution and end-to-end frame pacing remain unqualified.
+
+### Ordinary caller-owned native + reduced co-copy (CPU Vulkan only)
+
+Compile the same synthetic fixture with `-DALLY_RIFE_COCOPY` and set
+`ALLY_RIFE_COCOPY_FIXTURE` to that executable, along with the exact existing
+RIFE input SPIR-V path. The default fixture remains tensor-only. Co-copy
+requires a CPU Vulkan physical device (Lavapipe), adds transfer source usage
+to the ordinary caller-owned optimal image, uploads synthetic BGRA bytes,
+then transitions GENERAL for both transfer read and compute shader read.
+It records native packed copy and exact 24×16 RIFE dispatch in one command,
+with two host buffer barriers (transfer/compute write→host read). After the
+actual fence and command pool reset it compares byte-exact native BGRA and
+FP32 CPU `midpoint.prepare` reference, including varying alpha. Fixture
+stdout is synthetic native bytes followed by the fixed FP32 tensor, and
+never real capture. Enable `VK_LAYER_KHRONOS_validation` plus
+`VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT` in the test.
+
+This qualification is for an ordinary uploaded local image only. It does
+not exercise FOREIGN ownership, imported acquire/release semaphores,
+source lease or pre-handoff/backend reservation, stock Gamescope, physical
+GPU/XDNA or external model; the actual early private compound owner remains
+inactive. The fixture uses a bounded fence wait solely to verify its own
+software result, not a live scheduling mechanism.

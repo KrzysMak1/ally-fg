@@ -53,6 +53,9 @@ int main(int argc,char **argv){
     VkPhysicalDevice physical[64];VkQueueFamilyProperties families[64];
     VkImage image=VK_NULL_HANDLE;VkDeviceMemory imem=VK_NULL_HANDLE;VkImageView view=VK_NULL_HANDLE;
     VkSampler sampler=VK_NULL_HANDLE;Buf src={0},dst={0};
+#ifdef ALLY_RIFE_COCOPY
+    Buf native={0};
+#endif
     VkDescriptorSetLayout dl=VK_NULL_HANDLE;VkDescriptorPool dp=VK_NULL_HANDLE;
     VkPipelineLayout pl=VK_NULL_HANDLE;VkShaderModule sm=VK_NULL_HANDLE;VkPipeline pipeline=VK_NULL_HANDLE;
     VkCommandPool cp=VK_NULL_HANDLE;VkFence fence=VK_NULL_HANDLE;
@@ -67,6 +70,10 @@ int main(int argc,char **argv){
         VkPhysicalDeviceProperties props;VkFormatProperties fp;
         vkGetPhysicalDeviceProperties(physical[i],&props);vkGetPhysicalDeviceFormatProperties(physical[i],fmt,&fp);
         VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+#ifdef ALLY_RIFE_COCOPY
+        needed|=VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+        if(props.deviceType!=VK_PHYSICAL_DEVICE_TYPE_CPU)continue;
+#endif
         if(props.apiVersion<VK_API_VERSION_1_1 || props.limits.maxImageDimension2D<w ||
            props.limits.maxImageDimension2D<h || props.limits.maxStorageBufferRange<BYTES ||
            (fp.optimalTilingFeatures&needed)!=needed)continue;
@@ -83,6 +90,9 @@ int main(int argc,char **argv){
     VK(vkCreateDevice(phys,&di,NULL,&dev));vkGetDeviceQueue(dev,family,0,&queue);
     MUST(buffer((VkDeviceSize)w*h*4,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,&src));
     MUST(buffer(BYTES,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,&dst));
+#ifdef ALLY_RIFE_COCOPY
+    MUST(buffer((VkDeviceSize)w*h*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,&native));
+#endif
     VK(vkMapMemory(dev,src.m,0,VK_WHOLE_SIZE,0,&p));
     for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)for(unsigned c=0;c<4;++c)
         ((uint8_t*)p)[4u*(y*w+x)+c]=sample(x,y,bgra&&c!=1&&c!=3?2-c:c,alpha);
@@ -94,6 +104,10 @@ int main(int argc,char **argv){
         .format=fmt,.extent={w,h,1},.mipLevels=1,.arrayLayers=1,.samples=VK_SAMPLE_COUNT_1_BIT,
         .tiling=VK_IMAGE_TILING_OPTIMAL,.usage=VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,
         .sharingMode=VK_SHARING_MODE_EXCLUSIVE,.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED};
+
+#ifdef ALLY_RIFE_COCOPY
+    ic.usage|=VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+#endif
     VK(vkCreateImage(dev,&ic,NULL,&image));VkMemoryRequirements rq;vkGetImageMemoryRequirements(dev,image,&rq);
     MUST(alloc(rq,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,&imem));VK(vkBindImageMemory(dev,image,imem,0));
     VkImageSubresourceRange range={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -111,6 +125,9 @@ int main(int argc,char **argv){
     VkDescriptorSet ds;VkDescriptorSetAllocateInfo da={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,.descriptorPool=dp,.descriptorSetCount=1,.pSetLayouts=&dl};
     VK(vkAllocateDescriptorSets(dev,&da,&ds));
     VkDescriptorImageInfo imageinfo={sampler,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+#ifdef ALLY_RIFE_COCOPY
+    imageinfo.imageLayout=VK_IMAGE_LAYOUT_GENERAL;
+#endif
     VkDescriptorBufferInfo bufinfo={dst.b,0,BYTES};
     VkWriteDescriptorSet writes[2]={{.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=ds,.dstBinding=0,.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,.pImageInfo=&imageinfo},
         {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=ds,.dstBinding=1,.descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,.pBufferInfo=&bufinfo}};
@@ -138,21 +155,51 @@ int main(int argc,char **argv){
     vkCmdCopyBufferToImage(cmd,src.b,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
     ib.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;ib.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     ib.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;ib.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    #ifdef ALLY_RIFE_COCOPY
+    // Ordinary caller-owned upload: no FOREIGN acquire/release or external
+    // semaphore proof. Both read operations use the same GENERAL image.
+    ib.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+    ib.newLayout=VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,NULL,0,NULL,1,&ib);
+    vkCmdCopyImageToBuffer(cmd,image,VK_IMAGE_LAYOUT_GENERAL,native.b,1,&copy);
+#else
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,NULL,0,NULL,1,&ib);
+#endif
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,NULL);
     vkCmdDispatch(cmd,W/16,H/16,1);
     VkBufferMemoryBarrier bb={.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.buffer=dst.b,.size=BYTES};
+    #ifdef ALLY_RIFE_COCOPY
+    VkBufferMemoryBarrier both[2]={bb,bb};
+    both[1].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;both[1].buffer=native.b;both[1].size=(VkDeviceSize)w*h*4;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,NULL,2,both,0,NULL);
+#else
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,NULL,1,&bb,0,NULL);
+#endif
     VK(vkEndCommandBuffer(cmd));
     VkFenceCreateInfo fi={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};VK(vkCreateFence(dev,&fi,NULL,&fence));
     VkSubmitInfo sub={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd};
     VK(vkQueueSubmit(queue,1,&sub,fence));submitted=true;
     VK(vkWaitForFences(dev,1,&fence,VK_TRUE,10000000000ull));submitted=false;
+    #ifdef ALLY_RIFE_COCOPY
+    // Reset the one command after confirmed completion before mapping either
+    // destination. Fixture stdout contains only synthetic data.
+    VK(vkResetCommandPool(dev,cp,0));
+#endif
     VK(vkMapMemory(dev,dst.m,0,VK_WHOLE_SIZE,0,&p));
     for(unsigned i=0;i<N;++i)if(!isfinite(((float*)p)[i])||((float*)p)[i]<0||((float*)p)[i]>1){fprintf(stderr,"Invalid tensor element %u\n",i);vkUnmapMemory(dev,dst.m);p=NULL;goto out;}
+#ifdef ALLY_RIFE_COCOPY
+    void *native_p=NULL;
+    VkResult native_map=vkMapMemory(dev,native.m,0,VK_WHOLE_SIZE,0,&native_p);
+    if(native_map!=VK_SUCCESS){vkUnmapMemory(dev,dst.m);p=NULL;goto out;}
+    const size_t native_bytes=(size_t)w*h*4;
+    bool native_wrote=fwrite(native_p,1,native_bytes,stdout)==native_bytes;
+    vkUnmapMemory(dev,native.m);
+    bool wrote=native_wrote&&fwrite(p,1,BYTES,stdout)==BYTES&&fflush(stdout)==0;
+#else
     bool wrote=fwrite(p,1,BYTES,stdout)==BYTES&&fflush(stdout)==0;
+#endif
     vkUnmapMemory(dev,dst.m);p=NULL;MUST(wrote);rc=0;
 out:
     if(f)fclose(f);
@@ -162,7 +209,11 @@ out:
         vkDestroyFence(dev,fence,NULL);vkDestroyCommandPool(dev,cp,NULL);vkDestroyPipeline(dev,pipeline,NULL);
         vkDestroyShaderModule(dev,sm,NULL);vkDestroyPipelineLayout(dev,pl,NULL);vkDestroyDescriptorPool(dev,dp,NULL);
         vkDestroyDescriptorSetLayout(dev,dl,NULL);vkDestroySampler(dev,sampler,NULL);vkDestroyImageView(dev,view,NULL);
-        vkDestroyImage(dev,image,NULL);vkFreeMemory(dev,imem,NULL);freebuf(dst);freebuf(src);vkDestroyDevice(dev,NULL);
+        vkDestroyImage(dev,image,NULL);vkFreeMemory(dev,imem,NULL);freebuf(dst);freebuf(src);
+#ifdef ALLY_RIFE_COCOPY
+        freebuf(native);
+#endif
+        vkDestroyDevice(dev,NULL);
     }
     if(instance)vkDestroyInstance(instance,NULL);
     return rc;

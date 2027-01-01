@@ -278,10 +278,13 @@ jobs:
           glslangValidator -V --target-env vulkan1.1 -o "$dir/rife-input.spv" tools/rife-vulkan-input/rife_input.comp
           spirv-val --target-env vulkan1.1 "$dir/rife-input.spv"
           cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/rife-vulkan-input/fixture.c -lvulkan -lm -o "$dir/rife-input-fixture"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -DALLY_RIFE_COCOPY tools/rife-vulkan-input/fixture.c -lvulkan -lm -o "$dir/rife-cocopy-fixture"
           icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
           test -n "$icd"
           export VK_DRIVER_FILES="$icd"
           export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          export ALLY_RIFE_COCOPY_FIXTURE="$dir/rife-cocopy-fixture"
           export ALLY_RIFE_INPUT_FIXTURE="$dir/rife-input-fixture" ALLY_RIFE_INPUT_SPV="$dir/rife-input.spv"
           "$RUNNER_TEMP/ally-test-python/bin/python" -B -m unittest discover -s tools/rife-vulkan-input -v
       - name: Test completed reduced-slot RIFE diagnostic input adapter
