@@ -4,6 +4,8 @@ import json
 import os
 import secrets
 import stat
+import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +16,11 @@ MODELS = ("rife", "dualpyr")
 PRIVATE = "allyfg-private-v1"
 SETTINGS = "settings.json"
 LOCK = "settings.lock"
+DIAGNOSTIC = "owner-diagnostic.json"
+DIAGNOSTIC_MAX_BYTES = 4096
+DIAGNOSTIC_MAX_AGE_NS = 5_000_000_000
+DIAGNOSTIC_PHASES = ("source_selection", "npu_admission", "synthetic_stream", "output_review", "presentation_review")
+BOOT_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\Z")
 FD_FLAGS = os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
 
@@ -100,6 +107,72 @@ def status(data, appid):
             "multiplier": 2, "model": preference["model"],
             "npu_status": "unverified", "runtime_status": "hold" if requested else "disabled",
             "reason": reason}
+
+
+def boot_identity():
+    # Bound to this boot; do not expose the kernel boot ID to UI.
+    fd = os.open("/proc/sys/kernel/random/boot_id", os.O_RDONLY | FD_FLAGS)
+    try:
+        raw = os.read(fd, 65)
+        if len(raw) >= 65 or os.read(fd, 1):
+            raise ValueError("boot ID bound")
+        value = raw.decode("ascii").strip()
+        if not BOOT_ID.fullmatch(value):
+            raise ValueError("invalid boot ID")
+        return value
+    finally:
+        os.close(fd)
+
+
+def diagnostic_validate(data):
+    keys = {"version", "boot_id", "published_ns", "steam_session", "launch_epoch",
+            "appid", "preference_revision", "master_enabled", "app_enabled",
+            "multiplier", "model", "phase", "physical_npu_verified",
+            "generated_present_verified", "runtime_active"}
+    if (type(data) is not dict or set(data) != keys or
+            type(data["version"]) is not int or data["version"] != 1):
+        raise ValueError("invalid diagnostic schema")
+    if type(data["boot_id"]) is not str or not BOOT_ID.fullmatch(data["boot_id"]):
+        raise ValueError("invalid diagnostic boot")
+    for key in ("published_ns", "steam_session", "launch_epoch", "preference_revision"):
+        if type(data[key]) is not int or not 1 <= data[key] < MAX_REVISION:
+            raise ValueError("invalid diagnostic identity")
+    if app_id(data["appid"]) == 769 or data["model"] != "rife" or type(data["model"]) is not str:
+        raise ValueError("diagnostic requires exact RIFE game")
+    if (data["master_enabled"] is not True or data["app_enabled"] is not True
+            or type(data["multiplier"]) is not int or data["multiplier"] != 2
+            or type(data["phase"]) is not str or data["phase"] not in DIAGNOSTIC_PHASES):
+        raise ValueError("invalid diagnostic preference/phase")
+    if any(data[key] is not False for key in ("physical_npu_verified",
+               "generated_present_verified", "runtime_active")):
+        raise ValueError("diagnostic cannot report activation or physical proof")
+    return data
+
+
+def diagnostic_projection(record, settings, appid, now, boot, expected_launch=None):
+    """Recent owner-supplied diagnostic, never current launch/capture authority.
+
+    UI can match only AppID and preference revision. Optional exact launch
+    identity comparison belongs to a separately trusted local owner, not RPC.
+    """
+    diagnostic_validate(record)
+    if (appid is None or record["appid"] != appid or
+            record["boot_id"] != boot or type(now) is not int or
+            not 0 <= now - record["published_ns"] < DIAGNOSTIC_MAX_AGE_NS
+            or settings["revision"] != record["preference_revision"]
+            or settings["master_enabled"] is not True or
+            settings["games"].get(str(appid)) != game(True, 2, "rife")):
+        return None
+    if expected_launch is not None:
+        if (type(expected_launch) is not tuple or
+                len(expected_launch) != 3 or
+                any(type(n) is not int for n in expected_launch) or
+                expected_launch != (record["steam_session"], record["launch_epoch"], record["appid"])):
+            return None
+    return {"scope": "recent_owner_report_unverified_launch", "phase": record["phase"],
+            "age_ms": (now - record["published_ns"] + 999_999) // 1_000_000,
+            "physical_npu_verified": False, "generated_present_verified": False,
+            "runtime_active": False}
 
 
 class SettingsStore:
@@ -197,7 +270,44 @@ class SettingsStore:
             except FileNotFoundError:
                 pass
 
-    def transact(self, mutate=None):
+    def _read_diagnostic(self, dfd, data, appid, expected_launch=None):
+        # Same held settings lock, no path creation, no side effect on
+        # missing/corrupt/stale owner report. The regular file is diagnostic.
+        if appid is None or not data["master_enabled"] or data["games"].get(str(appid)) != game(True, 2, "rife"):
+            return None
+        try:
+            fd = os.open(DIAGNOSTIC, os.O_RDONLY | FD_FLAGS, dir_fd=dfd)
+            try:
+                before = self._checked_file(fd)
+                if not 0 < before.st_size <= DIAGNOSTIC_MAX_BYTES:
+                    return None
+                raw = bytearray()
+                while len(raw) <= DIAGNOSTIC_MAX_BYTES:
+                    piece = os.read(fd, min(1024, DIAGNOSTIC_MAX_BYTES + 1 - len(raw)))
+                    if not piece:
+                        break
+                    raw.extend(piece)
+                after = self._checked_file(fd)
+                current = os.stat(DIAGNOSTIC, dir_fd=dfd, follow_symlinks=False)
+                def identity(info):
+                    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                if len(raw) != before.st_size or identity(before) != identity(after) or identity(after) != identity(current):
+                    return None
+                record = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                                    parse_constant=reject_constant)
+                return diagnostic_projection(record, data, appid, time.monotonic_ns(),
+                                             boot_identity(), expected_launch)
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, UnicodeError, RecursionError):
+            return None
+
+    def _status_with_diagnostic(self, data, dfd, appid):
+        result = status(data, appid)
+        result["owner_diagnostic"] = self._read_diagnostic(dfd, data, appid)
+        return result
+
+    def transact(self, mutate=None, project=None):
         dfd = self._private_fd()
         try:
             lfd = os.open(LOCK, os.O_RDWR | os.O_CREAT | FD_FLAGS, 0o600, dir_fd=dfd)
@@ -211,7 +321,7 @@ class SettingsStore:
                     mutate(data)
                     data["revision"] += 1
                     self._write(dfd, data)
-                return data
+                return data if project is None else project(data, dfd)
             finally:
                 os.close(lfd)
         finally:
@@ -219,17 +329,19 @@ class SettingsStore:
 
     def get_status(self, appid=None):
         appid = app_id(appid, optional=True)
-        return status(self.transact(), appid)
+        return self.transact(project=lambda d, fd: self._status_with_diagnostic(d, fd, appid))
 
     def set_game(self, appid, enabled, multiplier=2, model="rife"):
         appid = app_id(appid)
         preference = game(enabled, multiplier, model)
-        return status(self.transact(lambda d: d["games"].__setitem__(str(appid), preference)), appid)
+        return self.transact(lambda d: d['games'].__setitem__(str(appid), preference),
+                             lambda d, fd: self._status_with_diagnostic(d, fd, appid))
 
     def set_master(self, enabled, expected_appid=None):
         enabled = boolean(enabled)
         appid = app_id(expected_appid, optional=True)
-        return status(self.transact(lambda d: d.__setitem__("master_enabled", enabled)), appid)
+        return self.transact(lambda d: d.__setitem__('master_enabled', enabled),
+                             lambda d, fd: self._status_with_diagnostic(d, fd, appid))
 
 
 @dataclass(frozen=True)
