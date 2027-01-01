@@ -482,3 +482,5 @@ jobs:
           set -euo pipefail
           g++ -std=c++23 -ffast-math -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_metadata.cpp -o "$RUNNER_TEMP/allyfg-viewport-metadata"
           "$RUNNER_TEMP/allyfg-viewport-metadata"
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_geometry.cpp -o "$RUNNER_TEMP/allyfg-viewport-geometry"
+          "$RUNNER_TEMP/allyfg-viewport-geometry"
