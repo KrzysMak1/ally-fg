@@ -11,8 +11,8 @@ enum class LifecyclePhase {Fresh,Starting,Running,Stopping,Rejected,Retired,Quar
 class DiagnosticLifecycle {
 public:
     DiagnosticLifecycle(const gs::RifeCaptureEpochTracker& tracker,DiagnosticSession session,
-                        DiagnosticAuthority::Current current,void* context,unsigned max_pairs=1) noexcept:
-        owner_(std::this_thread::get_id()),session_(session),context_(context),current_(current),max_pairs_(max_pairs),
+                        DiagnosticAuthority::Current current,void* context,unsigned max_pairs=1,bool drop_v2=false) noexcept:
+        owner_(std::this_thread::get_id()),session_(session),context_(context),current_(current),max_pairs_(max_pairs),drop_v2_(drop_v2),
         authority_(tracker,session,&check_authority,&clock,this){}
     DiagnosticLifecycle(const DiagnosticLifecycle&)=delete;
     DiagnosticLifecycle& operator=(const DiagnosticLifecycle&)=delete;
@@ -37,6 +37,8 @@ public:
     LifecyclePhase phase() const noexcept {return phase_.load();}
     bool ready_for_pair() const noexcept {return !stopping_.load()&&gate_.load()==open;}
     uint64_t completed() const noexcept {return completed_.load();} // neutral metadata count, no fields
+    bool native_work_pending() const noexcept {return native_work_pending_.load();} // observation only, no authority
+    uint64_t dropped() const noexcept {return dropped_.load();}
     uint32_t terminal_phase() const noexcept {return terminal_.load();}
     int32_t destroy_status() const noexcept {return destroy_status_.load();}
     // Existing Stage9 capture worker only. Borrowed spans remain valid until
@@ -48,7 +50,7 @@ public:
         if(!gate_.compare_exchange_strong(expected,active))return expected&closed?OfferStatus::Closed:OfferStatus::Busy;
         struct Guard {std::atomic<unsigned>& gate;~Guard(){gate.fetch_and(~active);}} guard{gate_};
         if(stopping_.load()||!bridge_)return OfferStatus::Closed;
-        const auto prior=completed_.load();
+        const auto prior=completed_.load()+dropped_.load();
         if(prior>=max_pairs_){close();return OfferStatus::Closed;}
         auto key=authority_.map(view.reduced,diagnostic_expiry);
         if(!key)return OfferStatus::Stale;
@@ -88,13 +90,13 @@ private:
     // leave before its borrowed pointer can become invalid. No detach.
     void drain_producer() noexcept {
         close();while(gate_.load()&active)std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        bridge_=nullptr;
+        bridge_=nullptr;native_work_pending_.store(false);
     }
     static bool discard_result(void*,const DiagnosticView& result) noexcept {
         return result.evidence.hardware_verified==0; // no caller output or field export
     }
     void run() noexcept {
-        NeutralControlBridge bridge(&DiagnosticAuthority::callback,&authority_);
+        NeutralControlBridge bridge(&DiagnosticAuthority::callback,&authority_,drop_v2_?&DiagnosticAuthority::drop_callback:nullptr);
         if(!authority_.session_current()||!bridge.start(path_.data(),session_.generation,session_.revocation,
            ALLY_RIFE_FIXTURE_NORMAL,session_.expiry)){
             close();phase_.store(bridge.handle_live()?LifecyclePhase::Quarantined:LifecyclePhase::Rejected);return;
@@ -106,6 +108,7 @@ private:
                 request_cancel();bridge.request_cancel();phase_.store(LifecyclePhase::Stopping);
             }
             const auto state=bridge.step();
+            native_work_pending_.store(state==ControlPhase::InFlight);
             if(state==ControlPhase::Quarantined){drain_producer();phase_.store(LifecyclePhase::Quarantined);return;}
             if(state==ControlPhase::Retired){
                 drain_producer();terminal_.store(bridge.terminal_phase());
@@ -136,11 +139,15 @@ private:
             }else if(state==ControlPhase::ResultReady){
                 // Stage10 proves exact current receipt and numeric payload.
                 // Do not reopen until the result is consumed AND FFI idle.
-                if(completed_.load()<max_pairs_&&bridge.consume(&discard_result,nullptr)){
-                    const auto count=completed_.fetch_add(1)+1;
+                if(completed_.load()+dropped_.load()<max_pairs_&&bridge.consume(&discard_result,nullptr)){
+                    const auto count=completed_.fetch_add(1)+1+dropped_.load();
                     if(count==max_pairs_)close();else reopen_pending=true;
                 }else{request_cancel();bridge.request_cancel();}
-            }else if(state==ControlPhase::Idle&&completed_.load()==max_pairs_&&!finish_sent){
+            }else if(state==ControlPhase::Dropped){
+                const auto count=dropped_.fetch_add(1)+1+completed_.load();
+                if(!drop_v2_||count>max_pairs_){request_cancel();bridge.request_cancel();}
+                else if(count==max_pairs_)close();else reopen_pending=true;
+            }else if(state==ControlPhase::Idle&&completed_.load()+dropped_.load()==max_pairs_&&!finish_sent){
                 close();if(bridge.finish(session_.expiry))finish_sent=true;
                 else{request_cancel();bridge.request_cancel();}
             }else if(state==ControlPhase::Idle&&reopen_pending){
@@ -157,12 +164,13 @@ private:
     void* const context_;
     const DiagnosticAuthority::Current current_;
     const unsigned max_pairs_;
+    const bool drop_v2_;
     DiagnosticAuthority authority_;
     std::array<char,4096> path_{};
     std::atomic<LifecyclePhase> phase_{LifecyclePhase::Fresh};
-    std::atomic<bool> stopping_{false};
+    std::atomic<bool> stopping_{false},native_work_pending_{false};
     std::atomic<unsigned> gate_{starting};
-    std::atomic<uint64_t> completed_{0};
+    std::atomic<uint64_t> completed_{0},dropped_{0};
     std::atomic<uint32_t> terminal_{0};
     std::atomic<int32_t> destroy_status_{ALLY_RIFE_EMPTY};
     NeutralControlBridge* bridge_=nullptr; // publication/close via gate, not independent lifetime

@@ -340,3 +340,30 @@ nonoverlap next real pair and terminal retirement, v1 refusal, wrong ack
 and expired unconfirmed ack. Source-level authority fixtures check the
 newer-B classifier while existing per-pair `current()` stays false.
 Successful neutral tests remain no evidence of real AMD XDNA or live FG.
+
+### Explicit outer neutral v2 integration
+
+The default `NeutralControlBridge` and `DiagnosticLifecycle` still use v1;
+only an explicit trusted `drop_current` callback (lifecycle's final `true`
+constructor argument) loads and creates the v2 ABI. A stale **submitted**
+pair can enter a sticky discard path only while the original absolute deadline
+and exact independently issued same-epoch newer-B classification remain
+valid. A stale offered-but-not-submitted pair, a pair becoming stale during
+`take` or before `consume`, authority/epoch loss, malformed evidence, expiry,
+and unsupported symbols still cancel the entire neutral session. No output
+or stale fields are delivered. The owner never calls `take` on a classified
+discard: it receives metadata only, checks exact key/version/disposition,
+reserved bits, byte lengths, pinned neutral model/report/profile and fixed
+asymmetric fixture field digest, and rehashes its independently retained
+native A/B. It polls exact native drop-pending before echoing the full ack,
+then polls exact Idle and revalidates the discard classification before
+publishing one `Dropped` event. Neither a positive discard ack nor confirm
+alone reopens the producer gate. After this event both Rust and C++ forbid
+reusing dropped B as next A; the next pair must be independently issued and
+strictly nonoverlapping. The finite lifecycle counts dropped separately from
+completed and enforces the same combined bound (1..32), including terminal
+FINISH/DONE/EOF. Tests exercise actual three-pair neutral control and lifecycle
+with two completed and one deliberately superseded submitted pair. This
+remains a fixture-only contract: exact fixed field digest cannot qualify
+arbitrary model output, and no stock capture, GPU/NPU model or presentation
+activation exists.

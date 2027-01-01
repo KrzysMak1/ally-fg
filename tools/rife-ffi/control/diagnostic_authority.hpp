@@ -83,6 +83,9 @@ public:
            !live(id.key.a_pts,id.key.b_pts,id.key.deadline,clock_(context_)))return false;
         return tracker_.current()==before&&!revoked_.load();
     }
+    static bool drop_callback(void* context,const ExactPair& id) noexcept {
+        return context&&static_cast<const DiagnosticAuthority*>(context)->drop_current(id);
+    }
     static bool callback(void* context,const ExactPair& id) noexcept {
         return context&&static_cast<const DiagnosticAuthority*>(context)->current(id);
     }

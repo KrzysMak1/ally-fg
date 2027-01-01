@@ -47,7 +47,7 @@ struct DiagnosticView {
     std::span<const uint8_t> a_native,b_native,flow,mask;
 };
 enum class OfferStatus {Accepted,Busy,Invalid,Stale,Closed};
-enum class ControlPhase {Fresh,Admitting,Idle,InFlight,ResultReady,Finishing,Canceling,CleanupPending,Retired,Quarantined};
+enum class ControlPhase {Fresh,Admitting,Idle,InFlight,ResultReady,Finishing,Canceling,CleanupPending,Retired,Quarantined,Dropped};
 
 class NeutralApi {
 public:
@@ -55,7 +55,7 @@ public:
     NeutralApi(const NeutralApi&)=delete;
     NeutralApi& operator=(const NeutralApi&)=delete;
     ~NeutralApi(){close();}
-    bool open(const char* path) noexcept {
+    bool open(const char* path,bool drop_v2=false) noexcept {
         struct stat st{};
         // Explicit trusted local build path only. Symbols/version are not
         // authentication: never pass arbitrary or externally supplied paths.
@@ -72,10 +72,21 @@ public:
         destroy=load<decltype(destroy)>("ally_rife_neutral_destroy");
         if(!version||!create||!submit||!poll||!take||!finish||!cancel||!destroy||
            version()!=ALLY_RIFE_NEUTRAL_API_VERSION){close();return false;}
+        if(drop_v2){
+            drop_version=load<decltype(drop_version)>("ally_rife_neutral_drop_api_version");
+            create_drop=load<decltype(create_drop)>("ally_rife_neutral_create_drop_v2");
+            discard=load<decltype(discard)>("ally_rife_neutral_discard_ready_v2");
+            confirm=load<decltype(confirm)>("ally_rife_neutral_confirm_drop_v2");
+            if(!drop_version||!create_drop||!discard||!confirm||drop_version()!=ALLY_RIFE_NEUTRAL_DROP_API_VERSION){close();return false;}
+        }
         return true;
     }
     void close() noexcept {if(lib_){dlclose(lib_);lib_=nullptr;}}
     void quarantine() noexcept {lib_=nullptr;} // retain loaded code with unresolved live handle
+    decltype(&ally_rife_neutral_drop_api_version) drop_version=nullptr;
+    decltype(&ally_rife_neutral_create_drop_v2) create_drop=nullptr;
+    decltype(&ally_rife_neutral_discard_ready_v2) discard=nullptr;
+    decltype(&ally_rife_neutral_confirm_drop_v2) confirm=nullptr;
     decltype(&ally_rife_neutral_api_version) version=nullptr;
     decltype(&ally_rife_neutral_create) create=nullptr;
     decltype(&ally_rife_neutral_submit) submit=nullptr;
@@ -93,8 +104,8 @@ class NeutralControlBridge {
 public:
     using Current=bool(*)(void*,const ExactPair&) noexcept;
     using Deliver=bool(*)(void*,const DiagnosticView&) noexcept;
-    explicit NeutralControlBridge(Current current,void* context) noexcept:
-        owner_(std::this_thread::get_id()),current_(current),context_(context){}
+    explicit NeutralControlBridge(Current current,void* context,Current drop_current=nullptr) noexcept:
+        owner_(std::this_thread::get_id()),current_(current),drop_current_(drop_current),context_(context){}
     NeutralControlBridge(const NeutralControlBridge&)=delete;
     NeutralControlBridge& operator=(const NeutralControlBridge&)=delete;
     NeutralControlBridge(NeutralControlBridge&&)=delete;
@@ -115,9 +126,9 @@ public:
         phase_=ControlPhase::Quarantined; // one-shot even on rejection
         if(!current_||!generation||!revocation||fixture>ALLY_RIFE_FIXTURE_BAD_EXIT||!live(deadline))return false;
         buffers_.reset(new(std::nothrow) Buffers());
-        if(!buffers_||!api_.open(trusted_absolute_library))return false;
+        if(!buffers_||!api_.open(trusted_absolute_library,drop_current_!=nullptr))return false;
         const ally_rife_neutral_config config{generation,deadline,fixture,0};
-        auto code=api_.create(&config,&handle_);
+        auto code=(drop_current_?api_.create_drop:api_.create)(&config,&handle_);
         if(code!=ALLY_RIFE_OK||!handle_)return false;
         generation_=generation;session_revocation_=revocation;accepted_key_.generation=generation;admission_deadline_=deadline;phase_=ControlPhase::Admitting;return true;
     }
@@ -182,8 +193,9 @@ public:
         if(phase_==ControlPhase::Retired||phase_==ControlPhase::Quarantined)return phase_;
         if(phase_==ControlPhase::Admitting&&!live(admission_deadline_))request_cancel();
         const auto slot=slot_.load();
-        if((slot==Slot::Offered||slot==Slot::InFlight||slot==Slot::ResultReady)&&!eligible(buffers_->pair))
-            request_cancel();
+        if((slot==Slot::Offered||slot==Slot::ResultReady)&&!eligible(buffers_->pair))request_cancel();
+        if(slot==Slot::InFlight&&!inflight_current(buffers_->pair))request_cancel();
+        if((slot==Slot::DropPending||slot==Slot::DropConfirmed)&&!drop_eligible(buffers_->pair))request_cancel();
         if(canceled_.load()&&!cancel_sent_){
             auto code=api_.cancel(handle_);
             if(code==ALLY_RIFE_BUSY)return phase_;
@@ -217,7 +229,13 @@ public:
         if(s.phase==ALLY_RIFE_ADMITTING)return phase_=ControlPhase::Admitting;
         if(s.phase==ALLY_RIFE_FINISHING)return phase_=ControlPhase::Finishing;
         if(s.phase==ALLY_RIFE_IDLE){
-            if(slot==Slot::InFlight){request_cancel();return phase_=ControlPhase::Canceling;}
+            if(slot==Slot::DropConfirmed){
+                auto& x=*buffers_;
+                if(!drop_eligible(x.pair)){request_cancel();return phase_=ControlPhase::Canceling;}
+                last_pair_=x.pair;last_dropped_=true;++consumed_count_;last_consumed_.store(x.pair.key.pair);
+                dropping_=false;slot_.store(Slot::Empty);return phase_=ControlPhase::Dropped;
+            }
+            if(slot==Slot::InFlight||slot==Slot::DropPending){request_cancel();return phase_=ControlPhase::Canceling;}
             if(slot==Slot::ResultReady)return phase_=ControlPhase::ResultReady;
             if(slot==Slot::Offered){
                 accepting_.store(false);
@@ -228,11 +246,21 @@ public:
                 if(code==ALLY_RIFE_BUSY)return phase_=ControlPhase::Idle;
                 if(code!=ALLY_RIFE_OK){possible_key_=x.pair.key;possible_key_valid_=true;request_cancel();return phase_=ControlPhase::Canceling;}
                 accepted_key_=x.pair.key;slot_.store(Slot::InFlight);
-                if(!eligible(x.pair)){request_cancel();return phase_=ControlPhase::Canceling;}
+                if(!inflight_current(x.pair)){request_cancel();return phase_=ControlPhase::Canceling;}
                 return phase_=ControlPhase::InFlight;
             }
             if(slot==Slot::Empty)accepting_.store(true);
             return phase_=ControlPhase::Idle;
+        }
+        if(s.phase==ALLY_RIFE_DROP_ACK_PENDING_V2){
+            auto& x=*buffers_;
+            if(slot!=Slot::DropPending||!dropping_||!drop_eligible(x.pair)||!validate_drop(x,x.ack)){
+                request_cancel();return phase_=ControlPhase::Canceling;
+            }
+            code=api_.confirm(handle_,&x.ack);
+            if(code==ALLY_RIFE_BUSY)return phase_=ControlPhase::InFlight;
+            if(code!=ALLY_RIFE_OK||!drop_eligible(x.pair)){request_cancel();return phase_=ControlPhase::Canceling;}
+            slot_.store(Slot::DropConfirmed);return phase_=ControlPhase::InFlight;
         }
         if(s.phase==ALLY_RIFE_COPYING||s.phase==ALLY_RIFE_PENDING||s.phase==ALLY_RIFE_READY){
             if(slot!=Slot::InFlight||!same_key(s.key,buffers_->pair.key)){
@@ -240,7 +268,16 @@ public:
             }
             if(s.phase!=ALLY_RIFE_READY)return phase_=ControlPhase::InFlight;
             auto& x=*buffers_;
-            if(!eligible(x.pair)){request_cancel();return phase_=ControlPhase::Canceling;}
+            if(!inflight_current(x.pair)){request_cancel();return phase_=ControlPhase::Canceling;}
+            if(dropping_){
+                ally_rife_neutral_drop_ack_v2 ack{};
+                code=api_.discard(handle_,&x.pair.key,&ack);
+                if(code==ALLY_RIFE_BUSY)return phase_=ControlPhase::InFlight;
+                if(code!=ALLY_RIFE_OK||!validate_drop(x,ack)||!drop_eligible(x.pair)){
+                    request_cancel();return phase_=ControlPhase::Canceling;
+                }
+                x.ack=ack;slot_.store(Slot::DropPending);return phase_=ControlPhase::InFlight;
+            }
             ally_rife_neutral_result result{};
             code=api_.take(handle_,&x.pair.key,&result,x.flow.data(),x.flow.size(),x.mask.data(),x.mask.size());
             if(code==ALLY_RIFE_BUSY)return phase_=ControlPhase::InFlight;
@@ -264,7 +301,7 @@ public:
         }
         std::array<uint8_t,32> reduced_hash{};
         if(!digest(x.rb,{},reduced_hash)||!eligible(x.pair)){request_cancel();return false;}
-        last_pair_=x.pair;last_reduced_b_=reduced_hash;
+        last_pair_=x.pair;last_dropped_=false;last_reduced_b_=reduced_hash;
         std::memcpy(last_native_b_.data(),x.result.source_b,last_native_b_.size());
         ++consumed_count_;last_consumed_.store(x.pair.key.pair);slot_.store(Slot::Empty);return true;
     }
@@ -289,7 +326,7 @@ public:
         handle_=nullptr;api_.close();return true; // both statuses consume exactly once
     }
 private:
-    enum class Slot {Empty,Writing,Offered,InFlight,ResultReady,Consuming,Closing};
+    enum class Slot {Empty,Writing,Offered,InFlight,ResultReady,DropPending,DropConfirmed,Consuming,Closing};
     struct Busy {bool& flag;explicit Busy(bool& f):flag(f){flag=true;}~Busy(){flag=false;}};
     struct Buffers {
         ExactPair pair{};size_t native_bytes=0;
@@ -298,6 +335,7 @@ private:
         std::array<uint8_t,ALLY_RIFE_FLOW_BYTES> flow{};
         std::array<uint8_t,ALLY_RIFE_MASK_BYTES> mask{};
         ally_rife_neutral_result result{};
+        ally_rife_neutral_drop_ack_v2 ack{};
     };
     bool on_owner() const noexcept {return std::this_thread::get_id()==owner_;}
     static bool live(uint64_t deadline) noexcept {
@@ -307,6 +345,15 @@ private:
         auto n=monotonic_ns();
         return !canceled_.load()&&n&&id.key.b_pts<=n&&live(id.key.deadline)&&
                current_(context_,id)&&!canceled_.load()&&live(id.key.deadline);
+    }
+    bool drop_eligible(const ExactPair& id) noexcept {
+        return drop_current_&&!canceled_.load()&&live(id.key.deadline)&&
+            drop_current_(context_,id)&&!canceled_.load()&&live(id.key.deadline);
+    }
+    bool inflight_current(const ExactPair& id) noexcept {
+        if(!dropping_&&eligible(id))return true;
+        if(drop_eligible(id)){dropping_=true;return true;}
+        return false;
     }
     template<class Real> static bool real(const Real& r) noexcept {
         return r.from_real_surface&&r.done&&!r.abandoned&&r.base_plane;
@@ -355,6 +402,7 @@ private:
            id.display_epoch!=p.display_epoch||k.width!=last.width||k.height!=last.height||
            k.first<last.second)return false;
         if(k.first==last.second){
+            if(last_dropped_)return false;
             // Shared anchor must be the same exact capture and owned bytes,
             // not merely the same frame ID. Hash both native and reduced.
             return k.a_pts==last.b_pts&&id.a==p.b&&
@@ -373,6 +421,18 @@ private:
                r.report[i]!=0xaa||r.profile[i]!=0xbb)return false;
         return true;
     }
+    static bool validate_drop(const Buffers& x,const ally_rife_neutral_drop_ack_v2& ack) noexcept {
+        const auto& r=ack.evidence;
+        // Neutral fixture has a fixed independently pinned flow+mask digest;
+        // never read stale field bytes just to validate the discard receipt.
+        constexpr char hex[]="0a1102557bb4e8249f76e6043a41aae20be6d69c7fab371a1f05d192ebb3a4bc";
+        auto digit=[](char c){return uint8_t(c>='a'?c-'a'+10:c-'0');};
+        for(size_t i=0;i<32;++i)if(r.fields[i]!=uint8_t((digit(hex[2*i])<<4)|digit(hex[2*i+1])))return false;
+        return ack.version==ALLY_RIFE_NEUTRAL_DROP_API_VERSION&&ack.disposition==ALLY_RIFE_NEUTRAL_DROP_DISPOSITION&&
+            !ack.reserved[0]&&!ack.reserved[1]&&same_key(x.pair.key,r.key)&&!r.hardware_verified&&!r.reserved&&
+            r.flow_bytes==x.flow.size()&&r.mask_bytes==x.mask.size()&&neutral_evidence(r)&&
+            sha({x.a.data(),x.native_bytes},{},r.source_a)&&sha({x.b.data(),x.native_bytes},{},r.source_b);
+    }
     static bool validate_result(const Buffers& x,const ally_rife_neutral_result& r) noexcept {
         if(!same_key(x.pair.key,r.key)||r.hardware_verified||r.reserved||
            r.flow_bytes!=x.flow.size()||r.mask_bytes!=x.mask.size()||
@@ -389,7 +449,7 @@ private:
     static_assert(std::atomic<Slot>::is_always_lock_free);
     static_assert(sizeof(ally_rife_pair_v1)==64&&sizeof(ally_rife_neutral_result)==272);
     const std::thread::id owner_;
-    const Current current_;
+    const Current current_,drop_current_;
     void* const context_;
     NeutralApi api_;
     ally_rife_neutral_handle* handle_=nullptr;
@@ -406,6 +466,6 @@ private:
     ControlPhase phase_=ControlPhase::Fresh;
     uint32_t terminal_phase_=0;
     int32_t destroy_status_=ALLY_RIFE_BUSY;
-    bool busy_=false,cancel_sent_=false;
+    bool busy_=false,cancel_sent_=false,dropping_=false,last_dropped_=false;
 };
 }

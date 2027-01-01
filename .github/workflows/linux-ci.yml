@@ -344,6 +344,9 @@ jobs:
           g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
             tools/rife-ffi/control/test_diagnostic_serial.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-diagnostic-serial"
           timeout 45 "$RUNNER_TEMP/rife-diagnostic-serial" "$PWD/$lib"
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+            tools/rife-ffi/control/test_diagnostic_drop.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-diagnostic-drop"
+          timeout 45 "$RUNNER_TEMP/rife-diagnostic-drop" "$PWD/$lib" "$RUNNER_TEMP/rife-ffi-default.so"
           python3 -B tools/rife-ffi/control/verify_stage9_view.py
       - name: Verify actual neutral receipt to caller-owned software Vulkan
         shell: bash
