@@ -686,5 +686,7 @@ fn configure(fd: i32, info: &PipeInfo) -> Result<()> {
     Ok(())
 }
 
+pub mod owned;
+
 #[cfg(test)]
 mod tests;

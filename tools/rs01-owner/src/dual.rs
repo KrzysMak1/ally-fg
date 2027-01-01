@@ -2,6 +2,7 @@
 //! retains direct parent/reaping rights for both independent native and
 //! supervisor groups. No production admission or executable launcher.
 use super::*;
+use std::os::fd::{AsFd, BorrowedFd};
 
 pub struct DualOwner {
     native: Option<DiagnosticOwner>,
@@ -14,6 +15,16 @@ pub struct DualExit {
     pub native: Option<ExitStatus>,
     pub supervisor: Option<ExitStatus>,
 }
+/// Five exact outer control/result endpoints. Two additional native
+/// endpoints are borrowed during construction, before either child exists.
+pub struct OuterControlChannels {
+    pub request: OwnedFd,
+    pub cancel: OwnedFd,
+    pub status: OwnedFd,
+    pub result: OwnedFd,
+    pub receipt: OwnedFd,
+}
+
 /// On partial launch failure, any still-owned process is retained for cleanup
 /// retry, rather than silently dropping the sole numeric group lease.
 pub struct LaunchFailure {
@@ -162,6 +173,153 @@ impl DualOwner {
                 let _ = owner.retire(Duration::from_secs(2));
                 Err(LaunchFailure { error, owner })
             }
+        }
+    }
+
+    /// Neutral-only full seven-pipe launch. The controller factory runs
+    /// before spawning either child, owns five outer endpoints and may
+    /// preflight identity against two borrowed native endpoints. The
+    /// caller cannot obtain native group authority from any wire record.
+    /// The supervisor fixture receives only its seven exact private ends,
+    /// via explicit descriptor-number environment variables, plus test
+    /// generation/deadline. No vendor process or production path.
+    pub fn spawn_neutral_control<T>(
+        interpreter: &Path,
+        native_fixture: &Path,
+        supervisor_fixture: &Path,
+        native_args: &[&str],
+        supervisor_args: &[&str],
+        generation: u64,
+        admission_deadline: u64,
+        factory: impl for<'a> FnOnce(OuterControlChannels, [BorrowedFd<'a>; 2]) -> io::Result<T>,
+    ) -> std::result::Result<(Self, T), LaunchFailure> {
+        let mut owner = Self {
+            native: None,
+            supervisor: None,
+            native_status: None,
+            supervisor_status: None,
+        };
+        let res = (|| {
+            if generation == 0
+                || admission_deadline == 0
+                || [interpreter, native_fixture, supervisor_fixture]
+                    .iter()
+                    .any(|p| !p.is_absolute())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "trusted neutral paths/identity required",
+                ));
+            }
+            reject_auto_reap()?;
+            let (native_input, supervisor_request) = pipe()?;
+            let (supervisor_response, native_output) = pipe()?;
+            let (request_reader, request) = pipe()?;
+            let (cancel_reader, cancel) = pipe()?;
+            let (status, status_writer) = pipe()?;
+            let (result, result_writer) = pipe()?;
+            let (receipt, receipt_writer) = pipe()?;
+            // Factory preflights all seven identities before launching.
+            let controller = factory(
+                OuterControlChannels {
+                    request,
+                    cancel,
+                    status,
+                    result,
+                    receipt,
+                },
+                [supervisor_request.as_fd(), supervisor_response.as_fd()],
+            )?;
+            let mut native = Command::new(interpreter);
+            native
+                .arg(native_fixture)
+                .args(native_args)
+                .env_clear()
+                .stdin(Stdio::from(native_input))
+                .stdout(Stdio::from(native_output))
+                .stderr(Stdio::null());
+            owner.native = Some(group(&mut native, &[])?);
+            drop(native);
+
+            let fds = [
+                supervisor_request.as_raw_fd(),
+                supervisor_response.as_raw_fd(),
+                request_reader.as_raw_fd(),
+                cancel_reader.as_raw_fd(),
+                status_writer.as_raw_fd(),
+                result_writer.as_raw_fd(),
+                receipt_writer.as_raw_fd(),
+            ];
+            let mut supervisor = Command::new(interpreter);
+            supervisor
+                .arg(supervisor_fixture)
+                .args(supervisor_args)
+                .env_clear()
+                .env("ALLY_DIAG_GENERATION", generation.to_string())
+                .env(
+                    "ALLY_DIAG_ADMISSION_DEADLINE",
+                    admission_deadline.to_string(),
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            for (name, fd) in [
+                "ALLY_DIAG_NATIVE_IN_FD",
+                "ALLY_DIAG_NATIVE_OUT_FD",
+                "ALLY_DIAG_REQUEST_FD",
+                "ALLY_DIAG_CANCEL_FD",
+                "ALLY_DIAG_STATUS_FD",
+                "ALLY_DIAG_RESULT_FD",
+                "ALLY_DIAG_RECEIPT_FD",
+            ]
+            .into_iter()
+            .zip(fds)
+            {
+                supervisor.env(name, fd.to_string());
+            }
+            owner.supervisor = Some(group(&mut supervisor, &fds)?);
+            drop(supervisor);
+            drop((
+                supervisor_request,
+                supervisor_response,
+                request_reader,
+                cancel_reader,
+                status_writer,
+                result_writer,
+                receipt_writer,
+            ));
+            Ok(controller)
+        })();
+        match res {
+            Ok(controller) => Ok((owner, controller)),
+            Err(error) => {
+                let _ = owner.retire(Duration::from_secs(2));
+                Err(LaunchFailure { error, owner })
+            }
+        }
+    }
+
+    /// Both direct leaders must have exited successfully before transport
+    /// completion can be corroborated. WNOWAIT preserves exact group leases
+    /// until retire; use one shared deadline and check both while waiting.
+    pub fn wait_success_unreaped(&self, timeout: Duration) -> io::Result<()> {
+        let until = deadline(timeout)?;
+        loop {
+            let mut all = true;
+            for child in [&self.native, &self.supervisor] {
+                let group = child.as_ref().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "group not owned")
+                })?;
+                match group.observe()? {
+                    Some((libc::CLD_EXITED, 0)) => (),
+                    Some(_) => return Err(io::Error::other("neutral child failed")),
+                    None => all = false,
+                }
+            }
+            if all {
+                return Ok(());
+            }
+            sleep_until(until)?;
         }
     }
 

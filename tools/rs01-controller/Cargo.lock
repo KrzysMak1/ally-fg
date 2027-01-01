@@ -6,10 +6,18 @@ version = 4
 name = "ally-rs01-controller"
 version = "0.1.0"
 dependencies = [
+ "ally-rs01-owner",
  "ally-rs01-receiver",
  "ally-vulkan-native",
  "libc",
  "sha2",
+]
+
+[[package]]
+name = "ally-rs01-owner"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

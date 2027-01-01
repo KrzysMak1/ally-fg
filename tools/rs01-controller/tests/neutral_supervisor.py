@@ -5,13 +5,36 @@ import sys
 import time
 from unittest.mock import patch
 
+mode=sys.argv[1]
+if len(sys.argv)>2 and sys.argv[2]=="--dual-owner":
+    if len(sys.argv)>3 and sys.argv[3]:
+        for path in sys.argv[3].split(os.pathsep):
+            if path:
+                sys.path.insert(0,path)
+    generation=int(os.environ["ALLY_DIAG_GENERATION"])
+    deadline=int(os.environ["ALLY_DIAG_ADMISSION_DEADLINE"])
+    fds=[int(os.environ[name]) for name in (
+        "ALLY_DIAG_NATIVE_IN_FD","ALLY_DIAG_NATIVE_OUT_FD",
+        "ALLY_DIAG_REQUEST_FD","ALLY_DIAG_CANCEL_FD","ALLY_DIAG_STATUS_FD",
+        "ALLY_DIAG_RESULT_FD","ALLY_DIAG_RECEIPT_FD")]
+else:
+    deadline,generation,*fds=map(int,sys.argv[2:])
+assert len(fds)==7
+# Confirm exact inherited private fd set after exec before imports.
+for name in os.listdir("/proc/self/fd"):
+    fd=int(name)
+    if fd<3 or fd in fds:
+        continue
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    raise AssertionError("unexpected inherited fd")
+for fd in (0,1,2):
+    assert os.readlink(f"/proc/self/fd/{fd}")=="/dev/null"
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"npu-model-port"))
 import supervisor_control as sc
 import rife_verified_stream as r
-
-mode=sys.argv[1]
-deadline,generation,*fds=map(int,sys.argv[2:])
-assert len(fds)==7
 report={"report_sha256":"a"*64,"counts":{"all":1,"NPU":1}}
 profile={"name":"rife_1_1_mock.json","sha256":"b"*64}
 actual_status=sc._status
@@ -51,5 +74,10 @@ with patch.object(sc.admission,"pinned_model",return_value=b"neutral-test-only")
     if mode=="no_receipt":
         with patch.object(r.PrivateResultStream,"_commit_receipt",no_receipt):
             sc.serve_inherited(Path("/neutral-cache"),Path("neutral-model"),30,generation,deadline,*fds)
+    elif mode=="crash_before_receipt":
+        with patch.object(r.PrivateResultStream,"_commit_receipt",lambda *_:os._exit(17)):
+            sc.serve_inherited(Path("/neutral-cache"),Path("neutral-model"),30,generation,deadline,*fds)
     else:
         sc.serve_inherited(Path("/neutral-cache"),Path("neutral-model"),30,generation,deadline,*fds)
+        if mode=="terminal_fail":
+            os._exit(17)

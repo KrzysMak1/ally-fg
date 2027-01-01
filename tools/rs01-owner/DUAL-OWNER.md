@@ -74,3 +74,16 @@ single-group fixtures, the real two-process Python fixtures prove:
 Fixtures are synthetic byte transport, not production RS01/RA01 or model
 inference. Linux pidfd_open is required by these tests, never used to
 signal unrelated processes.
+
+## Neutral integrated control launch
+
+`spawn_neutral_control` additionally creates the three application control
+pipes and invokes a controller factory on all five owned outer endpoints
+with both borrowed native controls before any spawn. It launches the same
+two direct owned groups; only the seven exact supervisor endpoints are
+inherited. The separate `ally-rs01-controller::owned::OwnedNeutralSession`
+exercises this with the actual Python control and Rust receiver, requires
+both WNOWAIT exit zero and retire-before-reap after terminal transport,
+and retires both on cancellation/failure. This is a neutral fixture API
+only; real vendor descendant non-escape and physical provenance remain
+unqualified.

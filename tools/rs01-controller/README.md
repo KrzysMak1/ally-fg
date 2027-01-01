@@ -62,8 +62,9 @@ retire both exact groups; no process-group identification comes from
 these pipe records. Cancellation across independent pipes is not atomic.
 Actual display submission, hardware/report/profile provenance and
 terminal process-exit gates remain external HOLD. The generic controller
-does not spawn children; the separately tested dual-group owner still
-needs an integrated seven-pipe launch path before any real use.
+does not spawn children. The separate neutral `owned::OwnedNeutralSession`
+now combines it with the independently tested dual-group owner; see
+OWNED-NEUTRAL.md. The integrated fixture is not a vendor launch path.
 
 ## Verification
 

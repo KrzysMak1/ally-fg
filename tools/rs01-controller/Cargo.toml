@@ -10,5 +10,6 @@ libc = "0.2"
 sha2 = "0.10.9"
 ally-rs01-receiver = { path = "../rs01-receiver" }
 ally-vulkan-native = { path = "../vulkan-native" }
+ally-rs01-owner = { path = "../rs01-owner" }
 
 [workspace]
