@@ -202,6 +202,23 @@ jobs:
       - name: Test completed reduced-slot RIFE diagnostic input adapter
         run: |
           "$RUNNER_TEMP/ally-test-python/bin/python" -B tools/gamescope-integration/verify_rife_stage4_input.py
+      - name: Test private RIFE C++ Rust ABI with explicit neutral feature
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ALLY_TEST_PYTHON="$RUNNER_TEMP/ally-test-python/bin/python"
+          cargo fmt --manifest-path tools/rife-ffi/Cargo.toml --check
+          cargo test --locked --release --manifest-path tools/rife-ffi/Cargo.toml
+          cargo build --locked --release --manifest-path tools/rife-ffi/Cargo.toml
+          lib=tools/rife-ffi/target/release/libally_rife_ffi.so
+          test -f "$lib"
+          if nm -D --defined-only "$lib" | grep ally_rife_neutral_; then exit 1; fi
+          cargo build --locked --release --features neutral-test --manifest-path tools/rife-ffi/Cargo.toml
+          test "$(nm -D --defined-only "$lib" | grep -c ally_rife_neutral_)" = 8
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -DALLY_RIFE_NEUTRAL_TEST \
+            -Itools/rife-ffi/include tools/rife-ffi/tests/header.c -Ltools/rife-ffi/target/release \
+            -lally_rife_ffi -Wl,-rpath,"$PWD/tools/rife-ffi/target/release" -o "$RUNNER_TEMP/rife-ffi-header"
+          "$RUNNER_TEMP/rife-ffi-header"
       - name: Verify native ORT API surface with generic and neutral mock libraries (no model)
         shell: bash
         run: |
