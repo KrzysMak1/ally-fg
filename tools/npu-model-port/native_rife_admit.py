@@ -14,10 +14,13 @@ import time
 
 PINNED = "dc99be65bf93c0b93d00007257f4f41d56b1db6138ecec7af236b5cb6b97af24"
 REPORT = "vitisai_ep_report.json"
+MAX_CACHE_ENTRIES = 4096
+MAX_CACHE_DEPTH = 8
 
 
-def bounded_read(path, limit):
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+def bounded_read(path, limit, *, dir_fd=None):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
@@ -35,24 +38,51 @@ def pinned_model(path):
     return data
 
 
-def report_summary(root):
-    # Trusted SDK produces files in an ephemeral private cache. Bound the
-    # search; do not follow symlink directories or read other SDK artifacts.
-    def walk_error(error):
-        raise error
-    paths=[]
+def read_cache_report(root):
+    # Iterate incrementally, before materializing any complete directory.
+    # Directory-relative opens never follow symlinks, including after stat.
     seen=0
-    for where, dirs, names in os.walk(root, followlinks=False, onerror=walk_error):
-        seen += len(dirs)+len(names)
-        if seen > 4096 or len(Path(where).relative_to(root).parts)>8:
-            raise ValueError("Cache traversal bound")
-        if REPORT in names:
-            paths.append(Path(where)/REPORT)
-        if REPORT in dirs:
-            raise ValueError("Invalid report path")
-    if len(paths)!=1:
+    report=None
+    flags=os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+    def scan(fd, depth):
+        nonlocal seen, report
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                seen+=1
+                if seen>MAX_CACHE_ENTRIES:
+                    raise ValueError("Cache traversal bound")
+                mode=entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    if entry.name==REPORT or depth>=MAX_CACHE_DEPTH:
+                        raise ValueError("Cache directory bound or invalid report")
+                    sub=os.open(entry.name,flags,dir_fd=fd)
+                    try:
+                        scan(sub,depth+1)
+                    finally:
+                        os.close(sub)
+                elif stat.S_ISREG(mode):
+                    if entry.name==REPORT:
+                        if report is not None:
+                            raise ValueError("Multiple compiler reports")
+                        report=bounded_read(entry.name,16 << 20,dir_fd=fd)
+                else:
+                    # Do not open or traverse symbolic links, FIFOs, sockets,
+                    # device nodes or any unexpected cache object.
+                    raise ValueError("Unexpected cache object")
+
+    fd=os.open(root,flags)
+    try:
+        scan(fd,0)
+    finally:
+        os.close(fd)
+    if report is None:
         raise ValueError("Expected one fresh compiler report")
-    raw=bounded_read(paths[0],16 << 20)
+    return report
+
+
+def report_summary(root):
+    raw=read_cache_report(root)
     def unique(items):
         obj=dict(items)
         if len(obj)!=len(items):
@@ -105,10 +135,56 @@ def write_all(pipe,data,timeout):
         pending=pending[n:]
 
 
+def expect_eof(pipe, timeout):
+    if not select.select([pipe],[],[],timeout)[0]:
+        raise TimeoutError("Native child EOF timeout")
+    if os.read(pipe.fileno(),1):
+        raise ValueError("Unexpected trailing native output")
+
+
+def wait_leader_unreaped(child, timeout):
+    # WNOWAIT observes exit but deliberately reserves the leader PID/PGID.
+    # Do NOT use Popen.poll()/wait() until this group's signal is sent.
+    deadline=time.monotonic()+timeout
+    while True:
+        info=os.waitid(os.P_PID,child.pid,os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if info is not None:
+            if info.si_code!=os.CLD_EXITED or info.si_status!=0:
+                raise RuntimeError("Native admission child failed")
+            return
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise TimeoutError("Native child exit timeout")
+        time.sleep(min(remaining,0.02))
+
+
+def terminate_owned_group(child):
+    # start_new_session creates PGID == child.pid. Its unreaped leader
+    # reserves that ID even if it already exited. Kill the group BEFORE
+    # wait() reaps it; a descendant holding stdout cannot escape cleanup
+    # just because the leader exited. Never signal after a successful wait.
+    try:
+        os.waitid(os.P_PID,child.pid,os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        # Ownership no longer provable (unexpected external reaper). Never
+        # signal a numeric group ID which might already have been reused.
+        raise RuntimeError("Native child ownership no longer established") from None
+    try:
+        os.killpg(child.pid,signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    else:
+        # Bounded courtesy shutdown; leader stays unreaped throughout.
+        time.sleep(0.1)
+    try:
+        os.killpg(child.pid,signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return child.wait(timeout=30)
+
+
 def supervise(child,root,model,compile_timeout):
     """The real child owns admission; no frame/socket API is exposed here."""
-    # Do not open the model before native provider availability AND actual
-    # provider attachment succeed. Generic CPU-only ORT closes here instead.
     marker(child.stdout,b"READY\n",30)
     data=pinned_model(model)
     write_all(child.stdin,struct.pack("<Q",len(data)),60)
@@ -119,16 +195,9 @@ def supervise(child,root,model,compile_timeout):
     write_all(child.stdin,b"stop\n",15)
     child.stdin.close()
     marker(child.stdout,b"DONE\n",30)
-    if child.wait(timeout=30)!=0:
-        raise RuntimeError("Native admission child failed")
-    if not select.select([child.stdout],[],[],5)[0] or os.read(child.stdout.fileno(),1):
-        raise ValueError("Unexpected trailing native output")
-    if report_summary(root)!=before:
-        raise ValueError("Compiler report changed during teardown")
-    return dict(status="native_vitisai_session_admission_only",model_sha256=PINNED,
-                compiler=before,graph_assignment="exclusive_vitisai",
-                model_inference_run=False,hardware_verified=False,
-                streaming_qualified=False,live_pipeline_verified=False)
+    expect_eof(child.stdout,5)
+    wait_leader_unreaped(child,30)
+    return before
 
 
 def run(binary,library,model,compile_timeout):
@@ -148,18 +217,23 @@ def run(binary,library,model,compile_timeout):
                                stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,
                                env=env,start_new_session=True)
         try:
-            return supervise(child,root,model,compile_timeout)
+            before=supervise(child,root,model,compile_timeout)
         finally:
-            if child.poll() is None:
-                # The child has a separate process group; never signal an
-                # unrelated runtime or user process on timeout.
-                try:
-                    os.killpg(child.pid,signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.wait()
-            child.stdin.close()
-            child.stdout.close()
+            # Even on success, eliminate any private descendants before
+            # reaping the leader. No poll/wait or PID reuse window above.
+            try:
+                status=terminate_owned_group(child)
+            finally:
+                child.stdin.close()
+                child.stdout.close()
+        if status!=0:
+            raise RuntimeError("Native admission child failed")
+        if report_summary(root)!=before:
+            raise ValueError("Compiler report changed during teardown")
+        return dict(status="native_vitisai_session_admission_only",model_sha256=PINNED,
+                    compiler=before,graph_assignment="exclusive_vitisai",
+                    model_inference_run=False,hardware_verified=False,
+                    streaming_qualified=False,live_pipeline_verified=False)
 
 
 def main():
