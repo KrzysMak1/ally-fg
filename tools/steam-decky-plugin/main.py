@@ -9,6 +9,7 @@ from pathlib import Path
 
 MAX_APPS = 1024
 MAX_BYTES = 128 * 1024
+MAX_REVISION = (1 << 64) - 1
 MODELS = ("rife", "dualpyr")
 PRIVATE = "allyfg-private-v1"
 SETTINGS = "settings.json"
@@ -41,7 +42,7 @@ def game(enabled=False, multiplier=2, model="rife"):
 
 
 def defaults():
-    return {"version": 1, "master_enabled": False, "games": {}}
+    return {"version": 2, "revision": 0, "master_enabled": False, "games": {}}
 
 
 def unique(items):
@@ -58,10 +59,16 @@ def reject_constant(_):
 
 
 def validate(data):
-    if type(data) is not dict or set(data) != {"version", "master_enabled", "games"}:
+    if type(data) is not dict or type(data.get("version")) is not int:
         raise ValueError("invalid settings schema")
-    if type(data["version"]) is not int or data["version"] != 1:
-        raise ValueError("unsupported settings version")
+    if data["version"] == 1:
+        if set(data) != {"version", "master_enabled", "games"}:
+            raise ValueError("invalid legacy settings schema")
+        data = {**data, "version": 2, "revision": 0}
+    elif data["version"] != 2 or set(data) != {"version", "revision", "master_enabled", "games"}:
+        raise ValueError("unsupported settings schema")
+    if type(data["revision"]) is not int or not 0 <= data["revision"] <= MAX_REVISION:
+        raise ValueError("invalid settings revision")
     boolean(data["master_enabled"])
     games = data["games"]
     if type(games) is not dict or len(games) > MAX_APPS:
@@ -117,14 +124,15 @@ class SettingsStore:
             raise PermissionError("unsafe settings file owner or permissions")
         return info
 
-    def _private_fd(self):
+    def _private_fd(self, create=True):
         parent = os.open(self.path, DIR_FLAGS)
         try:
             self._checked_dir(parent)
-            try:
-                os.mkdir(PRIVATE, 0o700, dir_fd=parent)
-            except FileExistsError:
-                pass
+            if create:
+                try:
+                    os.mkdir(PRIVATE, 0o700, dir_fd=parent)
+                except FileExistsError:
+                    pass
             fd = os.open(PRIVATE, DIR_FLAGS, dir_fd=parent)
             try:
                 self._checked_dir(fd, private=True)
@@ -135,13 +143,16 @@ class SettingsStore:
         finally:
             os.close(parent)
 
-    def _read(self, dfd):
+    def _read(self, dfd, missing_ok=True, return_identity=False):
         try:
             fd = os.open(SETTINGS, os.O_RDONLY | FD_FLAGS, dir_fd=dfd)
         except FileNotFoundError:
+            if not missing_ok:
+                raise
             return defaults()
         try:
-            size = self._checked_file(fd).st_size
+            before = self._checked_file(fd)
+            size = before.st_size
             if not 0 < size <= MAX_BYTES:
                 raise ValueError("settings file size limit")
             raw = bytearray()
@@ -150,10 +161,14 @@ class SettingsStore:
                 if not chunk:
                     break
                 raw.extend(chunk)
-            if len(raw) != size or self._checked_file(fd).st_size != size:
+            after = self._checked_file(fd)
+            def identity(info):
+                return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            if len(raw) != size or identity(before) != identity(after):
                 raise ValueError("settings file changed or oversized")
-            return validate(json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+            data = validate(json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
                                        parse_constant=reject_constant))
+            return (data, identity(after)) if return_identity else data
         finally:
             os.close(fd)
 
@@ -191,7 +206,10 @@ class SettingsStore:
                 fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 data = self._read(dfd)
                 if mutate is not None:
+                    if data["revision"] >= MAX_REVISION:
+                        raise ValueError("settings revision exhausted")
                     mutate(data)
+                    data["revision"] += 1
                     self._write(dfd, data)
                 return data
             finally:

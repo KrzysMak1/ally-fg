@@ -147,7 +147,7 @@ jobs:
           cargo fmt --manifest-path tools/rs01-owner/Cargo.toml --check
           cargo test --locked --release --manifest-path tools/rs01-owner/Cargo.toml
       - name: Test per-game Steam QAM preference backend (neutral filesystem)
-        run: python3 -B -m unittest discover -s tools/steam-decky-plugin -p test_main.py -v
+        run: python3 -B -m unittest discover -s tools/steam-decky-plugin -p 'test_*.py' -v
       - name: Test XDNA runtime prerequisite fixture
         run: |
           python3 -B -m unittest discover -s tools/xdna-cachyos-runtime -v
@@ -188,7 +188,7 @@ jobs:
           pnpm build
           test -s dist/index.js
           sha256sum dist/index.js
-          python3 -B -m unittest -v test_main
+          python3 -B -m unittest -v test_main test_owner_preferences
 
   npu-abi-tests:
     runs-on: ubuntu-latest

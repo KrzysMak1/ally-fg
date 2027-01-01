@@ -58,3 +58,28 @@ checks, explicit no-active-runtime state and neutral frontend fixtures are
 in [FRONTEND.md](FRONTEND.md). It uses the above three RPC methods directly
 and never holds capture authority. A real user-side install or Steam
 session is not part of this source qualification.
+
+## Owner-only preference revision and wake hint (inactive)
+
+Every successful settings mutation now increments a persisted uint64 revision,
+including identical values and disable→enable before the next observation.
+Version-one preferences remain readable and migrate on the next successful
+write; revision zero is not an owner snapshot. The RPC schema is unchanged.
+
+`OwnerPreferenceReader` is for the independently verified serialized launch
+owner, not Decky RPC. It takes an exact `CurrentLaunch`, reads protected files
+under the same shared nonblocking lock, detects changed identity, rollback or
+same-revision replacement, and returns a bounded immutable snapshot valid only
+inside its lease. The owner must acquire/recheck the lease at each admission,
+result and submission boundary and revoke/cancel on changed revision or failed
+read before work. Hold the shared lock through the boundary: the writer's
+exclusive lock means a successfully acknowledged disable cannot be overtaken by
+an old allowed boundary. The owner must never block the render thread on a
+settings lock; busy/failed reads fail closed and the UI can retry failed writes.
+
+`PreferenceWatch` exposes a Linux inotify descriptor on the already-existing
+private directory so a future owner event loop can wake and revoke on settings
+or lock identity changes, including watch loss. Ordinary UI read polling does
+not count as a mutation. It is not a running daemon; delivery is asynchronous,
+so the boundary lease remains mandatory. This does not claim an instantaneous
+physical NPU/display kill or trusted launch/capture authority.
