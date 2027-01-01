@@ -1,0 +1,18 @@
+#version 450
+// Coordinate-only neutral fixture. No texture reads, storage images, or
+// stock shader integration. Push validated records only.
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+struct Geometry {ivec4 clip;vec4 destination;vec4 origin_xaxis;vec4 yaxis_crop_min;vec4 crop_max_extent;};
+layout(std430,set=0,binding=0) readonly buffer GeometryInput {Geometry geometry[];};
+layout(std430,set=0,binding=1) writeonly buffer CoordinateOutput {vec4 coordinates[];};
+layout(push_constant) uniform Extent {uint width;uint height;uint cases;} extent;
+void main(){
+    uvec3 p=gl_GlobalInvocationID;
+    if(p.x>=extent.width||p.y>=extent.height||p.z>=extent.cases)return;
+    Geometry g=geometry[p.z];ivec2 pixel=ivec2(p.xy);
+    uint index=(p.z*extent.height+p.y)*extent.width+p.x;
+    if(any(lessThan(pixel,g.clip.xy))||any(greaterThanEqual(pixel,g.clip.zw))){coordinates[index]=vec4(0);return;}
+    vec2 local=clamp((vec2(pixel)+vec2(0.5)-g.destination.xy)/g.destination.zw,vec2(0),vec2(1));
+    vec2 uv=clamp(g.origin_xaxis.xy+local.x*g.origin_xaxis.zw+local.y*g.yaxis_crop_min.xy,g.yaxis_crop_min.zw,g.crop_max_extent.xy);
+    coordinates[index]=vec4(uv,1.0,0.0);
+}

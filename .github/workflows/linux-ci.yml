@@ -161,6 +161,24 @@ jobs:
           cat "$RUNNER_TEMP/rife-external.log" "$RUNNER_TEMP/rife-quarantine.log"
           ! grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$RUNNER_TEMP/rife-external.log" "$RUNNER_TEMP/rife-quarantine.log"
 
+      - name: Test inactive viewport coordinates with CPU and software Vulkan
+        shell: bash
+        run: |
+          set -euo pipefail
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_gpu_coordinates.cpp -o "$RUNNER_TEMP/viewport-gpu-coordinates"
+          "$RUNNER_TEMP/viewport-gpu-coordinates"
+          glslangValidator -V --target-env vulkan1.1 tools/gamescope-integration/viewport_coordinates.comp -o "$RUNNER_TEMP/viewport-coordinates.spv"
+          spirv-val --target-env vulkan1.1 "$RUNNER_TEMP/viewport-coordinates.spv"
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_gpu_vulkan.cpp -lvulkan -o "$RUNNER_TEMP/viewport-gpu-vulkan"
+          timeout 12 "$RUNNER_TEMP/viewport-gpu-vulkan" "$RUNNER_TEMP/viewport-coordinates.spv" 2> "$RUNNER_TEMP/viewport-coordinates.log"
+          cat "$RUNNER_TEMP/viewport-coordinates.log"
+          ! grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$RUNNER_TEMP/viewport-coordinates.log"
+
       - name: Test native AFGP worker client
         run: cargo test --locked --manifest-path tools/afgp-client/Cargo.toml
       - name: Test bounded private RS01 and RA01 receiver (neutral pipes only)
