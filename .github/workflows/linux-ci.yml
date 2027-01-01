@@ -292,6 +292,9 @@ jobs:
           g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
             tools/rife-ffi/control/test_diagnostic_authority.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-diagnostic-authority"
           "$RUNNER_TEMP/rife-diagnostic-authority"
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+            tools/rife-composition-bridge/test_bridge.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-composition-bridge"
+          timeout 90 "$RUNNER_TEMP/rife-composition-bridge" "$PWD/$lib"
           python3 -B tools/rife-ffi/control/verify_stage9_view.py
       - name: Verify native ORT API surface with generic and neutral mock libraries (no model)
         shell: bash
