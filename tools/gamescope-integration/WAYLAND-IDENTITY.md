@@ -5,8 +5,10 @@ workflow, not installed or enabled in a compositor session**. Apply after
 the existing stage 0 and stage 1
 patches on upstream Gamescope 7b1e43e0d713808195b561b1544a9c37ad6ad2a0,
 using corrected stage 1 from ally-fg 524ef9e0d332c8e8a1c8621a089b1ec3c0071435,
-after stock stage 0+1 compile qualification. The new combined stage 2
-build must pass independently; this workflow definition is not a pass.
+after stock stage 0+1 compile qualification. The combined Stage 0–2
+source build actually passed on
+[run 53195257969](https://github.com/KrzysMak1/ally-fg/actions/runs/53195257969)
+(see [COMPILE-CI.md](COMPILE-CI.md)); this was compile-only.
 This is not a GPU/model
 handoff, generated-frame scheduler, physical scanout, VRR or timing
 qualification.
@@ -121,10 +123,14 @@ and exact XML hash, generates the client/server bindings from that XML,
 and runs both the standalone identity and real socketpair fixtures.
 This is not a nested compositor run or the pinned Arch compositor build.
 
-The source fixture applies all three patches to pristine pinned inputs,
+The source-test job at that revision also passed on
+[run 53195258232](https://github.com/KrzysMak1/ally-fg/actions/runs/53195258232),
+14 Python and six C++ fixtures, including real Wayland socketpair.
+The Stage 2 source fixture applies its three patches to pristine pinned inputs,
 checks the embedded header byte-for-byte, and compiles the exact added
 paint scope (including the next stock branch) using strict GCC
 `-Wmisleading-indentation -Werror`; it checks opt-out/opt-in/repeated
 behavior with mocks. It is not a complete compositor translation unit.
-The full backend
-translation unit and nested runtime are not qualified by that fixture.
+The full backend translation unit is qualified separately by the full
+Stage 0–2 compile, not by the fixture. The real nested runtime remains
+unqualified.

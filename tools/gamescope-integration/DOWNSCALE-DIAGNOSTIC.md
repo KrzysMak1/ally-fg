@@ -82,7 +82,10 @@ with the existing Stage 1 snapshot ownership contract:
   that tiling's feature bits. Never use a union across modifiers or infer
   linear capability from transfer support. Unknown/failure must drop the
   diagnostic. The current stock source does not preserve this complete
-  per-image evidence, so the compute diagnostic is not patched into it.
+  per-image evidence. A narrow proposed explicit-modifier proof is in
+  [RAW-SAMPLE-CAPABILITY.md](RAW-SAMPLE-CAPABILITY.md); it rejects all
+  implicit/fallback tiling and still needs full compilation and runtime
+  qualification. The compute diagnostic is not patched into Gamescope.
 - A future explicitly opt-in resize mode should replace the diagnostic
   copy *within* the existing ordinary `vulkan_composite` stock command,
   not add a second submission. Before recording, construct a separately

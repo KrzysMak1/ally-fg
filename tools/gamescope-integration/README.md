@@ -128,9 +128,20 @@ correlates a narrow ordinary nested Wayland direct-base presentation
 with the exact stock feedback proxy and raw host clock ID. It tracks
 stock proxy ownership through plane teardown and uses a separate default-off
 metadata gate. It does not insert generated frames or change scheduling.
-Source/strict fixture and private socketpair tests are distinct from a
-full combined build and a real nested session; neither runtime nor
-physical NPU is qualified.
+Source/strict fixture and private socketpair tests are distinct from the
+successful full Stage 0–2 combined no-VR build and from a real nested
+session; neither runtime nor physical NPU is qualified.
+
+## Stage-3 explicit raw-import capability evidence
+
+See [RAW-SAMPLE-CAPABILITY.md](RAW-SAMPLE-CAPABILITY.md). This separate
+default-off diagnostic records only exact raw-view and explicit DRM
+modifier capability evidence for eligible successfully imported images.
+It checks the actual driver query and matching format/modifier feature
+entry, rejects implicit/fallback tiling, and does not change standard
+import success or failure. It records no pixels and executes no shader,
+worker or presentation. Its combined full build and real-driver source
+lifetime qualification are distinct from the passing source fixtures.
 
 ## Actual compositor compile gate
 

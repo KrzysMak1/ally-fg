@@ -178,7 +178,7 @@ jobs:
           persist-credentials: false
       - name: Install source-only Vulkan and Wayland fixture dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan-dev libwayland-dev libwayland-bin wayland-protocols libffi-dev pkg-config
-      - name: Verify pinned upstream source and all three experimental patches
+      - name: Verify pinned upstream source and all four experimental patches
         shell: bash
         run: |
           set -euo pipefail
@@ -224,3 +224,10 @@ jobs:
             tools/gamescope-integration/test_wayland_feedback_destroy.cpp "$dir/presentation-time.o" \
             $(pkg-config --libs wayland-client wayland-server) -o "$dir/lifetime"
           timeout 5 "$dir/lifetime"
+      - name: Test raw import format and exact DRM modifier capability proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Wmisleading-indentation -Werror \
+            tools/gamescope-integration/test_raw_image_capability.cpp -o "$RUNNER_TEMP/allyfg-raw-capability"
+          "$RUNNER_TEMP/allyfg-raw-capability"

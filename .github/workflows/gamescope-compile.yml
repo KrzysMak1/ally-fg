@@ -15,6 +15,7 @@ on:
       - 'tools/gamescope-integration/stock_snapshot.hpp'
       - 'tools/gamescope-integration/snapshot_slots.hpp'
       - 'tools/gamescope-integration/present_identity.hpp'
+      - 'tools/gamescope-integration/raw_image_capability.hpp'
 
 permissions:
   contents: read
