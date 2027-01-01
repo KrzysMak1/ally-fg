@@ -1,4 +1,4 @@
-//! Synchronous, fixed-resolution offscreen shader passes.
+//! Synchronous, bounded offscreen shader passes.
 use ash::{vk::*, Device, Entry, Instance};
 use std::error::Error;
 
@@ -26,7 +26,7 @@ pub enum Frame {
     B,
 }
 
-pub const DOWN_BYTES: usize = BYTES / 4;
+pub const DOWN_BYTES: usize = 384 * 256 * 4;
 pub const MOTION_BYTES: usize = 192 * 128 * 8;
 const HALF: Format = Format::R16G16B16A16_SFLOAT;
 
@@ -60,17 +60,52 @@ const MOTION: Spec = Spec {
     size: MOTION_BYTES,
 };
 
+/// Immutable source geometry. Rebuild the pass when geometry changes.
+#[derive(Clone, Copy)]
+pub struct FrameExtent(Spec);
+impl FrameExtent {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        if !(1..=1920).contains(&width) || !(1..=1080).contains(&height) {
+            return Err("frame extent outside 1..=1920 by 1..=1080".into());
+        }
+        let size = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("frame size overflow")?;
+        Ok(Self(Spec {
+            extent: Extent3D {
+                width,
+                height,
+                depth: 1,
+            },
+            format: FORMAT,
+            size,
+        }))
+    }
+    pub fn bytes(self) -> usize {
+        self.0.size
+    }
+}
 pub struct CopyPass(Pass);
 impl CopyPass {
     /// # Safety
     /// Use validated vs_main and ps_copy from tools/vulkan-shaders.
     pub unsafe fn new(vertex: &[u32], fragment: &[u32]) -> Result<Self> {
+        Self::with_extent(vertex, fragment, FrameExtent(FULL))
+    }
+    /// # Safety
+    /// Same trusted shader requirements as [Self::new].
+    pub unsafe fn with_extent(
+        vertex: &[u32],
+        fragment: &[u32],
+        extent: FrameExtent,
+    ) -> Result<Self> {
         Ok(Self(Pass::new(
             vertex,
             fragment,
             c"ps_copy",
-            &[FULL, FULL],
-            FULL,
+            &[extent.0, extent.0],
+            extent.0,
         )?))
     }
     pub fn render(&mut self, a: &[u8], b: &[u8], frame: Frame) -> Result<Vec<u8>> {
@@ -90,11 +125,20 @@ impl DownscalePass {
     /// # Safety
     /// Use validated vs_main and ps_downscale from tools/vulkan-shaders.
     pub unsafe fn new(vertex: &[u32], fragment: &[u32]) -> Result<Self> {
+        Self::with_extent(vertex, fragment, FrameExtent(FULL))
+    }
+    /// # Safety
+    /// Same trusted shader requirements as [Self::new].
+    pub unsafe fn with_extent(
+        vertex: &[u32],
+        fragment: &[u32],
+        extent: FrameExtent,
+    ) -> Result<Self> {
         Ok(Self(Pass::new(
             vertex,
             fragment,
             c"ps_downscale",
-            &[FULL],
+            &[extent.0],
             DOWN,
         )?))
     }
@@ -123,15 +167,18 @@ pub struct MotionInputs<'a> {
 }
 impl MotionInputs<'_> {
     pub fn validate(&self, phase: f32) -> Result<()> {
+        self.validate_for(FrameExtent(FULL), phase)
+    }
+    pub fn validate_for(&self, extent: FrameExtent, phase: f32) -> Result<()> {
         if !(0.0..=1.0).contains(&phase) {
             return Err("phase must be finite and in [0,1]".into());
         }
-        if self.frame_a.len() != BYTES
-            || self.frame_b.len() != BYTES
+        if self.frame_a.len() != extent.bytes()
+            || self.frame_b.len() != extent.bytes()
             || self.down_a.len() != DOWN_BYTES
             || self.down_b.len() != DOWN_BYTES
         {
-            return Err("expected two 768x512 and two 384x256 BGRA8 frames".into());
+            return Err("expected two source-sized and two 384x256 BGRA8 frames".into());
         }
         for (name, data) in [
             ("flow A", self.flow_a),
@@ -157,6 +204,16 @@ impl MotionPass {
     /// Use validated vs_main and the matching ps_extrap or ps_dualpyr_4tap
     /// from tools/vulkan-shaders, with the original descriptor and Params ABI.
     pub unsafe fn new(vertex: &[u32], fragment: &[u32], mode: MotionMode) -> Result<Self> {
+        Self::with_extent(vertex, fragment, mode, FrameExtent(FULL))
+    }
+    /// # Safety
+    /// Same trusted shader requirements as [Self::new].
+    pub unsafe fn with_extent(
+        vertex: &[u32],
+        fragment: &[u32],
+        mode: MotionMode,
+        extent: FrameExtent,
+    ) -> Result<Self> {
         let entry = match mode {
             MotionMode::Extrapolate => c"ps_extrap",
             MotionMode::Interpolate => c"ps_dualpyr_4tap",
@@ -165,13 +222,13 @@ impl MotionPass {
             vertex,
             fragment,
             entry,
-            &[FULL, FULL, MOTION, MOTION, MOTION, DOWN, DOWN],
-            FULL,
+            &[extent.0, extent.0, MOTION, MOTION, MOTION, DOWN, DOWN],
+            extent.0,
         )?;
         Ok(Self { pass, mode })
     }
     pub fn render(&mut self, input: MotionInputs<'_>, phase: f32) -> Result<Vec<u8>> {
-        input.validate(phase)?;
+        input.validate_for(self.pass.source, phase)?;
         let mode = match self.mode {
             MotionMode::Extrapolate => 3,
             MotionMode::Interpolate => 0,
@@ -253,7 +310,8 @@ struct Texture {
     view: ImageView,
 }
 impl Gpu {
-    unsafe fn open(motion: bool) -> Result<Self> {
+    unsafe fn open(specs: &[Spec], output: Spec) -> Result<Self> {
+        let motion = specs.iter().any(|s| s.format == HALF);
         let entry = Entry::load()?;
         if entry
             .try_enumerate_instance_version()?
@@ -303,6 +361,40 @@ impl Gpu {
                             | FormatFeatureFlags::SAMPLED_IMAGE
                             | FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
                     )
+            {
+                continue;
+            }
+            let limits = i.get_physical_device_properties(p).limits;
+            let w = output.extent.width;
+            let h = output.extent.height;
+            if w > limits.max_framebuffer_width
+                || h > limits.max_framebuffer_height
+                || w > limits.max_viewport_dimensions[0]
+                || h > limits.max_viewport_dimensions[1]
+            {
+                continue;
+            }
+            let supported = |spec: Spec, usage| {
+                i.get_physical_device_image_format_properties(
+                    p,
+                    spec.format,
+                    ImageType::TYPE_2D,
+                    ImageTiling::OPTIMAL,
+                    usage,
+                    ImageCreateFlags::empty(),
+                )
+                .is_ok_and(|props| {
+                    props.max_extent.width >= spec.extent.width
+                        && props.max_extent.height >= spec.extent.height
+                        && props.sample_counts.contains(SampleCountFlags::TYPE_1)
+                })
+            };
+            if !supported(
+                output,
+                ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::TRANSFER_SRC,
+            ) || specs
+                .iter()
+                .any(|&s| !supported(s, ImageUsageFlags::SAMPLED | ImageUsageFlags::TRANSFER_DST))
             {
                 continue;
             }
@@ -429,6 +521,7 @@ impl Gpu {
 }
 
 struct Pass {
+    source: FrameExtent,
     fence: Fence,
     gpu: Gpu,
     uploads: Vec<Host>,
@@ -444,7 +537,7 @@ impl Pass {
         specs: &[Spec],
         output: Spec,
     ) -> Result<Self> {
-        let mut g = Gpu::open(specs.iter().any(|s| s.format == HALF))?;
+        let mut g = Gpu::open(specs, output)?;
         let mut inputs = Vec::new();
         let mut uploads = Vec::new();
         for &spec in specs {
@@ -723,6 +816,7 @@ impl Pass {
             .push(Box::new(move |d| d.destroy_fence(fence, None)));
         Ok(Self {
             gpu: g,
+            source: FrameExtent(specs[0]),
             uploads,
             params,
             readback,
@@ -744,8 +838,8 @@ impl Pass {
             return Err("invalid input texture count or byte length".into());
         }
         let mut params = [0u8; 320];
-        params[..4].copy_from_slice(&(WIDTH as f32).to_ne_bytes());
-        params[4..8].copy_from_slice(&(HEIGHT as f32).to_ne_bytes());
+        params[..4].copy_from_slice(&(self.source.0.extent.width as f32).to_ne_bytes());
+        params[4..8].copy_from_slice(&(self.source.0.extent.height as f32).to_ne_bytes());
         params[8..12].copy_from_slice(&mode.to_le_bytes());
         if let Some(alpha) = phase {
             params[24..28].copy_from_slice(&alpha.to_le_bytes());
@@ -774,8 +868,10 @@ impl Pass {
                 self.fence,
             )?;
             // On timeout the pass stays poisoned. Only Drop may drain outstanding work.
-            d.wait_for_fences(&[self.fence], true, 5_000_000_000)?;
-            self.gpu.pending = false;
+            complete(
+                &mut self.gpu.pending,
+                d.wait_for_fences(&[self.fence], true, 5_000_000_000),
+            )?;
             let m = self.readback.memory;
             let ptr = d.map_memory(m, 0, out.len() as u64, MemoryMapFlags::empty())?;
             std::ptr::copy_nonoverlapping(ptr.cast(), out.as_mut_ptr(), out.len());
@@ -783,4 +879,21 @@ impl Pass {
         }
         Ok(out)
     }
+}
+
+fn complete(pending: &mut bool, status: ash::prelude::VkResult<()>) -> Result<()> {
+    status?;
+    *pending = false;
+    Ok(())
+}
+#[test]
+fn fence_failure_keeps_resources_pending() {
+    for error in [ash::vk::Result::TIMEOUT, ash::vk::Result::ERROR_DEVICE_LOST] {
+        let mut pending = true;
+        assert!(complete(&mut pending, Err(error)).is_err());
+        assert!(pending);
+    }
+    let mut pending = true;
+    complete(&mut pending, Ok(())).unwrap();
+    assert!(!pending);
 }

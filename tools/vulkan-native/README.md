@@ -10,9 +10,9 @@ matching fragment shader from the sibling compiler. Never load shader files
 from a frame stream or untrusted directory. All frame buffers are tightly
 packed BGRA8. Swap red and blue at RGBA boundaries.
 
-* CopyPass runs ps_copy on two 768×512 inputs and selects A or B.
+* CopyPass runs ps_copy on two source-sized inputs and selects A or B.
 * DownscalePass runs ps_downscale on one input and returns 384×256.
-* MotionPass runs ps_extrap or ps_dualpyr_4tap at 768×512. Supply both full
+* MotionPass runs ps_extrap or ps_dualpyr_4tap at source resolution. Supply both full
   frames, both downscaled frames, phase in [0,1] and all three model outputs
   through MotionInputs. Bindings 0 through 6 are A, B, flow A, flow B,
   logits, downscaled B, downscaled A. Each model texture is 192×128 packed
@@ -27,6 +27,26 @@ The five-second submission fence wait leaves the pass unusable on failure.
 Driver calls and dropping a failed pass can still block indefinitely. If
 teardown cannot establish completion or device loss, it retains the raw
 resources and loader for process lifetime to avoid freeing live objects.
+
+## Source geometry
+
+The original constructors and MotionInputs::validate default to 768×512.
+Use FrameExtent::new(width, height) and the with_extent constructors for
+other sizes. Each axis must be positive and the maximum is 1920×1080.
+Use MotionInputs::validate_for for independent checks. A pass fixes source
+geometry for its lifetime. Construct a replacement before swapping it in
+and drop the old pass on geometry changes, including equal-byte reshapes.
+Raw byte slices cannot convey stride or detect such reshapes.
+
+Params stores source width and height as floats in uRes at bytes 0–7.
+There is no invSize field. The original shaders stretch the full normalized
+UV domain to 384×256 without cropping or letterboxing. Motion remains
+192×128. The shader converts displacement to UV using its fixed model scale.
+At 720p and 1080p the downscale reference averages four bilinear samples at
+quarter and three-quarter offsets per destination axis. Fractional sampling
+can differ by one 8-bit level from the floating-point reference. The original
+768×512 fixture samples exact source centers. Fence tests inject timeout and
+device-loss return values into the completion logic without hanging a GPU.
 
 ## Reproduce from the repository root
 
