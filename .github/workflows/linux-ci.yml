@@ -317,6 +317,16 @@ jobs:
             tools/gamescope-integration/dmabuf_feedback_probe.cpp "$dir/proto.o" \
             $(pkg-config --libs wayland-client) -o "$dir/probe"
           python3 -B tools/gamescope-integration/test_dmabuf_feedback_wire.py --binary "$dir/probe"
+      - name: Test optional FIFO and commit-timing neutral wire fixture (no ordering authority)
+        shell: bash
+        run: |
+          set -euo pipefail
+          protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
+          if [[ -r "$protocols/staging/fifo/fifo-v1.xml" && -r "$protocols/staging/commit-timing/commit-timing-v1.xml" ]]; then
+            bash tools/gamescope-integration/test-ordered-wire.sh
+          else
+            echo 'HOLD: runner protocol package lacks FIFO or commit-timing; wire fixture not executed'
+          fi
       - name: Test raw import format and exact DRM modifier capability proof
         shell: bash
         run: |
