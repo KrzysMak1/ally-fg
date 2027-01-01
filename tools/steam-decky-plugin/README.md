@@ -83,3 +83,27 @@ or lock identity changes, including watch loss. Ordinary UI read polling does
 not count as a mutation. It is not a running daemon; delivery is asynchronous,
 so the boundary lease remains mandatory. This does not claim an instantaneous
 physical NPU/display kill or trusted launch/capture authority.
+
+
+## Read-only owner diagnostic feed (inactive)
+
+The optional `owner_diagnostic` RPC field is a bounded **recent reported
+review phase**, not current launch, model, frame generation or presentation
+authority. Existing `active_appid: null`, unverified NPU and disabled/HOLD
+are unchanged. Missing, stale, malformed, wrong-AppID/revision, disabled
+or wrong-model reports yield null; preference editing remains independent.
+
+The [owner publisher](../steam-launch-owner/SELECTION-BOUNDARY.md#optional-hold-only-status-publication)
+requires the exact issued selection boundary, current launch/source
+rechecks and held preference lock. It writes one versioned private
+snapshot atomically including exact session, launch epoch, AppID,
+preference revision, RIFE 2× enabled preference, boot identity and monotonic
+sample time. Physical NPU, generated-present and runtime-active flags
+are always false. No daemon or real owner connection is added.
+
+The Decky reader only reads that file under its settings lock, checking
+owner/mode/identity, strict schema, same boot, less than five seconds old
+and exact saved preference. It cannot independently know the current
+launch epoch, so reports are explicitly historical and unverified current
+launch. A file cannot mint authority. RIFE is a portable candidate;
+original DualPyr has no qualified Linux model. No CPU/GPU model fallback.
