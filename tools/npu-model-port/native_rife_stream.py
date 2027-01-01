@@ -71,8 +71,10 @@ def profile_record(root,generation,pair):
             raise ValueError("Duplicate profile key")
         return obj
     from midpoint import verify_runs
-    verify_runs(json.loads(raw,object_pairs_hook=unique),1)
-    return dict(name=name,sha256=hashlib.sha256(raw).hexdigest())
+    events=json.loads(raw,object_pairs_hook=unique)
+    verify_runs(events,1)
+    duration,=(e["dur"] for e in events if e.get("cat")=="Session" and e.get("name")=="model_run")
+    return dict(name=name,sha256=hashlib.sha256(raw).hexdigest(),ort_model_run_us=duration)
 
 
 def validate_input_arrays(a,b):
@@ -106,13 +108,13 @@ def pair_ids(generation,pair,first,second):
         raise ValueError("Invalid pair identity")
 
 
-def run_pair(child,root,report,generation,pair,first,second,a,b,timeout_ms):
+def run_pair(child,root,report,generation,pair,first,second,a,b,timeout_ms,*,verify=None):
     pair_ids(generation,pair,first,second)
     if type(timeout_ms) is not int or not 1<=timeout_ms<=30000:
         raise ValueError("Invalid pair timeout")
     data=input_bytes(a,b)
     deadline=time.monotonic_ns()+timeout_ms*1_000_000
-    return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline)
+    return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline,verify=verify)
 
 
 def run_pair_until(child,root,report,generation,pair,first,second,a,b,deadline):
@@ -125,7 +127,7 @@ def run_pair_until(child,root,report,generation,pair,first,second,a,b,deadline):
     return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline)
 
 
-def _run_pair_data(child,root,report,generation,pair,first,second,data,deadline):
+def _run_pair_data(child,root,report,generation,pair,first,second,data,deadline,*,verify=None):
     token=(generation,pair,first,second,deadline)
     write_until(child.stdin,HEADER.pack(b"RFS1",INPUT_BYTES,*token),deadline)
     write_until(child.stdin,data,deadline)
@@ -139,6 +141,7 @@ def _run_pair_data(child,root,report,generation,pair,first,second,data,deadline)
     profile=profile_record(root,generation,pair)
     if admission.report_summary(root)!=report:
         raise ValueError("Compiler report changed")
+    if verify: verify()
     remaining(deadline)
     write_until(child.stdin,b"A",deadline)
     return candidate,profile
@@ -161,16 +164,19 @@ def open_admitted(child,root,model,compile_timeout,*,admission_check=None):
     return report
 
 
-def supervise(child,root,model,compile_timeout,pairs,timeout_ms):
-    report=open_admitted(child,root,model,compile_timeout)
+def supervise(child,root,model,compile_timeout,pairs,timeout_ms,*,level=None):
+    verify=admission.profile_guard(child,root,level)
+    report=open_admitted(child,root,model,compile_timeout,admission_check=verify)
     import numpy as np
     rng=np.random.default_rng(422)
     a=rng.random((1,3,H,W),dtype=np.float32)
     records=[]
     for pair in range(1,pairs+1):
         b=np.ascontiguousarray(np.roll(a,1,axis=3))
-        candidate,profile=run_pair(child,root,report,1,pair,pair,pair+1,a,b,timeout_ms)
-        records.append(dict(pair=pair,profile=profile,field_sha256=hashlib.sha256(candidate).hexdigest()))
+        start=time.monotonic_ns()
+        candidate,profile=run_pair(child,root,report,1,pair,pair,pair+1,a,b,timeout_ms,verify=verify)
+        elapsed=time.monotonic_ns()-start
+        records.append(dict(pair=pair,profile=profile,verified_pair_ns=elapsed,field_sha256=hashlib.sha256(candidate).hexdigest()))
         del candidate
         a=b
     child.stdin.close()
@@ -180,7 +186,9 @@ def supervise(child,root,model,compile_timeout,pairs,timeout_ms):
     return report,records
 
 
-def run(binary,library,model,compile_timeout,pairs,timeout_ms):
+def run(binary,library,model,compile_timeout,pairs,timeout_ms,*,level=None):
+    if level is not None:
+        admission.vaiml_bytes(level)
     if (not binary.is_absolute() or not library.is_absolute()
             or type(compile_timeout) is not int or not 1<=compile_timeout<=3600
             or type(pairs) is not int or not 1<=pairs<=MAX_PAIRS
@@ -195,11 +203,12 @@ def run(binary,library,model,compile_timeout,pairs,timeout_ms):
         env[name]=value
     with tempfile.TemporaryDirectory(prefix="ally-rife-native-stream-") as tmp:
         root=Path(tmp).resolve()
-        child=subprocess.Popen([str(binary),"--stream-trusted-vitisai-only",str(library),str(root)],
+        child=subprocess.Popen([str(binary),"--stream-trusted-vitisai-only",str(library),str(root)]
+                               + ([] if level is None else [f"--vaiml-level={level}"]),
                                stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,
                                env=env,start_new_session=True)
         try:
-            report,records=supervise(child,root,model,compile_timeout,pairs,timeout_ms)
+            report,records=supervise(child,root,model,compile_timeout,pairs,timeout_ms,level=level)
         finally:
             try:
                 status=admission.terminate_owned_group(child)
@@ -212,9 +221,9 @@ def run(binary,library,model,compile_timeout,pairs,timeout_ms):
             if profile_record(root,1,record["pair"])!=record["profile"]:
                 raise ValueError("Completed native profile changed")
         return dict(status="native_vitisai_synthetic_stream_diagnostic",
-                    model_sha256=admission.PINNED,compiler=report,pairs=pairs,
-                    fields=[dict(pair=r["pair"],field_sha256=r["field_sha256"],
-                                 profile_sha256=r["profile"]["sha256"]) for r in records],
+                    **admission.profile_result(root,level),model_sha256=admission.PINNED,compiler=report,pairs=pairs,
+                    fields=[dict(pair=r["pair"],verified_pair_ns=r["verified_pair_ns"],field_sha256=r["field_sha256"],
+                                 ort_model_run_us=r["profile"]["ort_model_run_us"],profile_sha256=r["profile"]["sha256"]) for r in records],
                     hardware_verified=False,npu_only_verified=False,
                     bf16_reference_compared=False,live_pipeline_verified=False,
                     streaming_qualified=False)
@@ -228,10 +237,11 @@ def main():
     parser.add_argument("--compile-timeout",type=int,default=1800)
     parser.add_argument("--pairs",type=int,default=2)
     parser.add_argument("--pair-timeout-ms",type=int,default=30000)
+    parser.add_argument("--vaiml-level",type=int,choices=(1,2,3))
     args=parser.parse_args()
     try:
         print(json.dumps(run(args.binary,args.trusted_vitisai_library,args.model,
-                             args.compile_timeout,args.pairs,args.pair_timeout_ms)))
+                             args.compile_timeout,args.pairs,args.pair_timeout_ms,level=args.vaiml_level)))
     except (OSError,ValueError,RuntimeError,TimeoutError,KeyError,TypeError,
             subprocess.TimeoutExpired,ImportError) as error:
         raise SystemExit(f"HOLD: native synthetic stream diagnostic ({type(error).__name__})") from None

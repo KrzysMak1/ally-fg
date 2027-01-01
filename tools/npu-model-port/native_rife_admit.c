@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <openssl/sha.h>
 #include "onnxruntime_c_api.h"
+#include "rife_vaiml.h"
 
 #if ORT_API_VERSION != 25
 #error "Use the reviewed upstream ORT v1.25.0 C headers"
@@ -107,7 +108,7 @@ static int assigned(const OrtApi *api,const OrtSession *s) {
     return 1;
 }
 
-static int admit(const char *path,const char *cache,int streaming) {
+static int admit(const char *path,const char *cache,int streaming,int level) {
 #ifndef ALLY_NATIVE_RIFE_STREAM_DIAGNOSTIC
     (void)streaming;
 #endif
@@ -127,8 +128,9 @@ static int admit(const char *path,const char *cache,int streaming) {
     char **providers=NULL;
     int count=0,owns=0,vitis=0,result=1;
     const char *phase="trusted library/private fresh cache";
-    const char *keys[]={"cache_dir","cache_key","enable_cache_file_io_in_mem"};
-    const char *values[]={cache,"rife422_native","0"};
+    char config_path[4096]={0};
+    const char *keys[]={"cache_dir","cache_key","enable_cache_file_io_in_mem","config_file"};
+    const char *values[]={cache,"rife422_native","0",config_path};
     char response[8];
     if (geteuid()==0 || getuid()!=geteuid() || path[0]!='/' || !(resolved=realpath(path,NULL)) || stat(resolved,&s) ||
         !S_ISREG(s.st_mode) || !private_empty_dir(cache)) goto done;
@@ -178,7 +180,10 @@ static int admit(const char *path,const char *cache,int streaming) {
     CHECK(api->DisableProfiling(opts));
     CHECK(api->AddSessionConfigEntry(opts,"session.disable_cpu_ep_fallback","1"));
     CHECK(api->AddSessionConfigEntry(opts,"session.record_ep_graph_assignment_info","1"));
-    CHECK(api->SessionOptionsAppendExecutionProvider_VitisAI(opts,keys,values,3));
+    phase="fresh VAIML BF16 profile";
+    if (level && !rife_config(cache,level,config_path,sizeof(config_path))) goto done;
+    CHECK(api->SessionOptionsAppendExecutionProvider_VitisAI(opts,keys,values,level ? 4 : 3));
+    if (level) printf("VAIML%d\n",level);
     puts("READY"); fflush(stdout);
     phase="pinned model transport";
     if (!read_pinned(&model,&length)) goto done;
@@ -225,12 +230,14 @@ done:
 }
 
 int main(int argc,char **argv) {
-    if (argc==4 && !strcmp(argv[1],"--admit-trusted-vitisai-only"))
-        return admit(argv[2],argv[3],0);
+    int level=argc==5 ? rife_level(argv[4]) : 0;
+    if (level<0) return 2;
+    if ((argc==4 || argc==5) && !strcmp(argv[1],"--admit-trusted-vitisai-only"))
+        return admit(argv[2],argv[3],0,level);
 #ifdef ALLY_NATIVE_RIFE_STREAM_DIAGNOSTIC
-    if (argc==4 && !strcmp(argv[1],"--stream-trusted-vitisai-only"))
-        return admit(argv[2],argv[3],1);
+    if ((argc==4 || argc==5) && !strcmp(argv[1],"--stream-trusted-vitisai-only"))
+        return admit(argv[2],argv[3],1,level);
 #endif
-    fputs("Usage: native_rife_admit --admit-trusted-vitisai-only /absolute/runtime.so /private/cache\n",stderr);
+    fputs("Usage: native_rife_admit --admit-trusted-vitisai-only /absolute/runtime.so /private/cache [--vaiml-level=1|2|3]\n",stderr);
     return 2;
 }
