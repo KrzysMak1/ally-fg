@@ -186,6 +186,31 @@ jobs:
           test "$result" -eq 1
           grep -F 'VitisAI provider unavailable or ambiguous' "$RUNNER_TEMP/native-rife-admit.log"
           test ! -e "$missing"
+      - name: Verify native streaming diagnostic output completeness and generic refusal
+        shell: bash
+        run: |
+          set -euo pipefail
+          headers="$RUNNER_TEMP/ort-api25-headers"
+          lib=$(find "$RUNNER_TEMP/ally-test-python" -type f -name 'libonnxruntime.so.1.32.0' -print -quit)
+          test -f "$lib"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -isystem "$headers" tools/npu-model-port/test_native_rife_stream_output.c -lm -o "$RUNNER_TEMP/native-stream-output-test"
+          "$RUNNER_TEMP/native-stream-output-test"
+          for flag in -ffast-math -ffinite-math-only; do
+            if cc -std=c11 -O2 "$flag" -isystem "$headers" -fsyntax-only tools/npu-model-port/test_native_rife_stream_output.c > "$RUNNER_TEMP/native-stream-flags.log" 2>&1; then
+              echo "unexpected acceptance of $flag" >&2
+              exit 1
+            fi
+            grep -F 'Native field validation requires strict IEEE NaN semantics' "$RUNNER_TEMP/native-stream-flags.log"
+          done
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -DALLY_NATIVE_RIFE_STREAM_DIAGNOSTIC -isystem "$headers" tools/npu-model-port/native_rife_admit.c tools/npu-model-port/native_rife_stream.c -ldl -lcrypto -lm -o "$RUNNER_TEMP/native-rife-stream"
+          missing="$RUNNER_TEMP/must-not-read-rife-model.onnx"
+          test ! -e "$missing"
+          result=0
+          "$RUNNER_TEMP/ally-test-python/bin/python" -B tools/npu-model-port/native_rife_stream.py --binary "$RUNNER_TEMP/native-rife-stream" --trusted-vitisai-library "$lib" --model "$missing" > "$RUNNER_TEMP/native-rife-stream.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/native-rife-stream.log"
+          test "$result" -eq 1
+          grep -F 'VitisAI provider unavailable or ambiguous' "$RUNNER_TEMP/native-rife-stream.log"
+          test ! -e "$missing"
 
   gamescope-source-tests:
     runs-on: ubuntu-latest

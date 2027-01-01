@@ -17,6 +17,9 @@
 #endif
 
 typedef const OrtApiBase* (ORT_API_CALL *GetApiBaseFn)(void);
+#ifdef ALLY_NATIVE_RIFE_STREAM_DIAGNOSTIC
+int native_rife_stream(const OrtApi*,OrtSession*,const char*);
+#endif
 static const char ep[]="VitisAIExecutionProvider";
 static const char pinned[]="dc99be65bf93c0b93d00007257f4f41d56b1db6138ecec7af236b5cb6b97af24";
 static int ok(const OrtApi *a,OrtStatus *s) {
@@ -104,7 +107,10 @@ static int assigned(const OrtApi *api,const OrtSession *s) {
     return 1;
 }
 
-static int admit(const char *path,const char *cache) {
+static int admit(const char *path,const char *cache,int streaming) {
+#ifndef ALLY_NATIVE_RIFE_STREAM_DIAGNOSTIC
+    (void)streaming;
+#endif
     char *resolved=NULL;
     void *lib=NULL,*symbol=NULL;
     Dl_info owner;
@@ -191,9 +197,17 @@ static int admit(const char *path,const char *cache) {
     puts("ADMITTED"); fflush(stdout);
     /* Parent validates the fresh compiler report while the session is alive.
        This admission-only prototype never accepts frame input or calls Run. */
-    phase="parent compiler evidence";
-    if (!fgets(response,sizeof(response),stdin) || strcmp(response,"stop\n") || fgetc(stdin)!=EOF)
-        goto done;
+#ifdef ALLY_NATIVE_RIFE_STREAM_DIAGNOSTIC
+    if (streaming) {
+        phase="bounded native stream";
+        if (!native_rife_stream(api,session,cache)) goto done;
+    } else
+#endif
+    {
+        phase="parent compiler evidence";
+        if (!fgets(response,sizeof(response),stdin) || strcmp(response,"stop\n") || fgetc(stdin)!=EOF)
+            goto done;
+    }
     result=0;
 done:
     if (api) {
@@ -211,9 +225,12 @@ done:
 }
 
 int main(int argc,char **argv) {
-    if (argc!=4 || strcmp(argv[1],"--admit-trusted-vitisai-only")) {
-        fputs("Usage: native_rife_admit --admit-trusted-vitisai-only /absolute/runtime.so /private/cache\n",stderr);
-        return 2;
-    }
-    return admit(argv[2],argv[3]);
+    if (argc==4 && !strcmp(argv[1],"--admit-trusted-vitisai-only"))
+        return admit(argv[2],argv[3],0);
+#ifdef ALLY_NATIVE_RIFE_STREAM_DIAGNOSTIC
+    if (argc==4 && !strcmp(argv[1],"--stream-trusted-vitisai-only"))
+        return admit(argv[2],argv[3],1);
+#endif
+    fputs("Usage: native_rife_admit --admit-trusted-vitisai-only /absolute/runtime.so /private/cache\n",stderr);
+    return 2;
 }
