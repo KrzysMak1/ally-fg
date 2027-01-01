@@ -37,3 +37,37 @@ jobs:
           result=0
           "$bin" pace 2 160 100 || result=$?
           test "$result" -eq 2
+
+  linux-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install software Vulkan and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers python3-gi
+      - name: Run read-only NPU inventory and capture fixture tests
+        run: |
+          /usr/bin/python3 -B tools/npu-preflight/test_preflight.py
+          /usr/bin/python3 -B -m unittest discover -s tools/linux-capture -v
+      - name: Validate shader compilation
+        run: |
+          python3 -B -m unittest discover -s tools/vulkan-shaders -v
+          python3 -B tools/vulkan-shaders/compile_shaders.py --output "$RUNNER_TEMP/ally-fg-shaders"
+      - name: Execute headless software Vulkan fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          export VK_DRIVER_FILES="$icd"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/vulkan-smoke/smoke.c -lvulkan -o "$RUNNER_TEMP/ally-fg-smoke"
+          "$RUNNER_TEMP/ally-fg-smoke" "$RUNNER_TEMP/ally-fg-shaders"
+          export ALLY_FG_SMOKE_BIN="$RUNNER_TEMP/ally-fg-smoke"
+          export ALLY_FG_SMOKE_SHADERS="$RUNNER_TEMP/ally-fg-shaders"
+          python3 -B -m unittest discover -s tools/vulkan-smoke -v
