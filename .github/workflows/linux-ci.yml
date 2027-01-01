@@ -466,3 +466,10 @@ jobs:
           g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Wmisleading-indentation -Werror \
             tools/gamescope-integration/test_raw_image_capability.cpp -o "$RUNNER_TEMP/allyfg-raw-capability"
           "$RUNNER_TEMP/allyfg-raw-capability"
+      - name: Test preallocated early native copy with neutral Vulkan API mock
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++23 -fno-exceptions -ffast-math -Wall -Wextra -Werror -pedantic \
+            tools/gamescope-integration/test_early_private_copy.cpp -o "$RUNNER_TEMP/allyfg-early-private-copy"
+          timeout 12 "$RUNNER_TEMP/allyfg-early-private-copy"
