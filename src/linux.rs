@@ -90,6 +90,35 @@ mod tests {
     }
 
     #[test]
+    fn analyze_stream_command_processes_pixels_but_inspect_does_not() {
+        let mut fixture = Vec::new();
+        for pts in [0u64, 60] {
+            fixture.extend_from_slice(b"AF01RGBA");
+            for n in [1u32, 1, 4, 4] {
+                fixture.extend_from_slice(&n.to_le_bytes());
+            }
+            fixture.extend_from_slice(&pts.to_le_bytes());
+            fixture.extend_from_slice(b"RGBA");
+        }
+        for command in ["inspect-stream", "analyze-stream"] {
+            let args = [command, "--count", "2"].map(OsString::from);
+            let mut output = Vec::new();
+            assert!(run(&args, &mut std::io::Cursor::new(&fixture), &mut output).is_ok());
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(
+                output.contains("analysis=cpu_reference"),
+                command == "analyze-stream"
+            );
+            if command == "analyze-stream" {
+                assert!(output.contains("motion=primed"));
+                assert!(output.contains("mean_diff=0"));
+                assert!(output.contains("is_static=true"));
+            }
+            assert!(output.ends_with("validated_frames=2\n"));
+        }
+    }
+
+    #[test]
     fn non_utf8_arguments_report_an_error_instead_of_panicking() {
         use std::os::unix::ffi::OsStringExt;
         assert!(render(&[OsString::from_vec(vec![0xff])]).is_err());
@@ -98,12 +127,13 @@ mod tests {
 
 use std::ffi::OsString;
 use std::process::ExitCode;
+mod frame_analysis;
 mod frame_stream;
 mod pacing;
 
 const USAGE: &str = "Ally FrameGen: experimental Linux port
 \
-Usage: ally_fg [--help | --version | status | pace MULTIPLIER PREVIOUS_NS CURRENT_NS | inspect-stream --count N [--multiplier M]]
+Usage: ally_fg [--help | --version | status | pace MULTIPLIER PREVIOUS_NS CURRENT_NS | {inspect-stream|analyze-stream} --count N [--multiplier M]]
 \
   status       Report currently implemented Linux components
 \
@@ -118,6 +148,10 @@ Usage: ally_fg [--help | --version | status | pace MULTIPLIER PREVIOUS_NS CURREN
                   and synthetic source-PTS predictions (2X default, M=2..4).
 \
                   No pixel output. Require producer EOF.
+\
+  analyze-stream  Same input, with CPU reference 384x256 planar RGB downscale
+\
+                  and motion/idle metrics. Not GPU parity, inference or rendering.
 \
 No live frame generation backend is available yet.";
 
@@ -144,7 +178,9 @@ fn render(args: &[OsString]) -> Result<String, String> {
 \
             frame pacing: synthetic timestamp validation only
 \
-            AF01 stream: bounded offline inspection and source-PTS predictions"
+            AF01 stream: bounded offline inspection and source-PTS predictions
+\
+            CPU frame analysis: optional reference downscale and motion metrics"
             .to_owned()),
         ["pace", multiplier, previous_ns, current_ns] => {
             let multiplier = multiplier
@@ -184,7 +220,10 @@ fn run(
     reader: &mut impl std::io::Read,
     writer: &mut impl std::io::Write,
 ) -> Result<(), String> {
-    if args.first().is_some_and(|arg| arg == "inspect-stream") {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "inspect-stream" || arg == "analyze-stream")
+    {
         let args: Vec<&str> = args
             .iter()
             .map(|arg| {
@@ -193,11 +232,14 @@ fn run(
             })
             .collect::<Result<_, _>>()?;
         let (count, multiplier) = match args.as_slice() {
-            ["inspect-stream", "--count", count] => (*count, "2"),
-            ["inspect-stream", "--count", count, "--multiplier", multiplier] => {
-                (*count, *multiplier)
+            [_, "--count", count] => (*count, "2"),
+            [_, "--count", count, "--multiplier", multiplier] => (*count, *multiplier),
+            _ => {
+                return Err(format!(
+                    "usage: ally_fg {} --count N [--multiplier M]",
+                    args[0]
+                ))
             }
-            _ => return Err("usage: ally_fg inspect-stream --count N [--multiplier M]".to_owned()),
         };
         let count = count
             .parse::<usize>()
@@ -205,7 +247,11 @@ fn run(
         let multiplier = multiplier
             .parse::<u8>()
             .map_err(|_| "multiplier must be 2, 3 or 4".to_owned())?;
-        return frame_stream::inspect_stream(reader, writer, count, multiplier);
+        return if args[0] == "analyze-stream" {
+            frame_stream::analyze_stream(reader, writer, count, multiplier)
+        } else {
+            frame_stream::inspect_stream(reader, writer, count, multiplier)
+        };
     }
     let output = render(args)?;
     writeln!(writer, "{output}").map_err(|error| format!("cannot write output: {error}"))?;

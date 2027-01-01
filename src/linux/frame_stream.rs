@@ -182,6 +182,55 @@ mod tests {
     }
 
     #[test]
+    fn analyze_restarts_on_geometry_and_timestamp_gap() {
+        fn color_record(width: u32, height: u32, pts: u64, color: [u8; 4]) -> Vec<u8> {
+            let mut r = record(width, height, pts);
+            for px in r[32..].chunks_exact_mut(4) {
+                px.copy_from_slice(&color);
+            }
+            r
+        }
+        let black = [0, 0, 0, 255];
+        let white = [255, 255, 255, 255];
+        let data = [
+            color_record(1, 2, 0, black),
+            color_record(1, 2, 60, white),
+            color_record(2, 1, 120, black),
+            color_record(2, 1, 180, black),
+            color_record(2, 1, 250_000_181, white),
+            color_record(2, 1, 250_000_241, white),
+        ]
+        .concat();
+        let mut output = Vec::new();
+        assert!(analyze_stream(&mut Cursor::new(data), &mut output, 6, 2).is_ok());
+        let output = String::from_utf8(output).unwrap();
+        let lines: Vec<_> = output.lines().collect();
+        assert!(lines[1].contains("scene_cut=true"));
+        assert!(lines[1].contains("idle_score=8"));
+        assert!(lines[2].ends_with("pacing=geometry_change analysis=cpu_reference motion=primed"));
+        assert!(lines[3].contains("is_static=true static_streak=1 idle_score=0 idle=true"));
+        assert!(lines[4].ends_with("pacing=discontinuity analysis=cpu_reference motion=primed"));
+        assert!(lines[5].contains("is_static=true static_streak=1 idle_score=0 idle=true"));
+        assert_eq!(lines[6], "validated_frames=6");
+    }
+
+    #[test]
+    fn analyze_rejects_malformed_or_truncated_before_reporting_pixels() {
+        let mut invalid = record(1, 1, 0);
+        invalid[0] = b'X';
+        let truncated = record(2, 2, 0)[..35].to_vec();
+        let extra = [record(1, 1, 0), vec![0]].concat();
+        for (data, expect_summary) in [(invalid, false), (truncated, false), (extra, true)] {
+            let mut output = Vec::new();
+            assert!(analyze_stream(&mut Cursor::new(data), &mut output, 1, 2).is_err());
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(output.contains("analysis=cpu_reference"), expect_summary);
+            assert!(!output.contains("validated_frames"));
+            assert!(!output.contains("XXX"));
+        }
+    }
+
+    #[test]
     fn incremental_short_reads_work_and_pixels_are_not_printed() {
         struct Short<R>(R);
         impl<R: Read> Read for Short<R> {
@@ -197,7 +246,7 @@ mod tests {
     }
 }
 
-use super::{pacing, MAX_CAPTURE_GAP_NS};
+use super::{frame_analysis::FrameAnalyzer, pacing, MAX_CAPTURE_GAP_NS};
 use std::io::{self, Read, Write};
 
 const MAX_COUNT: usize = 120;
@@ -268,16 +317,36 @@ fn read_exact(
     })
 }
 
-/// Consume bounded AF01 records incrementally, printing metadata only.
-/// No pixel allocation, image processing or presentation is performed. The
-/// predictions below use source PTS, not wall-clock render deadlines, and
-/// are estimates superseded by subsequent captures. A stream is complete
-/// only when the agreed number of records is followed by EOF.
+/// Inspect metadata incrementally without storing or analyzing pixels.
 pub(crate) fn inspect_stream(
     reader: &mut impl Read,
     writer: &mut impl Write,
     count: usize,
     multiplier: u8,
+) -> Result<(), String> {
+    process_stream(reader, writer, count, multiplier, false)
+}
+
+/// Explicit opt-in CPU reference analysis. Store at most one validated,
+/// bounded RGBA payload and two fixed-size planar RGB tensors.
+pub(crate) fn analyze_stream(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    count: usize,
+    multiplier: u8,
+) -> Result<(), String> {
+    process_stream(reader, writer, count, multiplier, true)
+}
+
+/// The predictions use source PTS, not wall-clock render deadlines, and
+/// are estimates superseded by subsequent captures. A stream is complete
+/// only when the agreed number of records is followed by EOF.
+fn process_stream(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    count: usize,
+    multiplier: u8,
+    analyze: bool,
 ) -> Result<(), String> {
     if !(1..=MAX_COUNT).contains(&count) {
         return Err("count must be 1..120".to_owned());
@@ -287,22 +356,37 @@ pub(crate) fn inspect_stream(
     }
     let mut previous: Option<FrameHeader> = None;
     let mut scratch = [0u8; 64 * 1024];
+    let mut analyzer = analyze.then(FrameAnalyzer::default);
+    let mut payload = Vec::new();
     for frame_index in 1..=count {
         let mut bytes = [0; HEADER_BYTES];
         read_exact(reader, &mut bytes, "header", frame_index)?;
         let frame = parse_header(&bytes, previous.map(|header| header.pts_ns))
             .map_err(|error| format!("frame {frame_index}: {error}"))?;
         let geometry = frame.geometry;
-        let mut remaining = geometry.payload_bytes as usize;
-        while remaining != 0 {
-            let chunk = remaining.min(scratch.len());
-            read_exact(reader, &mut scratch[..chunk], "payload", frame_index)?;
-            remaining -= chunk;
+        let size = geometry.payload_bytes as usize;
+        if analyze {
+            if size > payload.len() {
+                payload
+                    .try_reserve_exact(size - payload.len())
+                    .map_err(|error| {
+                        format!("frame {frame_index}: cannot allocate RGBA payload: {error}")
+                    })?;
+            }
+            payload.resize(size, 0u8);
+            read_exact(reader, &mut payload, "payload", frame_index)?;
+        } else {
+            let mut remaining = size;
+            while remaining != 0 {
+                let chunk = remaining.min(scratch.len());
+                read_exact(reader, &mut scratch[..chunk], "payload", frame_index)?;
+                remaining -= chunk;
+            }
         }
 
-        let timing = match previous {
-            None => "pacing=primed".to_owned(),
-            Some(last) if last.geometry != geometry => "pacing=geometry_change".to_owned(),
+        let (timing, reset_history) = match previous {
+            None => ("pacing=primed".to_owned(), true),
+            Some(last) if last.geometry != geometry => ("pacing=geometry_change".to_owned(), true),
             Some(last) => match pacing::extrapolation_schedule(
                 last.pts_ns,
                 frame.pts_ns,
@@ -316,17 +400,27 @@ pub(crate) fn inspect_stream(
                         .map(u64::to_string)
                         .collect::<Vec<_>>()
                         .join(",");
-                    format!("pacing=predicted predicted_generated_pts_ns={predicted} predicted_next_real_pts_ns={}",
-                        plan.next_real_estimate_ns)
+                    (format!("pacing=predicted predicted_generated_pts_ns={predicted} predicted_next_real_pts_ns={}",
+                        plan.next_real_estimate_ns), false)
                 }
                 // A legal timestamp can still be unsuitable for prediction:
                 // discontinuity, sub-nanosecond target spacing or overflow.
-                _ => "pacing=discontinuity".to_owned(),
+                _ => ("pacing=discontinuity".to_owned(), true),
             },
+        };
+        let analysis = if let Some(analyzer) = &mut analyzer {
+            let observation = analyzer
+                .observe(geometry.width, geometry.height, &payload, reset_history)
+                .map_err(|error| {
+                    format!("frame {frame_index}: CPU reference analysis failed: {error}")
+                })?;
+            format!(" {observation}")
+        } else {
+            String::new()
         };
         writeln!(
             writer,
-            "frame={frame_index} width={} height={} stride={} payload_bytes={} pts_ns={} {timing}",
+            "frame={frame_index} width={} height={} stride={} payload_bytes={} pts_ns={} {timing}{analysis}",
             geometry.width, geometry.height, geometry.stride, geometry.payload_bytes, frame.pts_ns
         )
         .map_err(|error| format!("cannot write frame summary: {error}"))?;
