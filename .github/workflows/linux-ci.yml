@@ -231,6 +231,9 @@ jobs:
           lib=$(find "$RUNNER_TEMP/ally-test-python" -type f -name 'libonnxruntime.so.1.32.0' -print -quit)
           test -f "$lib"
           bash tools/npu-model-port/test_ort_run_profile_probe.sh "$headers" "$lib"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -isystem "$headers" tools/npu-model-port/ort_run_profile_probe.c -ldl -o "$RUNNER_TEMP/actual-generic-probe"
+          export ALLY_TEST_GENERIC_PROBE="$RUNNER_TEMP/actual-generic-probe" ALLY_TEST_GENERIC_ORT="$lib" ALLY_TEST_GENERIC_VERSION=1.32.0
+          "$RUNNER_TEMP/ally-test-python/bin/python" -B -m unittest discover -s tools/npu-model-port -p test_private_native_admission.py -v
           cc -std=c11 -Wall -Wextra -Werror -pedantic -isystem "$headers" tools/npu-model-port/test_ort_run_lifecycle.c -ldl -o "$RUNNER_TEMP/ort-run-lifecycle"
           python3 -B tools/npu-model-port/test_ort_run_lifecycle.py --binary "$RUNNER_TEMP/ort-run-lifecycle" --trusted-generic-cpu-library "$lib"
       - name: Verify native VitisAI admission refuses generic runtime before model read
