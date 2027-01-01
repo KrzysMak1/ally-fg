@@ -169,6 +169,23 @@ jobs:
           bash tools/npu-model-port/test_ort_run_profile_probe.sh "$headers" "$lib"
           cc -std=c11 -Wall -Wextra -Werror -pedantic -isystem "$headers" tools/npu-model-port/test_ort_run_lifecycle.c -ldl -o "$RUNNER_TEMP/ort-run-lifecycle"
           python3 -B tools/npu-model-port/test_ort_run_lifecycle.py --binary "$RUNNER_TEMP/ort-run-lifecycle" --trusted-generic-cpu-library "$lib"
+      - name: Verify native VitisAI admission refuses generic runtime before model read
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
+          headers="$RUNNER_TEMP/ort-api25-headers"
+          lib=$(find "$RUNNER_TEMP/ally-test-python" -type f -name 'libonnxruntime.so.1.32.0' -print -quit)
+          test -f "$lib"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -isystem "$headers" tools/npu-model-port/native_rife_admit.c -ldl -lcrypto -o "$RUNNER_TEMP/native-rife-admit"
+          missing="$RUNNER_TEMP/must-not-read-rife-model.onnx"
+          test ! -e "$missing"
+          result=0
+          "$RUNNER_TEMP/ally-test-python/bin/python" -B tools/npu-model-port/native_rife_admit.py --binary "$RUNNER_TEMP/native-rife-admit" --trusted-vitisai-library "$lib" --model "$missing" > "$RUNNER_TEMP/native-rife-admit.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/native-rife-admit.log"
+          test "$result" -eq 1
+          grep -F 'VitisAI provider unavailable or ambiguous' "$RUNNER_TEMP/native-rife-admit.log"
+          test ! -e "$missing"
 
   gamescope-source-tests:
     runs-on: ubuntu-latest
