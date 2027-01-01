@@ -1,9 +1,12 @@
 import hashlib
 import json
+import os
+import stat
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 import runtime
@@ -38,7 +41,7 @@ class HostTests(unittest.TestCase):
             root = Path(work)
             dev = root / "sys/class/accel/accel0/device"
             dev.mkdir(parents=True)
-            (dev / "vendor").write_text("0x1002\n")
+            (dev / "vendor").write_text("0x1022\n")
             (dev / "device").write_text("0x17f0\n")
             (dev / "revision").write_text("0x10\n")
             driver = root / "drivers/amdxdna"
@@ -47,10 +50,31 @@ class HostTests(unittest.TestCase):
             node = root / "dev/accel/accel0"
             node.parent.mkdir(parents=True)
             node.touch()  # A deliberately regular file must not pass.
+            (dev.parent / "dev").write_text("261:0\n")
             row, = runtime.device_info(root, access=lambda *_: True)
             self.assertTrue(row["amdxdna"])
             self.assertFalse(row["character_device"])
             self.assertFalse(row["user_rw"])
+            self.assertFalse(row["device_number_matches"])
+            with patch.object(runtime, "node_identity", return_value=(True, "261:1", False)):
+                access = Mock(return_value=True)
+                row, = runtime.device_info(root, access=access)
+                self.assertFalse(row["user_rw"])
+                access.assert_not_called()
+            (dev / "vendor").write_text("0x1002\n")
+            row, = runtime.device_info(root, access=lambda *_: True)
+            self.assertFalse(row["amdxdna"])
+
+    def test_device_number_match(self):
+        node = Mock()
+        node.stat.return_value = SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=os.makedev(261, 0))
+        self.assertEqual(runtime.node_identity(node, "261:0"), (True, "261:0", True))
+        for expected in (None, "", "malformed", "261:1", "260:0", "-1:0", "261:0:0"):
+            self.assertEqual(runtime.node_identity(node, expected), (True, "261:0", False))
+        node.stat.return_value.st_mode = stat.S_IFREG
+        self.assertEqual(runtime.node_identity(node, "261:0"), (False, None, False))
+        node.stat.side_effect = FileNotFoundError()
+        self.assertEqual(runtime.node_identity(node, "261:0"), (False, None, False))
 
 
 class AssetsTests(unittest.TestCase):
