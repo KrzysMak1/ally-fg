@@ -212,6 +212,8 @@ jobs:
         run: python3 -B -m unittest discover -s tools/steam-decky-plugin -p 'test_*.py' -v
       - name: Test read-only local developer component inventory
         run: python3 -B -m unittest discover -s tools/developer-package -v
+      - name: Test inactive target qualification matrix
+        run: python3 -B -m unittest discover -s tools/target-qualification -v
       - name: Test XDNA runtime prerequisite fixture
         run: |
           python3 -B -m unittest discover -s tools/xdna-cachyos-runtime -v
