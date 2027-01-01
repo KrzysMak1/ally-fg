@@ -6,7 +6,7 @@ runs the genuine patched compositor and WSI build on a standard public
 GitHub hosted Linux runner, in a disposable Arch base-devel container.
 It does **not** install or launch Gamescope, bind DRM or Wayland, start
 a session, run an NPU model or validate actual GPU capture/presentation.
-A green compile would still leave those runtime and hardware gates open.
+A successful compile still leaves those runtime and hardware gates open.
 
 The job is manually dispatchable, or runs on main pushes changing the
 actual Gamescope integration source/patches or compile workflow/script.
@@ -34,8 +34,11 @@ Pinned upstream source hashes are verified using the existing probe,
 then stage 0, stock-command stage 1, nested feedback identity stage 2 and
 raw import capability evidence stage 3, then the Stage 4 optional
 stock-command compute diagnostic are checked and applied in order. All
-eight embedded headers and the embedded compute shader must match the
-standalone sources exactly. Stage 2 metadata, Stage 3 per-image format
+eight Stage 0–4 embedded headers and the embedded compute shader must
+match the standalone sources exactly before applying the Stage 5 raw
+SDR correction (new admission header also compared exactly), then
+Stage 6 stock composite feedback identity overlay. All seven patches
+are applied with checks in order. Stage 2 metadata, Stage 3 per-image format
 and Stage 4 compute gates remain explicit opt-in. The Stage 4 shader is
 compiled by the actual Meson generator, and its generated C header is
 checked for presence and hashed after the full build. No hardware
@@ -56,9 +59,28 @@ Stage 0–3 subsequently passed at ally-fg
 [53197257326](https://github.com/KrzysMak1/ally-fg/actions/runs/53197257326)
 (job 164736009405, 716/716 steps, ELF SHA-256
 `b2793e9817e19d0efb227673939207114359182794a4f0c0371552b545379ab3`).
-These builds do **not** qualify Stage 4; the new combination must pass
-its own full build. Stage 3's evidence gate is not proof of actual
-DMA-BUF importer behavior or target driver support. No redundant
+Stage 0–4 subsequently passed at ally-fg
+`1c1451ba2c345e14630658232b4647b1b5dec161`, public run
+[53198766999](https://github.com/KrzysMak1/ally-fg/actions/runs/53198766999)
+(job 164740838431, 717/717 steps, ELF SHA-256
+`b2e1b79b299e124a66d06eae77b91bc5d232eb30f6394083c9ee5067106078ee`).
+
+**Stage 0–6 actual full compile and link passed** at ally-fg
+`22f59c25a58b9a176a22e4001f80351a85f471d8`, exact upstream
+`7b1e43e0d713808195b561b1544a9c37ad6ad2a0`, public run
+[53200779070](https://github.com/KrzysMak1/ally-fg/actions/runs/53200779070)
+(job 164747195874, 717/717 steps, real executable link). ELF SHA-256
+`f670e3bb1614745c677ddd4f018ee313155a176d911c9084c767248462bcb78c`,
+Build ID `399573f8f1522cfc4b728192300f4fabfa1c551c`, actual Meson-generated
+shader header SHA-256
+`048cda7aa76e7a533337637c1b0fbd026d8358df438b0a693ad6b3ebc327c9e6`.
+
+These are exact source/build qualifications only. Stage 3's evidence
+gate is not proof of actual DMA-BUF importer behavior or target driver
+support; Stage 5/6 color and feedback association does not establish
+actual capture or generated presentation. Later standalone allocator,
+worker, coordinator and renderer components are not part of this stock
+compositor compile authority. No redundant
 source/mock test suite is executed by this compile job. Meson builds the
 ordinary full no-VR compositor configuration (DRM/Wayland/WSI/PipeWire)
 with the source's actual C++23 and no-exceptions build flags. Input

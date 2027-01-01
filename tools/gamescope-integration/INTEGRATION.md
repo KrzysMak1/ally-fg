@@ -1,10 +1,20 @@
-# Native compositor-owned integration design (next implementation)
+# Native compositor-owned integration: diagnostic implementation and remaining design
 
 Pinned upstream:
 [ValveSoftware/gamescope @ 7b1e43e0d713808195b561b1544a9c37ad6ad2a0](https://github.com/ValveSoftware/gamescope/tree/7b1e43e0d713808195b561b1544a9c37ad6ad2a0).
-This is a **proposed implementation sequence**, not an implemented
-display backend. The stage-0 patch and offline tests are separate from
-the source-level future hooks below.
+The pinned Stage 0–6 patch stack implements **default-off diagnostic**
+seams, not generated display integration. Stages 0/1 observe and stage
+selected real-base content in the stock command; 2/3 associate exact
+nested feedback and raw per-image capability; 4 performs the original
+DualPyr four-tap compute resize; 5 corrects raw SDR admission; 6 links
+the exact accepted capture/stock sequence and composite output to a
+nested feedback object. The actual full no-VR Arch build/link passed
+717/717 steps at the exact Stage 0–6 source revision; see
+[compile CI evidence](COMPILE-CI.md). Strict source checks,
+[software graphics parity](DOWNSCALE-DIAGNOSTIC.md) and
+private protocol fixtures are distinct from physical runtime evidence.
+The source references below describe the remaining actual integration,
+not authority to activate any generated GPU or display path.
 
 ## 1. Observe the actual selected, acquired game base frame
 
@@ -30,8 +40,8 @@ the source-level future hooks below.
 
 This hooks compositor ownership without injecting into the game, binding
 private Wayland protocols, or acquiring extra DRM resources. It is
-compatible in principle with host Gaming Mode and nested Gamescope,
-but backend behavior is tested separately.
+a source seam only; host Gaming Mode and nested runtime behavior
+are not yet qualified.
 
 ## 2. Bounded real-base snapshot and NPU handoff
 
@@ -103,6 +113,24 @@ worker state on resize, colorspace, surface replacement, connector
 hotplug, focus or model reset. A stale completion cannot enter a newer
 epoch.
 
+The completed [owned AFGP adapter](OWNED-AFGP-ADAPTER.md) is a separate
+source seam, not a live Stage-4 worker handoff. The RIFE transport
+[controller](../rs01-controller/README.md) and
+[receiver](../rs01-receiver/README.md) exercise actual private pipes with
+a neutral Python supervisor/native peer; the
+[direct process-group owner](../rs01-owner/README.md) has been integrated
+in the [neutral seven-pipe topology](../rs01-controller/OWNED-NEUTRAL.md);
+production launch is still separate. Integrate exact inherited endpoints,
+same-session model/hardware evidence, actual current pair and independent
+process exit/descendant retirement before accepting motion fields.
+The RIFE model input is aligned-corner bilinear RGB FLOAT32 normalized
+to [0,1] at 384×256 ([exact contract](../npu-model-port/MIDPOINT.md));
+the Stage-4 four-tap packed BGRA8 resize is a DualPyr filter. Do not mix
+these contracts. A separate [direct RIFE GPU reduction](../rife-vulkan-input/README.md)
+passed neutral software Vulkan parity; live source integration remains needed.
+The [reduced-slot adapter](RIFE-STAGE4-INPUT.md) only verifies identical reduced pixels.
+
+
 ## 3. Compose into an owned GPU texture, not the game's buffer
 
 The native RIFE shader's distinct GPU ABI is
@@ -117,6 +145,22 @@ devices and blocks on host readback; it is **not** directly callable
 inside Gamescope's render thread. Port shader execution into
 compositor-owned Vulkan resources or integrate a compatible external
 texture with the full import/sync ownership agreement.
+
+Independent source candidates now provide
+[dedicated output retirement](GENERATED-OUTPUT-RETIREMENT.md),
+[v4 feedback](DMABUF-FEEDBACK-V4.md),
+[socket namespace preconditions](WAYLAND-PEER-NAMESPACE.md),
+[checked allocation](DEDICATED-OUTPUT-ALLOCATOR.md) and
+[async import](ASYNC-DMABUF-IMPORT.md). They are not yet a production
+same-device pool; the [allocation/import coordinator](DEDICATED-IMPORT-COORDINATOR.md)
+passed separate neutral ownership tests, not actual GPU import. Recheck exact current feedback/physical device/connection
+and actual image creation/export; the current explicit-linear
+storage/transfer-source/sampled output profile is not the RIFE graphics
+color-attachment profile. Qualify the exact producer usage, immutable
+layout, queue ownership, command/descriptor retirement and host release
+before initializing a generated pool. No stock ring reuse and no
+unqualified imported texture may be submitted.
+
 
 `paint_all` (3397–3824) paints the real base window plus separate
 subsurface, overlay, notification, cursor and color-management layers.
@@ -186,21 +230,34 @@ Relevant scheduler and backend seams at pinned revision:
 
 ## Acceptance order
 
-1. Apply-check and compile patched **isolated** pinned Gamescope; stage-0
-   observe one authorized test app, count original commits, confirm no
-   Steam/other app or synthetic observation, unchanged real feedback
-   and input. This directory only has source/apply/unit evidence so far.
-2. Add the actual owned snapshot/pool and persistent NPU worker under
-   the same opt-in app selection. Test bounded queues, stale/reset and
-   timeout with synthetic fixtures first, then strict NPU runtime and
-   physical counter verification on the Ally.
-3. Validate generated texture import/pipeline and A/M/B timing and
-   real feedback in isolated nested test, including starvation,
-   focus/resizes, overlay/menu/cursor, cuts, FIFO/mailbox and worker
-   failure. Never infer from an output surface.
-4. Only after tests, validate separately on embedded Gamescope with
-   actual 60/120 Hz and VRR on/off, measured flip logs and real vs
-   generated rates, latency/frametime regressions and thermal/power.
-   Install/replace the user's compositor only with explicit later
-   approval and an easy rollback. No physical AMD or production
-   Gaming Mode claim until those observations succeed.
+1. **Compile and source diagnostics: passed for the exact Stage 0–6
+   stack.** Independent source/mock checks and actual full no-VR build
+   evidence are recorded. Re-run after new stock changes. This does not
+   execute the compositor. Keep default real-only output.
+2. **Real nested observation:** run a controlled genuine nested
+   explicit-sync game fixture, verify selected real-base provenance,
+   acquired fence and CPU/GPU visibility, actual modifier/tiling,
+   snapshot retirement and exact Stage-6 composite feedback identity.
+   Check focus, re-commit, geometry transitions, teardown and discarded
+   feedback. The existing software-only capability probe returns HOLD;
+   no fake DRM syncobj or host-clock authority.
+3. **Real NPU and producer:** qualify selected AMD XDNA model/runtime and
+   same-session process/profile/counter evidence; integrate persistent
+   bounded worker ownership and exact input reduction. Qualify actual
+   authorized source pixels, compatible output allocation/import and
+   native generated renderer with exact GPU completion and host release.
+   No CPU/GPU model fallback.
+4. **Causal display:** independently qualify actual A → midpoint → B
+   order, bounded B progress and pre-handoff cancellation on a real
+   backend. [Pinned backend audit](GENERATED-PRESENTATION-HOLD.md) shows
+   no such guarantee in stock nested Wayland or DRM. The separate
+   [FIFO/commit-timing wire fixture](ORDERED-WAYLAND-WIRE.md) confirms
+   that controlled separate presented/discarded events and release
+   do not establish atomic acceptance or a display deadline. No scheduler may
+   activate on mere compile, wp_presentation feedback, wl_buffer.release
+   or queue timing. Preserve ordinary app feedback/input and never
+   recapture generated outputs.
+5. **Handheld/product:** separately verify embedded Gaming Mode and
+   real 60/120 Hz/VRR, latency, frame-time, power and thermal behavior,
+   overlays and controls; then package with easy rollback. No physical
+   AMD or production support claims until those observations succeed.

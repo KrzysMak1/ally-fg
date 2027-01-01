@@ -9,10 +9,13 @@ overlays, actual display timings and VRR.
 
 This directory contains a source-pinned diagnostic, a tested bounded
 worker handoff and real-commit admission/selection contract, and an
-**opt-in stage-0 observer patch for Gamescope**. The patch observes only
-metadata of the selected real base commit. It does not capture pixels,
-run a model, insert a synthetic frame, alter feedback, change VRR, or
-modify an installed Gamescope session.
+**opt-in diagnostic Stage 0–6 patch stack for Gamescope**. It observes
+selected real-base metadata, stages authorized real-source pixels under
+explicit diagnostic gates, and correlates exact nested feedback identities.
+The full no-VR Arch build passed; real capture/runtime remains HOLD. It
+does not run a model, insert a synthetic frame, enable generated
+presentation, change VRR, or modify an installed Gamescope session. See
+[the current integration roadmap](INTEGRATION.md).
 
 ## Reviewed upstream source and license
 
@@ -150,8 +153,8 @@ selected-AppID diagnostic requires Stage 3's exact format evidence, and
 uses the original four-tap compute resize in the existing stock command
 with private fixed buffers and descriptor slots. It does not replace
 presentation or hand pixels to a model. Its strict source/API mock is
-separate from the combined full compile, which is not yet qualified,
-and real nested driver/import/ownership validation.
+separate from the [passed combined full Stage 0–6 compile](COMPILE-CI.md)
+and still-unqualified real nested driver/import/ownership validation.
 
 ## Standalone generated output ownership policy
 

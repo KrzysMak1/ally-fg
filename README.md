@@ -22,7 +22,7 @@
 
 ## Linux / CachyOS port
 
-> **Development status: early work in progress.** There is no usable Linux frame-generation release yet. The Windows instructions and performance figures below refer to the upstream Windows implementation, not to measured Linux performance.
+> **Development status: native Linux foundations, compositor compile and isolated diagnostic tests.** There is no usable Linux frame-generation release yet. Actual XDNA inference, target-driver capture/import, and ordered game presentation are not qualified. The Windows instructions and performance figures below refer to the upstream Windows implementation, not to measured Linux performance.
 
 This fork targets native frame generation on [CachyOS Handheld Edition](https://wiki.cachyos.org/installation/installation_handheld/) for the **ROG Xbox Ally X** (Ryzen AI Z2 Extreme, rated up to 50 NPU TOPS). The earlier ROG Ally / Ally X with Ryzen Z1 Extreme is a different platform and is not an NPU target for this port.
 
@@ -30,14 +30,16 @@ The goal is to preserve the original design: run motion estimation on the AMD XD
 
 ### Roadmap
 
-| Stage | Planned deliverable |
+| Product milestone | Current evidence and remaining work |
 |---|---|
-| 1. Platform foundation | Linux Rust build and tests, clear capability diagnostics, separate Windows and Linux platform code. |
-| 2. NPU feasibility | Check the XDNA driver, device access, firmware and runtime; load or compile suitable model contexts, then verify actual NPU inference and measure latency. |
-| 3. Capture and GPU processing | Native Vulkan shader pipelines, explicit synchronization and frame acquisition; prototype PipeWire/desktop-portal capture and investigate direct Gamescope compositor integration. |
-| 4. First 2X pipeline | Connect capture, motion estimation, interpolation and presentation with bounded queues; measure end-to-end delay, prevent recursive capture, and present a real frame instead of a late generated frame when deadlines are missed. |
-| 5. Handheld integration | Validate Steam Gaming Mode, VRR, display modes, 2X/3X/4X cadence, HUD handling, controls, per-game settings and desktop compatibility. |
-| 6. Packaging and validation | Reproducible builds and CachyOS-friendly packaging; publish actual handheld test results before claiming support. |
+| 1. Platform foundation | Native Linux Rust CLI, timing and bounded stream tests; Windows build preserved. Diagnostic tools, not a Linux GUI or installer. |
+| 2. NPU feasibility | Strict VitisAI admission, original DualPyr and portable RIFE model tooling, runtime/compiler and hardware-counter checks. Actual attributable XDNA execution on CachyOS is still required. |
+| 3. Capture and GPU processing | Native Vulkan software-driver parity tests and pinned Gamescope diagnostic source/build work. Direct RIFE FP32 preprocessing verified on software Vulkan; real nested capture and target-device DMA-BUF interoperability remain open. |
+| 4. First 2X pipeline | Integrated neutral cross-language seven-pipe transport and two-group ownership tested; production capture, real XDNA, output lifetime and actual A → midpoint → B display ordering remain unqualified. |
+| 5. Handheld integration | Gaming Mode, VRR, display modes, 2X/3X/4X cadence, HUD handling, controls, per-game settings and desktop compatibility remain unverified. |
+| 6. Packaging and validation | Reproducible CachyOS packaging and real handheld quality, latency, frame-time and power evaluation before claiming support; no installable Linux release today. |
+
+These are product milestones, distinct from the numbered diagnostic patches in the Gamescope integration below.
 
 ### Linux developer preview
 
@@ -70,6 +72,23 @@ The first [native DualPyr controller](tools/dualpyr-native-pipeline/README.md) c
 
 The integrated controller has passed actual software-Vulkan tests with a **test-only mock model worker**. A real production invocation correctly refuses inference when VitisAI is absent. This is diagnostic plumbing, not verified real NPU frame generation or an installable Gamescope feature. No frame generation is enabled as a CPU/GPU inference substitute.
 
+### Gamescope compositor diagnostics (Stages 0–6)
+
+The [pinned Gamescope integration](tools/gamescope-integration/INTEGRATION.md) targets the real selected game base rather than a screenshot of the output. The numbered patches are **diagnostics, not frame generation**:
+
+| Stage | Implemented diagnostic scope |
+|---|---|
+| 0–1 | Exact selected real-base commit observation and bounded, same-stock-command capture staging. |
+| 2–3 | Exact nested Wayland feedback proxy/clock identity and actual imported image format/modifier evidence; reject ambiguous ownership. |
+| 4 | Optional same-stock-command four-tap GPU downscale for the original DualPyr input contract. No model handoff in the patch. |
+| 5–6 | Correct raw SDR admission using source color metadata; correlate the exact accepted capture/stock submission and composite image with the actual nested feedback object. No generated presentation. |
+
+The combined pinned Stage 0–6 no-VR Gamescope source **passed the actual Arch build and link (717/717 steps)** in [CI run 53200779070](https://github.com/KrzysMak1/ally-fg/actions/runs/53200779070). See [compile evidence](tools/gamescope-integration/COMPILE-CI.md) for the exact revision and binary hash. This is separate from source, shader and protocol fixtures. A compiled executable does not prove a running compositor, DMA-BUF import, physical AMD execution or presentation order.
+
+Independent inactive foundations include a [two-resource retirement policy](tools/gamescope-integration/GENERATED-OUTPUT-RETIREMENT.md), [linux-dmabuf v4 feedback collection](tools/gamescope-integration/DMABUF-FEEDBACK-V4.md), [socket-specific namespace preconditions](tools/gamescope-integration/WAYLAND-PEER-NAMESPACE.md), [checked dedicated Vulkan allocator](tools/gamescope-integration/DEDICATED-OUTPUT-ALLOCATOR.md) and [asynchronous import lifecycle](tools/gamescope-integration/ASYNC-DMABUF-IMPORT.md). They have controlled source/API/socket fixtures only. The [allocation-to-import coordinator](tools/gamescope-integration/DEDICATED-IMPORT-COORDINATOR.md) also passed the neutral actual socket/mock allocator lifecycle, including timeout, disconnect and quarantine. Physical import and stock integration remain unqualified. Neither the allocator nor the compositor's stock output ring is permission to produce or display generated frames.
+
+The [backend ordering audit](tools/gamescope-integration/GENERATED-PRESENTATION-HOLD.md) remains a hard gate: neither the pinned nested Wayland path nor its DRM path demonstrates a bounded atomic midpoint-before-real-B offer or cancellation before handoff. The [private FIFO/commit-timing wire fixture](tools/gamescope-integration/ORDERED-WAYLAND-WIRE.md) exercised separate commits and terminal presented/discarded outcomes, not atomic acceptance or a display deadline. Presentation feedback is not buffer release, and a real frame must not be relabeled as generated. The ordinary real-only game path stays unchanged.
+
 ### NPU backend development
 
 Two NPU-only paths are being developed. The original DualPyr model remains the primary target; the alternative is not automatically selected.
@@ -78,6 +97,14 @@ Two NPU-only paths are being developed. The original DualPyr model remains the p
 - **Practical-RIFE 4.22 lite:** [portable exporter and NPU gate](tools/npu-model-port/README.md) using the official trained MIT model. An actual FP32 ONNX graph (opset 17, 305 operators) has been exported and checked against the upstream network; maximum reconstructed RGB error was 0.000299 in the offline reference tests. Its midpoint flow/mask contract is distinct from DualPyr. AMD BF16 compilation and attributable XDNA execution are still required; no models are redistributed.
 
 The [native Rust Vulkan compositor](tools/vulkan-native/README.md) accepts external motion/logit data and executes the original shader passes at native source extents up to 1920 × 1080. The [RIFE compositor](tools/rife-renderer/README.md) implements its distinct aligned-corner flow/mask contract. The [AFGP NPU worker](tools/npu-preflight/WORKER.md) and [Rust IPC client](tools/afgp-client/README.md) connect the original model pipeline with a local, bounded, fail-closed protocol. Controlled software Vulkan tests matched 4,423,680 pixels exactly across 12 draw/readback cases. This validates rendering, **not motion inference**.
+
+### Verified RIFE result transport (diagnostic-only)
+
+The [private RS01/RA01 receiver](tools/rs01-receiver/README.md), [SC01/SA01 Rust controller](tools/rs01-controller/README.md) and [Python supervisor protocol](tools/npu-model-port/SUPERVISOR-CONTROL.md) connect independently retained A/B pairs to bounded, typed motion fields. Data is staged privately; an independently matching atomic receipt, current pair/deadline and report/profile/field hashes are required before one-shot diagnostic consumption. Terminal chain and exact EOF are checked. Status alone is not receipt, hardware or process-exit authority.
+
+Actual cross-language neutral process tests exercise the real Python supervisor, Rust receiver/controller and a neutral native wire peer. The [outer-owned seven-pipe topology](tools/rs01-controller/OWNED-NEUTRAL.md) passed 14/14 controller and 8/8 group-owner tests, including exit status, cancellation, crash and descendant cleanup; the receiver passed 14/14. These fixtures use known neutral fields, not trained inference, physical XDNA or a running compositor. Production vendor launch, same-session hardware evidence and compositor integration remain open.
+
+RIFE requires **aligned-corner bilinear** RGB reduction to normalized FLOAT32 at 384 × 256 and its own aligned-corner flow/mask rendering contract. The DualPyr Stage-4 four-tap BGRA8 resize is intentionally different and must not be fed into RIFE as equivalent. The RIFE graphics output also requires a color-attachment-capable image; the current dedicated allocator's exact storage/transfer-source/sampled candidate is not that contract. The [direct RIFE Vulkan preprocessing shader](tools/rife-vulkan-input/README.md) now passes 6/6 real software GPU tests, with 2,620,800 coordinate checks and maximum element error 2.38419e-7 vs the real Python reference. The [reduced-slot diagnostic adapter](tools/gamescope-integration/RIFE-STAGE4-INPUT.md) tests exact normalized data from the same reduced pixels only; it is not native align-corners parity. Live source-owned GPU resize, compatible synchronized storage renderer and real backend ordering remain separate gates.
 
 ### Physical XDNA qualification (required)
 
