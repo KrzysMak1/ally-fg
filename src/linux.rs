@@ -62,6 +62,34 @@ mod tests {
     }
 
     #[test]
+    fn inspect_stream_command_reads_stdin_and_reports_invalid_arguments() {
+        let mut fixture = b"AF01RGBA".to_vec();
+        for n in [1u32, 1, 4, 4] {
+            fixture.extend_from_slice(&n.to_le_bytes());
+        }
+        fixture.extend_from_slice(&0u64.to_le_bytes());
+        fixture.extend_from_slice(b"RGBA");
+        let args = ["inspect-stream", "--count", "1"].map(OsString::from);
+        let mut output = Vec::new();
+        assert!(run(&args, &mut std::io::Cursor::new(fixture), &mut output).is_ok());
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .ends_with("validated_frames=1\n"));
+        for args in [
+            vec!["inspect-stream"],
+            vec!["inspect-stream", "--count", "0"],
+            vec!["inspect-stream", "--count", "121"],
+            vec!["inspect-stream", "--count", "1", "--multiplier", "5"],
+            vec!["inspect-stream", "--count", "1", "--extra", "2"],
+        ] {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let mut input = std::io::Cursor::new(b"unused");
+            assert!(run(&args, &mut input, &mut Vec::new()).is_err());
+            assert_eq!(input.position(), 0);
+        }
+    }
+
+    #[test]
     fn non_utf8_arguments_report_an_error_instead_of_panicking() {
         use std::os::unix::ffi::OsStringExt;
         assert!(render(&[OsString::from_vec(vec![0xff])]).is_err());
@@ -70,11 +98,12 @@ mod tests {
 
 use std::ffi::OsString;
 use std::process::ExitCode;
+mod frame_stream;
 mod pacing;
 
 const USAGE: &str = "Ally FrameGen: experimental Linux port
 \
-Usage: ally_fg [--help | --version | status | pace MULTIPLIER PREVIOUS_NS CURRENT_NS]
+Usage: ally_fg [--help | --version | status | pace MULTIPLIER PREVIOUS_NS CURRENT_NS | inspect-stream --count N [--multiplier M]]
 \
   status       Report currently implemented Linux components
 \
@@ -83,6 +112,12 @@ Usage: ally_fg [--help | --version | status | pace MULTIPLIER PREVIOUS_NS CURREN
                increasing timestamps in one monotonic nanosecond clock
 \
                (250 ms maximum capture gap). Does not generate frames.
+\
+  inspect-stream  Read 1..120 bounded AF01/RGBA records on stdin, print metadata
+\
+                  and synthetic source-PTS predictions (2X default, M=2..4).
+\
+                  No pixel output. Require producer EOF.
 \
 No live frame generation backend is available yet.";
 
@@ -107,7 +142,9 @@ fn render(args: &[OsString]) -> Result<String, String> {
 \
             presentation: not implemented
 \
-            frame pacing: synthetic timestamp validation only"
+            frame pacing: synthetic timestamp validation only
+\
+            AF01 stream: bounded offline inspection and source-PTS predictions"
             .to_owned()),
         ["pace", multiplier, previous_ns, current_ns] => {
             let multiplier = multiplier
@@ -142,12 +179,49 @@ next_real_estimate_ns={}",
     }
 }
 
+fn run(
+    args: &[OsString],
+    reader: &mut impl std::io::Read,
+    writer: &mut impl std::io::Write,
+) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "inspect-stream") {
+        let args: Vec<&str> = args
+            .iter()
+            .map(|arg| {
+                arg.to_str()
+                    .ok_or_else(|| "arguments must be valid UTF-8".to_owned())
+            })
+            .collect::<Result<_, _>>()?;
+        let (count, multiplier) = match args.as_slice() {
+            ["inspect-stream", "--count", count] => (*count, "2"),
+            ["inspect-stream", "--count", count, "--multiplier", multiplier] => {
+                (*count, *multiplier)
+            }
+            _ => return Err("usage: ally_fg inspect-stream --count N [--multiplier M]".to_owned()),
+        };
+        let count = count
+            .parse::<usize>()
+            .map_err(|_| "count must be 1..120".to_owned())?;
+        let multiplier = multiplier
+            .parse::<u8>()
+            .map_err(|_| "multiplier must be 2, 3 or 4".to_owned())?;
+        return frame_stream::inspect_stream(reader, writer, count, multiplier);
+    }
+    let output = render(args)?;
+    writeln!(writer, "{output}").map_err(|error| format!("cannot write output: {error}"))?;
+    writer
+        .flush()
+        .map_err(|error| format!("cannot flush output: {error}"))
+}
+
 pub(crate) fn main() -> ExitCode {
-    match render(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
-        Ok(output) => {
-            println!("{output}");
-            ExitCode::SUCCESS
-        }
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    match run(
+        &args,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ally_fg: {error}");
             ExitCode::from(2)
