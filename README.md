@@ -34,10 +34,33 @@ The goal is to preserve the original design: run motion estimation on the AMD XD
 |---|---|
 | 1. Platform foundation | Linux Rust build and tests, clear capability diagnostics, separate Windows and Linux platform code. |
 | 2. NPU feasibility | Check the XDNA driver, device access, firmware and runtime; load or compile suitable model contexts, then verify actual NPU inference and measure latency. |
-| 3. Capture and GPU processing | Native Vulkan compute shaders, explicit synchronization and frame acquisition; prototype PipeWire/desktop-portal capture and investigate direct Gamescope compositor integration. |
+| 3. Capture and GPU processing | Native Vulkan shader pipelines, explicit synchronization and frame acquisition; prototype PipeWire/desktop-portal capture and investigate direct Gamescope compositor integration. |
 | 4. First 2X pipeline | Connect capture, motion estimation, interpolation and presentation with bounded queues; measure end-to-end delay, prevent recursive capture, and degrade gracefully when deadlines are missed. |
 | 5. Handheld integration | Validate Steam Gaming Mode, VRR, display modes, 2X/3X/4X cadence, HUD handling, controls, per-game settings and desktop compatibility. |
 | 6. Packaging and validation | Reproducible builds and CachyOS-friendly packaging; publish actual handheld test results before claiming support. |
+
+### Linux developer preview
+
+The repository now includes a native Linux CLI and early validation tools. These are development components, **not an installable frame-generation application**.
+
+| Component | Current verified scope |
+|---|---|
+| Rust foundation | Native CLI and integer 2X/3X/4X timing predictions; tested with synthetic monotonic timestamps. |
+| AMD XDNA | [Read-only inventory](tools/npu-preflight/USAGE.md) for PCI, driver, access, runtime files and optional local model fingerprints; no verified inference. |
+| Vulkan | [Offline shader build](tools/vulkan-shaders/README.md): all five upstream HLSL entry points compile and validate as Vulkan 1.1 SPIR-V; no GPU output validation yet. |
+| Capture | [One-frame portal/PipeWire probe](tools/linux-capture/README.md), tested with a synthetic frame and mocked consent/cleanup; real Wayland/Gamescope capture is not verified. |
+
+With Rust and Python 3 installed, from the repository root:
+
+```sh
+cargo test --locked
+cargo run --locked -- status
+cargo run --locked -- pace 3 100 160
+python3 tools/npu-preflight/preflight.py
+python3 tools/linux-capture/probe.py fixture
+```
+
+The NPU inventory exits nonzero when evidence is missing. Fixture mode does not request desktop access. See the linked component guides for additional dependencies, shader compilation, and optional explicitly authorized live capture.
 
 ### NPU and model compatibility
 
