@@ -124,16 +124,43 @@ def boot_identity():
         os.close(fd)
 
 
+def time_namespace_identity():
+    # The procfs magic link must be followed to the actual NSFS descriptor.
+    # Linux NS_GET_NSTYPE (_IO(0xb7, 3)) must report CLONE_NEWTIME.
+    fd = os.open("/proc/self/ns/time", os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        if fcntl.ioctl(fd, 0xb703) != 0x80:
+            raise ValueError("not a time namespace")
+        info = os.fstat(fd)
+        return (info.st_dev, info.st_ino)
+    finally:
+        os.close(fd)
+
+
+def diagnostic_clock():
+    # No same-boot-only fallback: CLOCK_MONOTONIC is time-namespaced.
+    namespace = time_namespace_identity()
+    boot = boot_identity()
+    now = time.monotonic_ns()
+    if time_namespace_identity() != namespace:
+        raise ValueError("diagnostic clock namespace changed")
+    return boot, namespace, now
+
+
 def diagnostic_validate(data):
-    keys = {"version", "boot_id", "published_ns", "steam_session", "launch_epoch",
+    keys = {"version", "boot_id", "time_namespace", "published_ns", "steam_session", "launch_epoch",
             "appid", "preference_revision", "master_enabled", "app_enabled",
             "multiplier", "model", "phase", "physical_npu_verified",
             "generated_present_verified", "runtime_active"}
     if (type(data) is not dict or set(data) != keys or
-            type(data["version"]) is not int or data["version"] != 1):
+            type(data["version"]) is not int or data["version"] != 2):
         raise ValueError("invalid diagnostic schema")
     if type(data["boot_id"]) is not str or not BOOT_ID.fullmatch(data["boot_id"]):
         raise ValueError("invalid diagnostic boot")
+    ns = data["time_namespace"]
+    if (type(ns) is not list or len(ns) != 2 or
+            any(type(n) is not int or not 0 <= n <= MAX_REVISION for n in ns) or ns[1] == 0):
+        raise ValueError("invalid diagnostic time namespace")
     for key in ("published_ns", "steam_session", "launch_epoch", "preference_revision"):
         if type(data[key]) is not int or not 1 <= data[key] < MAX_REVISION:
             raise ValueError("invalid diagnostic identity")
@@ -149,7 +176,7 @@ def diagnostic_validate(data):
     return data
 
 
-def diagnostic_projection(record, settings, appid, now, boot, expected_launch=None):
+def diagnostic_projection(record, settings, appid, now, boot, namespace, expected_launch=None):
     """Recent owner-supplied diagnostic, never current launch/capture authority.
 
     UI can match only AppID and preference revision. Optional exact launch
@@ -157,7 +184,8 @@ def diagnostic_projection(record, settings, appid, now, boot, expected_launch=No
     """
     diagnostic_validate(record)
     if (appid is None or record["appid"] != appid or
-            record["boot_id"] != boot or type(now) is not int or
+            record["boot_id"] != boot or type(namespace) is not tuple or
+            tuple(record["time_namespace"]) != namespace or type(now) is not int or
             not 0 <= now - record["published_ns"] < DIAGNOSTIC_MAX_AGE_NS
             or settings["revision"] != record["preference_revision"]
             or settings["master_enabled"] is not True or
@@ -295,8 +323,8 @@ class SettingsStore:
                     return None
                 record = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
                                     parse_constant=reject_constant)
-                return diagnostic_projection(record, data, appid, time.monotonic_ns(),
-                                             boot_identity(), expected_launch)
+                boot, namespace, now = diagnostic_clock()
+                return diagnostic_projection(record, data, appid, now, boot, namespace, expected_launch)
             finally:
                 os.close(fd)
         except (OSError, ValueError, UnicodeError, RecursionError):
