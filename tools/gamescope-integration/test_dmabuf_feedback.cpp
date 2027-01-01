@@ -1,5 +1,7 @@
 // Neutral memfd/state-machine tests; no compositor or DRM device opened.
 #include "dmabuf_feedback.hpp"
+#include "dmabuf_feedback_json.hpp"
+#include <sstream>
 #include <cassert>
 #include <cerrno>
 #include <fcntl.h>
@@ -36,6 +38,14 @@ static void tranche(Parser& p,dev_t target_dev,uint32_t flags,uint16_t index){
     assert(p.tranche_done());
 }
 int main(){
+    {
+        std::ostringstream json;
+        print_device_json(json,render,Device{"renderD128","/sys/devices/mock\"node"});
+        assert(json.str()==R"({"major":226,"minor":128,"resolved":true,"node":"renderD128","physical_sysfs":"/sys/devices/mock\"node"})");
+        std::ostringstream unresolved;
+        print_device_json(unresolved,card,std::nullopt);
+        assert(unresolved.str()==R"({"major":226,"minor":0,"resolved":false})");
+    }
     {
         Parser p;
         assert(begin(p,{{ARGB,0},{ARGB,MOD},{ARGB,0}})); // duplicate table values allowed
