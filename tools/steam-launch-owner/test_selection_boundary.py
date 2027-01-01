@@ -10,13 +10,16 @@ import sys
 import tempfile
 import time
 import unittest
+import json
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(TOOLS/'steam-decky-plugin'))
-from main import SettingsStore, PRIVATE, LOCK
+from main import SettingsStore, PRIVATE, LOCK, DIAGNOSTIC
 from owner_preferences import OwnerPreferenceReader, CurrentLaunch
 from launch_owner import LaunchOwner, encode_registration
 from selection_boundary import SelectionBoundary, SourceStamp
+from status_publisher import OwnerDiagnosticPublisher
 
 # Neutral fixture only: exact actual C++ policy, synthetic selected window
 # flags. This DSO is never built or linked by the production build.
@@ -142,6 +145,63 @@ class BoundaryTests(unittest.TestCase):
         self.assertFalse(self.boundary.use(stamp,self.use));self.assertTrue(self.boundary.poisoned)
         self.store.set_master(True,None);self.assertIsNone(self.boundary.snapshot());self.assertEqual(self.calls,1)
 
+    def test_diagnostic_report_binds_exact_launch_revision_but_never_activates(self):
+        stamp=self.enabled()
+        publisher=OwnerDiagnosticPublisher(self.boundary)
+        self.addCleanup(publisher.invalidate)
+        path=Path(self.temp.name)/PRIVATE/DIAGNOSTIC
+        self.assertTrue(publisher.publish(stamp,"source_selection"))
+        record=json.loads(path.read_text())
+        self.assertEqual((record["steam_session"],record["launch_epoch"],record["appid"]),
+                         (stamp.candidate.launch.steam_session,stamp.candidate.launch.launch_epoch,42))
+        self.assertEqual(record["preference_revision"],stamp.settings_revision)
+        status=self.store.get_status(42)
+        self.assertIsNone(status["active_appid"]);self.assertEqual(status["runtime_status"],"hold")
+        self.assertEqual(status["owner_diagnostic"]["scope"],"recent_owner_report_unverified_launch")
+        self.assertFalse(status["owner_diagnostic"]["runtime_active"])
+        lfd=os.open(Path(self.temp.name)/PRIVATE/LOCK,os.O_RDWR)
+        try:
+            fcntl.flock(lfd,fcntl.LOCK_SH|fcntl.LOCK_NB)
+            self.assertFalse(publisher.invalidate());self.assertTrue(path.exists())
+        finally:os.close(lfd)
+        self.assertTrue(publisher.invalidate());self.assertFalse(path.exists())
+        self.assertTrue(publisher.publish(stamp,"source_selection"))
+        self.assertFalse(publisher.publish(replace(stamp),"source_selection"))
+        self.assertFalse(path.exists())
+        self.assertTrue(publisher.publish(stamp,"npu_admission"))
+        self.child(42)
+        self.assertFalse(publisher.publish(stamp,"npu_admission"))
+        self.assertFalse(path.exists())
+        self.assertIsNone(self.store.get_status(42)["owner_diagnostic"])
+    def test_diagnostic_failure_not_capture_authority_and_postcheck_cleanup(self):
+        stamp=self.enabled()
+        publisher=OwnerDiagnosticPublisher(self.boundary)
+        self.addCleanup(publisher.invalidate)
+        path=Path(self.temp.name)/PRIVATE/DIAGNOSTIC
+        actual=publisher._write_under_boundary
+        def wrong_lock(stamp,phase):
+            previous=self.reader.last_lock_identity;self.reader.last_lock_identity=(0,0)
+            try:return actual(stamp,phase)
+            finally:self.reader.last_lock_identity=previous
+        with patch.object(publisher,"_write_under_boundary",side_effect=wrong_lock):
+            self.assertFalse(publisher.publish(stamp,"source_selection"))
+        self.assertFalse(path.exists());self.assertFalse(self.boundary.poisoned)
+        target=Path(self.temp.name)/"other";target.write_text("unchanged")
+        path.symlink_to(target)
+        self.assertFalse(publisher.publish(stamp,"output_review"))
+        self.assertEqual(target.read_text(),"unchanged")
+        self.assertFalse(self.boundary.poisoned)
+        self.assertTrue(self.boundary.use(stamp,self.use))
+        path.unlink()
+        actual=publisher._write_under_boundary
+        def invalidate_after_write(stamp,phase):
+            self.assertTrue(actual(stamp,phase))
+            self.port.revoke("synthetic_focus_loss")
+            return True
+        with patch.object(publisher,"_write_under_boundary",side_effect=invalidate_after_write):
+            self.assertFalse(publisher.publish(stamp,"presentation_review"))
+        self.assertFalse(path.exists())
+        self.assertIsNone(self.store.get_status(42)["owner_diagnostic"])
     def test_master_off_and_replaced_source(self):
         stamp=self.enabled();self.assertTrue(self.port.observe(42,surface=99));self.assertFalse(self.boundary.use(stamp,self.use));self.assertEqual(self.calls,0)
         self.assertIsNone(self.boundary.snapshot());self.port.observe(42,surface=99);new=self.boundary.snapshot();self.assertIsNotNone(new)
