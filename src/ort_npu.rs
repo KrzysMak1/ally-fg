@@ -1,3 +1,6 @@
+use crate::motion::{classify_motion, frame_metrics};
+#[cfg(test)]
+use crate::motion::is_scene_cut;
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
@@ -808,55 +811,19 @@ impl NpuFlowEngine {
         let mut npu_ns: u128 = 0;
 
         if !skip_static_check && self.primed >= 1 {
-            // Fast strided RGB SAD + 16-bin per-channel Histogram L1 (~0.03ms CPU):
-            // Separates extreme 20fps camera whip pans (rgb_hist <= 0.18) from dark menu opens / cuts (rgb_hist >= 0.45)!
-            let plane = ENC_H * ENC_W;
-            let mut sad = 0.0f32;
-            let mut cnt = 0u32;
-            let mut h_prev = [[0u32; 16]; 3];
-            let mut h_curr = [[0u32; 16]; 3];
-            let mut p = 0usize;
-            while p < plane {
-                for ch in 0..3 {
-                    let idx = ch * plane + p;
-                    let a = self.x_prev[idx];
-                    let b = self.x_curr[idx];
-                    sad += (b - a).abs();
-                    let ba = ((a * 15.999) as isize).clamp(0, 15) as usize;
-                    let bb = ((b * 15.999) as isize).clamp(0, 15) as usize;
-                    h_prev[ch][ba] += 1;
-                    h_curr[ch][bb] += 1;
-                }
-                cnt += 1;
-                p += 17;
-            }
-            let mean_diff = sad / ((cnt * 3).max(1) as f32);
-            self.last_mean_diff = mean_diff;
-            let inv_cnt = 1.0f32 / (cnt.max(1) as f32);
-            let mut hist_sum = 0.0f32;
-            for ch in 0..3 {
-                for bin in 0..16 {
-                    hist_sum += (h_curr[ch][bin] as f32 - h_prev[ch][bin] as f32).abs() * inv_cnt;
-                }
-            }
-            let rgb_hist_l1 = hist_sum / 3.0;
-
-            self.last_scene_cut = is_scene_cut(mean_diff, rgb_hist_l1);
-            // Schmitt-trigger static idle threshold:
-            // Strict 0.0008 while active; once confirmed static for >=10 frames, tolerate tiny <=0.0035
-            // DWM/MPO taskbar tint flickers while keeping x_prev anchored so real slow motion still
-            // accumulates >= 0.0035 within 2-4 frames and wakes immediately!
-            let static_thr = if self.static_streak >= 10 { 0.0035 } else { 0.0008 };
-            self.last_is_static = !self.last_scene_cut && mean_diff < static_thr;
+            let metrics = frame_metrics(&self.x_prev, &self.x_curr, ENC_H * ENC_W);
+            self.last_mean_diff = metrics.mean_diff;
+            let classification = classify_motion(metrics.mean_diff, metrics.rgb_hist_l1, self.static_streak);
+            self.last_scene_cut = classification.scene_cut;
+            self.last_is_static = classification.is_static;
+            self.static_streak = classification.static_streak;
             if self.last_is_static {
-                self.static_streak = self.static_streak.saturating_add(1);
                 self.last_pair_a = self.prev_frame_id;
                 self.last_pair_b = frame_id;
                 self.last_npu_only_ms = 0.0;
                 self.last_cpu_glue_ms = 0.0;
                 return Ok(true);
             }
-            self.static_streak = 0;
         } else {
             self.last_scene_cut = false;
             self.last_is_static = false;
@@ -1092,16 +1059,6 @@ impl Drop for NpuFlowEngine {
             if !self.env.is_null() { rel_env(self.env); }
         }
     }
-}
-
-/// Scene-cut detector combining mean RGB SAD and 16-bin histogram L1.
-/// Requires mean_diff > 0.025 on the histogram-only clause so flat solid-color wallpapers
-/// shifting 1/255 across a 1/16 bin boundary never false-trigger a scene cut!
-#[inline]
-pub fn is_scene_cut(mean_diff: f32, rgb_hist_l1: f32) -> bool {
-    mean_diff > 0.16
-        || (mean_diff > 0.035 && rgb_hist_l1 > 0.28)
-        || (mean_diff > 0.025 && rgb_hist_l1 > 0.42)
 }
 
 #[cfg(test)]

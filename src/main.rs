@@ -1,5 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(any(windows, test))]
+mod motion;
+
 #[cfg(windows)]
 mod ort_npu;
 #[cfg(windows)]

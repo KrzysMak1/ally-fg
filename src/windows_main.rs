@@ -1,3 +1,6 @@
+use crate::motion::transition_idle;
+#[cfg(test)]
+use crate::motion::update_idle_motion_score;
 use crate::ort_npu::{NpuFlowEngine, DUALPYR_MODEL_FILES, ENC_H, ENC_W, OUT_H, OUT_HW, OUT_PACK_LEN, OUT_W};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -516,22 +519,6 @@ fn load_cfg(mode_idx: &mut i32, show_graph: &mut bool, show_fps: &mut i32) {
             }
         }
     }
-}
-
-/// Leaky-bucket hysteresis filter for desktop/pause 30 Hz idle throttling:
-/// Invisible Windows 11 DWM/MPO taskbar tint flickers (1–3 frames of ~0.0027 SAD followed by
-/// dozens of 0.0000 static frames) never push `score` to 8, keeping idle 30/30 rock-solid.
-/// Real game/video motion (>= 0.015 SAD jumps to 8 on frame 1; sustained micro-motion adds +2
-/// vs -1 per static frame) wakes full-speed FG immediately and stays awake even at 50% duty cycle.
-fn update_idle_motion_score(score: &mut u8, is_static: bool, mean_diff: f32) -> bool {
-    if is_static {
-        *score = score.saturating_sub(1);
-    } else if mean_diff >= 0.015 {
-        *score = 8;
-    } else {
-        *score = (*score + 2).min(8);
-    }
-    *score == 0
 }
 
 fn show_msg_box(title: &str, msg: &str, is_error: bool) {
@@ -1569,15 +1556,7 @@ pub(crate) fn main() {
                 }
 
                 if res.gen == capture_gen && res.ready {
-                    let prev_idle = is_idle_static;
-                    let at_zero = update_idle_motion_score(&mut idle_motion_score, res.is_static, res.mean_diff);
-                    let treat_as_static = if prev_idle {
-                        // Once idle, stay idle until leaky-bucket reaches full wakeup (8)
-                        idle_motion_score < 8
-                    } else {
-                        // While active, enter idle as soon as score drains to 0
-                        at_zero
-                    };
+                    let treat_as_static = transition_idle(&mut idle_motion_score, is_idle_static, res.is_static, res.mean_diff);
                     is_idle_static = treat_as_static;
                     if treat_as_static { static_since.get_or_insert_with(Instant::now); } else { static_since = None; }
                     let find_slot = |gid: u64, fid: u64| -> Option<usize> {
