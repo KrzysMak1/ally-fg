@@ -153,6 +153,16 @@ presentation or hand pixels to a model. Its strict source/API mock is
 separate from the combined full compile, which is not yet qualified,
 and real nested driver/import/ownership validation.
 
+## Standalone generated output ownership policy
+
+[GENERATED-OUTPUT-RETIREMENT.md](GENERATED-OUTPUT-RETIREMENT.md) describes
+an independent two-resource private-owner retirement helper. Exact GPU
+retirement and actual host buffer release are separate prerequisites;
+uncertain ownership is quarantined. Actual pinned reference-count and
+private socketpair Wayland release fixtures exercise the contract. The
+helper is not part of any compositor patch and does not allocate actual
+GPU outputs, schedule frames, enable a backend or execute an NPU model.
+
 ## Actual compositor compile gate
 
 [Compile-only CI](COMPILE-CI.md) uses a separate public hosted Arch

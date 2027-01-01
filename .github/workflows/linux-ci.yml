@@ -270,6 +270,10 @@ jobs:
             tools/gamescope-integration/test_wayland_feedback_destroy.cpp "$dir/presentation-time.o" \
             $(pkg-config --libs wayland-client wayland-server) -o "$dir/lifetime"
           timeout 5 "$dir/lifetime"
+          g++ "${flags[@]}" $(pkg-config --cflags wayland-client wayland-server) \
+            tools/gamescope-integration/test_generated_output_release.cpp \
+            $(pkg-config --libs wayland-client wayland-server) -o "$dir/generated-release"
+          timeout 5 "$dir/generated-release"
       - name: Test raw import format and exact DRM modifier capability proof
         shell: bash
         run: |
