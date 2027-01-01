@@ -5,6 +5,7 @@
  * only. Never opens DRM, connects to a display, captures, or runs a model.
  */
 #include <vulkan/vulkan.h>
+#include "generated_output_preflight.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,6 +74,15 @@ int main(int argc,char **argv)
     }
     for(size_t i=0;i<sizeof(extra)/sizeof(*extra);i++)
         printf("extra %s=%s\n",extra[i],yn(has_ext(ext,count,extra[i])));
+    /* Strict fixed diagnostic query, no image/device allocation. The actual
+       parent device, exact export and asynchronous host import remain HOLD. */
+    const int output_ext=has_ext(ext,count,VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME)
+        && has_ext(ext,count,VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)
+        && has_ext(ext,count,VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    AllyOutputResult output=ally_output_preflight(gpu,vkGetPhysicalDeviceFormatProperties2,
+        vkGetPhysicalDeviceImageFormatProperties2,1920,1080,output_ext);
+    printf("generated_output_1920x1080_linear_argb_query=%s\n",ally_output_result_name(output));
+    puts("generated_output_host_device_proven=false\ngenerated_output_allocation_ready=false");
     VkPhysicalDeviceDrmPropertiesEXT drm={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
     if(has_ext(ext,count,VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)){
         VkPhysicalDeviceProperties2 p2={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&drm};

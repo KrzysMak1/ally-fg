@@ -93,5 +93,30 @@ class ManifestTest(unittest.TestCase):
         self.assertNotIn("vulkan_composite(",headless)
 
 
+    @unittest.skipUnless(os.environ.get("GAMESCOPE_SOURCE_DIR"),"optional pinned source")
+    def test_exact_dedicated_output_allocation_blockers(self):
+        tree=Path(os.environ["GAMESCOPE_SOURCE_DIR"])
+        source=(tree/"src/rendervulkan.cpp").read_text()
+        self.assertIn("{ DRM_FORMAT_ARGB8888, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SRGB",source)
+        output=source[source.index("static bool vulkan_make_output_images("):]
+        for field in ("bFlippable","bStorage","bTransferSrc","bSampled"):
+            self.assertIn(f"outputImageflags.{field} = true", output[:1000])
+        query=source[source.index("static VkResult getModifierProps"):source.index("static VkImageViewType VulkanImageTypeToViewType")]
+        for term in ("VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT",
+                     "VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT","VkImageFormatListCreateInfo",
+                     "GetPhysicalDeviceImageFormatProperties2"):
+            self.assertIn(term,query)
+        init=source[source.index("bool CVulkanTexture::BInit("):]
+        for term in ("assert( modifiers.size() > 0 )",
+                     "uint32_t(g_device.findMemoryType(properties, memRequirements.memoryTypeBits))",
+                     "m_pBackendFb = GetBackend()->ImportDmabufToBackend( &m_dmabuf )"):
+            self.assertIn(term,init)
+        self.assertLess(init.index("GetMemoryFdKHR(g_device.device()"),init.index("GetImageDrmFormatModifierPropertiesEXT( g_device.device()"))
+        backend=(tree/"src/Backends/WaylandBackend.cpp").read_text()
+        self.assertIn("wl_registry_bind( pRegistry, uName, &zwp_linux_dmabuf_v1_interface, 3u )",backend)
+        self.assertIn("zwp_linux_buffer_params_v1_create_immed(",backend)
+        self.assertNotIn("zwp_linux_buffer_params_v1_create(",backend)
+
+
 if __name__=="__main__":
     unittest.main()

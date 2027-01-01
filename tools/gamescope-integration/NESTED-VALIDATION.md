@@ -154,3 +154,5 @@ graphics establishes live explicit-sync capture. A future controlled
 environment with genuine explicit-sync capability and authorized real
 test buffers would need to validate lifetime/recommits/identity and
 frame deadlines before handing any pixels to a mandatory real NPU.
+
+Dedicated generated allocation is still HOLD; the exact read-only query and stock import blockers are documented in [GENERATED-OUTPUT-ALLOCATION.md](GENERATED-OUTPUT-ALLOCATION.md).
