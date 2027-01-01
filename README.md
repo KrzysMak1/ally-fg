@@ -45,10 +45,10 @@ The repository now includes a native Linux CLI and early validation tools. These
 
 | Component | Current verified scope |
 |---|---|
-| Rust foundation | Native CLI and integer 2X/3X/4X timing predictions; tested with synthetic monotonic timestamps. |
+| Rust foundation | Native CLI, integer 2X/3X/4X timing predictions, and shared upstream motion/scene-cut/idle scoring; synthetic fixtures tested. |
 | AMD XDNA | [Read-only inventory](tools/npu-preflight/USAGE.md) for PCI, driver, access, runtime files and optional local model fingerprints; no verified inference. |
-| Vulkan | [Offline shader build](tools/vulkan-shaders/README.md): all five upstream HLSL entry points compile and validate as Vulkan 1.1 SPIR-V; no GPU output validation yet. |
-| Capture | [One-frame portal/PipeWire probe](tools/linux-capture/README.md), tested with a synthetic frame and mocked consent/cleanup; real Wayland/Gamescope capture is not verified. |
+| Vulkan | [Offline shader build](tools/vulkan-shaders/README.md): all five upstream HLSL entry points compile and validate as Vulkan 1.1 SPIR-V. [Headless smoke](tools/vulkan-smoke/README.md) executes copy and downscale on software Vulkan; 884,736 reference pixels match exactly. Physical GPU still untested. |
+| Capture | [Portal/PipeWire probe and bounded AF01 RGBA stream](tools/linux-capture/README.md), tested with synthetic frames and mocked consent/cleanup; real Wayland/Gamescope capture is not verified. |
 
 With Rust and Python 3 installed, from the repository root:
 
