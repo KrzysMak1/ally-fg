@@ -152,7 +152,7 @@ If independent reviewers need full raw XRT evidence, save raw reports yourself
 locally and inspect/redact any unrelated details before sharing. A manually
 provided file or digest is not independently authenticated.
 
-The comparison rejects unknown identity fields rather than echoing them from supplied JSON. It requires bracketed monotonic times, same boot/PID/start ticks/
+The comparison accepts only regular input files (one nonblocking descriptor checked with fstat), rejects duplicate JSON keys without echoing their names, and rejects unknown identity fields rather than echoing them from supplied JSON. It requires bracketed monotonic times, same boot/PID/start ticks/
 PCI/selector/origin and unchanged context/partition set, zero reported errors,
 balanced baseline and completion/submission deltas, and at least one completed
 command. It reports **correlated counter activity**, not a count of individual
