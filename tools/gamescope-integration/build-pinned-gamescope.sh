@@ -75,14 +75,16 @@ git -C "$source_tree" submodule status
 # The reviewed inputs (31 hashes, including actual Meson flags) must match
 # pristine upstream. This is a source admission step, not a second mock CI.
 python3 "$integration/probe.py" --source-tree "$source_tree"
-for patch in gamescope-stage0-observer.patch gamescope-stage1-stock-snapshot.patch gamescope-stage2-wayland-identity.patch gamescope-stage3-raw-sample-capability.patch; do
+for patch in gamescope-stage0-observer.patch gamescope-stage1-stock-snapshot.patch gamescope-stage2-wayland-identity.patch gamescope-stage3-raw-sample-capability.patch gamescope-stage4-stock-downscale.patch; do
     sha256sum "$integration/$patch"
     git -C "$source_tree" apply --check "$integration/$patch"
     git -C "$source_tree" apply "$integration/$patch"
 done
-for header in observer.hpp latest_worker.hpp pair_gate.hpp stock_snapshot.hpp snapshot_slots.hpp present_identity.hpp raw_image_capability.hpp; do
+for header in observer.hpp latest_worker.hpp pair_gate.hpp stock_snapshot.hpp snapshot_slots.hpp present_identity.hpp raw_image_capability.hpp stock_downscale.hpp; do
     cmp "$integration/$header" "$source_tree/src/AllyFG/$header"
 done
+cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
+sha256sum "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
 git -C "$source_tree" diff --check
 git -C "$source_tree" diff --stat
 
@@ -113,6 +115,14 @@ CC=gcc CXX=g++ meson setup "$build_tree" "$source_tree" \
     2>&1 | tee "$logs/setup.log"
 meson configure "$build_tree"
 meson compile -C "$build_tree" -j2 2>&1 | tee "$logs/compile.log"
+# Meson's real shader generator must produce the header included by the
+# compiled Stage4 translation unit. Its hash is evidence for this compiler
+# run, not compared against a different local glslang version.
+mapfile -d '' -t shader_headers < <(find "$build_tree" -type f -name cs_allyfg_diagnostic_downscale.h -print0)
+test "${#shader_headers[@]}" -eq 1
+test -s "${shader_headers[0]}"
+grep -F 'cs_allyfg_diagnostic_downscale' "${shader_headers[0]}" >/dev/null
+sha256sum "${shader_headers[0]}"
 test -s "$build_tree/src/gamescope"
 file "$build_tree/src/gamescope"
 sha256sum "$build_tree/src/gamescope"

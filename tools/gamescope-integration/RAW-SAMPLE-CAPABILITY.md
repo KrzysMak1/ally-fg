@@ -2,9 +2,10 @@
 
 Source-pinned candidate for upstream Gamescope
 `7b1e43e0d713808195b561b1544a9c37ad6ad2a0`, after existing stages 0, 1, 2.
-The preceding stages have a full no-VR compile qualification. This new
-patch is included in the separate compile-only workflow, but has no
-full-build qualification until that exact combination succeeds. It adds **no capture, shader dispatch, worker pixel
+The combined Stage 0–3 no-VR source build passed on
+[run 53197257326](https://github.com/KrzysMak1/ally-fg/actions/runs/53197257326)
+(see [COMPILE-CI.md](COMPILE-CI.md)); this is compile-only and not a
+real-driver capability result. It adds **no capture, shader dispatch, worker pixel
 handoff, NPU inference, generated presentation or scheduling**. It is not
 a system installation. `ALLYFG_RAW_IMAGE_CAPABILITY=1` is an explicit,
 independent default-off internal diagnostic gate; an unset value or
@@ -111,13 +112,13 @@ stock memory/view initialization. It compiles the exact added scopes
 with native indentation and strict GCC Meson flags and verifies an
 opt-in query failure never changes the mocked stock success return;
 stock later failure causes no query, and fallback/alpha mismatch never
-qualifies. These are source/fixture tests, not a completed Stage 3
-backend translation-unit compile, actual DMA-BUF import or GPU test.
+qualifies. These are source/fixture tests, separate from the successful full Stage 3
+compile; neither executes actual DMA-BUF import or GPU sampling.
 
-The separate Linux source-test job applies all four patches to pristine
-pinned source and runs this strict C++ fixture with official Vulkan
-headers. The full Arch compile-only job checks all seven embedded headers
-byte-for-byte; it does not launch the binary. Actual
+The Stage 3 source fixture applies four patches to pristine pinned source
+and the Linux source-test job runs it with official Vulkan headers; the
+current combined [compile-only job](COMPILE-CI.md) includes Stage 4 and
+checks all embedded headers byte-for-byte, without launching a binary. Actual
 controlled nested explicit-sync DRM-syncobj validation and per-image
 feature evidence on the target driver remain mandatory before the
 [compute downscale candidate](DOWNSCALE-DIAGNOSTIC.md) is integrated in

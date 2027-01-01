@@ -140,8 +140,18 @@ modifier capability evidence for eligible successfully imported images.
 It checks the actual driver query and matching format/modifier feature
 entry, rejects implicit/fallback tiling, and does not change standard
 import success or failure. It records no pixels and executes no shader,
-worker or presentation. Its combined full build and real-driver source
-lifetime qualification are distinct from the passing source fixtures.
+worker or presentation. The full Stage 0–3 no-VR compile passed; real-driver source lifetime
+qualification remains distinct from those build and source fixture results.
+
+## Stage-4 same-stock-command GPU downscale diagnostic
+
+See [STOCK-DOWNSCALE.md](STOCK-DOWNSCALE.md). This separate default-off,
+selected-AppID diagnostic requires Stage 3's exact format evidence, and
+uses the original four-tap compute resize in the existing stock command
+with private fixed buffers and descriptor slots. It does not replace
+presentation or hand pixels to a model. Its strict source/API mock is
+separate from the combined full compile, which is not yet qualified,
+and real nested driver/import/ownership validation.
 
 ## Actual compositor compile gate
 

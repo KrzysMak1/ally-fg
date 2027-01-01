@@ -32,11 +32,15 @@ not a bit-for-bit reproducible package snapshot.
 
 Pinned upstream source hashes are verified using the existing probe,
 then stage 0, stock-command stage 1, nested feedback identity stage 2 and
-raw import capability evidence stage 3 patches are checked and applied,
-in that order. All seven embedded headers must match the standalone
-sources. Stage 2's metadata gate and Stage 3's per-image format gate
-remain explicit opt-in; neither enables capture or inference. Stage 2's
-stock feedback ownership fix does not add or evict stock feedback requests.
+raw import capability evidence stage 3, then the Stage 4 optional
+stock-command compute diagnostic are checked and applied in order. All
+eight embedded headers and the embedded compute shader must match the
+standalone sources exactly. Stage 2 metadata, Stage 3 per-image format
+and Stage 4 compute gates remain explicit opt-in. The Stage 4 shader is
+compiled by the actual Meson generator, and its generated C header is
+checked for presence and hashed after the full build. No hardware
+capture or inference is executed by this compile job. Stage 2's stock
+feedback ownership fix does not add or evict stock feedback requests.
 The previous stage 0+1 source compile passed
 on public run [53194491050](https://github.com/KrzysMak1/ally-fg/actions/runs/53194491050)
 (job 164727223880, 716/716 steps, executable SHA-256
@@ -47,10 +51,14 @@ The subsequent Stage 0–2 full build at ally-fg
 (job 164729719204, 716/716 steps including `Link src/gamescope`,
 x86-64 PIE ELF SHA-256
 `315b529b4815a9a2cb44258949ddd2501ec179f58691d6934ed05608f8e4ee3a`).
-Neither result qualifies Stage 3; the new combination must pass its own
-full build.
-The Stage 3 evidence gate is not proof of actual DMA-BUF importer behavior
-or target driver support. No redundant
+Stage 0–3 subsequently passed at ally-fg
+`8446bed58a2a56deed56a1f110e98849f50500d0`, public run
+[53197257326](https://github.com/KrzysMak1/ally-fg/actions/runs/53197257326)
+(job 164736009405, 716/716 steps, ELF SHA-256
+`b2793e9817e19d0efb227673939207114359182794a4f0c0371552b545379ab3`).
+These builds do **not** qualify Stage 4; the new combination must pass
+its own full build. Stage 3's evidence gate is not proof of actual
+DMA-BUF importer behavior or target driver support. No redundant
 source/mock test suite is executed by this compile job. Meson builds the
 ordinary full no-VR compositor configuration (DRM/Wayland/WSI/PipeWire)
 with the source's actual C++23 and no-exceptions build flags. Input

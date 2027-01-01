@@ -85,7 +85,9 @@ with the existing Stage 1 snapshot ownership contract:
   per-image evidence. A narrow proposed explicit-modifier proof is in
   [RAW-SAMPLE-CAPABILITY.md](RAW-SAMPLE-CAPABILITY.md); it rejects all
   implicit/fallback tiling and still needs full compilation and runtime
-  qualification. The compute diagnostic is not patched into Gamescope.
+  qualification. The standalone shader is not activated. A subsequent source-only
+  [Stage 4 candidate](STOCK-DOWNSCALE.md) uses it in an optional stock
+  command, subject to independent review and full/runtime qualification.
 - A future explicitly opt-in resize mode should replace the diagnostic
   copy *within* the existing ordinary `vulkan_composite` stock command,
   not add a second submission. Before recording, construct a separately
@@ -111,10 +113,10 @@ with the existing Stage 1 snapshot ownership contract:
   bounded allocation/error behavior and actual synchronization must be
   independently reviewed before any optional compositor implementation.
 
-Only after Stage 2's full compile, a controlled nested explicit-sync
+The full Stage 0–3 compile passed. A controlled nested explicit-sync
 DRM-syncobj test of the Stage 1 source lifetime (focus/recommit/teardown),
-then an independently reviewed downscale implementation with actual
-same-command validation and target driver parity, can this data become
-an NPU transport candidate. The existing worker requires original VitisAI
+then Stage 4 full compile and actual same-command validation/target-driver
+parity, remain required before this data can become an NPU transport
+candidate. The existing worker requires original VitisAI
 and successful hardware evidence; no CPU/GPU model fallback. No scheduler,
 VRR, inference or active presentation claim follows from this shader test.

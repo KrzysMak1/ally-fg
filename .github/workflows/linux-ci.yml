@@ -180,7 +180,7 @@ jobs:
           persist-credentials: false
       - name: Install source-only Vulkan and Wayland fixture dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan-dev libwayland-dev libwayland-bin wayland-protocols libffi-dev pkg-config
-      - name: Verify pinned upstream source and all four experimental patches
+      - name: Verify pinned upstream source, all five experimental patches and strict stock-command mocks
         shell: bash
         run: |
           set -euo pipefail

@@ -3,3 +3,4 @@ gamescope-stage0-observer.patch whitespace=-blank-at-eol,-space-before-tab
 gamescope-stage1-stock-snapshot.patch whitespace=-blank-at-eol,-space-before-tab
 gamescope-stage2-wayland-identity.patch whitespace=-blank-at-eol,-space-before-tab
 gamescope-stage3-raw-sample-capability.patch whitespace=-blank-at-eol,-space-before-tab
+gamescope-stage4-stock-downscale.patch whitespace=-blank-at-eol,-space-before-tab
