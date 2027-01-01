@@ -34,6 +34,16 @@ def decode(header,payload,k,**kwargs):
 
 
 class TestRS01(unittest.TestCase):
+    def child_pipes(self):
+        stdin_read,stdin_write=os.pipe()
+        stdout_read,stdout_write=os.pipe()
+        for fd in (stdin_read,stdin_write,stdout_read,stdout_write):
+            self.addCleanup(os.close,fd)
+        child=Mock()
+        child.stdin.fileno.return_value=stdin_write
+        child.stdout.fileno.return_value=stdout_read
+        return child,stdin_write,stdout_write
+
     def test_exact_packed_fields_and_midpoint(self):
         k=key()
         header,payload=r._encode(k,candidate(),REPORT,PROFILE)
@@ -92,18 +102,68 @@ class TestRS01(unittest.TestCase):
                          (b"RFS1",r.stream.INPUT_BYTES,1,1,7,8,deadline))
         self.assertEqual(write.call_args_list[-1].args[1],b"A")
 
+    def test_immutable_snapshot_rejects_mutable_alias(self):
+        k=key()
+        header,payload=r._encode(k,candidate(),REPORT,PROFILE)
+        mutable=bytearray(payload)
+        # RED control: a view-derived slice aliases the caller's mutable
+        # storage after a successful digest check.
+        aliased=memoryview(mutable)[:r.FLOW_BYTES]
+        original=hashlib.sha256(aliased).digest()
+        mutable[0]^=1
+        self.assertNotEqual(hashlib.sha256(aliased).digest(),original)
+        mutable[0]^=1
+        for bad_header,bad_payload in [(bytearray(header),payload),(memoryview(header),payload),
+                                       (header,mutable),(header,memoryview(mutable))]:
+            with self.subTest(header_type=type(bad_header),payload_type=type(bad_payload)),self.assertRaises(ValueError):
+                decode(bad_header,bad_payload,k)
+        # GREEN: reference receiver verifies and returns immutable bytes,
+        # not aliases to the caller's backing buffer.
+        snapshot=bytes(mutable)
+        result=decode(bytes(header),snapshot,k)
+        mutable[0]^=1
+        self.assertIs(type(result.flow),bytes)
+        self.assertIs(type(result.mask),bytes)
+        self.assertEqual(result.flow,snapshot[:r.FLOW_BYTES])
+        self.assertEqual(result.mask,snapshot[r.FLOW_BYTES:])
+        with self.assertRaises(ValueError):
+            r._pack_candidate(memoryview(bytearray(candidate())))
+
+    def test_native_control_pipe_alias_rejection_preserves_ownership(self):
+        child,stdin_write,stdout_write=self.child_pipes()
+        for original in (stdin_write,stdout_write):
+            duplicate=os.dup(original)
+            try:
+                for fd in (original,duplicate):
+                    with self.subTest(fd=fd):
+                        os.set_inheritable(fd,True)
+                        before=os.fstat(fd)
+                        blocking=os.get_blocking(fd)
+                        # RED control: both are anonymous write-only pipes
+                        # and pass the previous standard-stream-only gate.
+                        self.assertTrue(os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:["))
+                        self.assertEqual(os.fstat(original).st_ino,before.st_ino)
+                        with self.assertRaises(ValueError):
+                            r.private_writer(fd,child)
+                        self.assertEqual(os.fstat(fd).st_ino,before.st_ino)
+                        self.assertTrue(os.get_inheritable(fd))
+                        self.assertEqual(os.get_blocking(fd),blocking)
+            finally:
+                os.close(duplicate)
+                os.set_inheritable(original,False)
+
     def test_private_pipe_rejects_standard_alias(self):
         fd=os.dup(1)
         try:
             with self.assertRaises(ValueError):
-                r.private_writer(fd)
+                r.private_writer(fd,self.child_pipes()[0])
         finally:
             os.close(fd)
 
     def test_actual_private_pipe_and_exact_deadline(self):
         rd,wr=os.pipe()
         k=key()
-        child=Mock()
+        child,_,_=self.child_pipes()
         got=bytearray()
         gate=None
         def reader():
@@ -148,7 +208,7 @@ class TestRS01(unittest.TestCase):
             gate=None
             try:
                 with patch.object(r.stream,"open_admitted",return_value=REPORT):
-                    gate=r.PrivateResultStream.open(Mock(),Path("/neutral/cache"),Path("mock"),30,1,wr)
+                    gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr)
                 def proposal(*args):
                     if canceled:
                         gate.cancel()
@@ -174,7 +234,7 @@ class TestRS01(unittest.TestCase):
         gate=None
         try:
             with patch.object(r.stream,"open_admitted",return_value=REPORT):
-                gate=r.PrivateResultStream.open(Mock(),Path("/neutral/cache"),Path("mock"),30,1,wr)
+                gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr)
             with patch.object(r.stream,"run_pair_until",return_value=(candidate(),PROFILE)), \
                  patch.object(r.stream,"profile_record",return_value={"name":"changed","sha256":"c"*64}), \
                  patch.object(r.admission,"report_summary",return_value=REPORT):
@@ -195,7 +255,7 @@ class TestRS01(unittest.TestCase):
         k=key()
         try:
             with patch.object(r.stream,"open_admitted",return_value=REPORT):
-                gate=r.PrivateResultStream.open(Mock(),Path("/neutral/cache"),Path("mock"),30,1,wr)
+                gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr)
             def partial(key,parts):
                 os.write(gate.fd,parts[0][:20])
                 raise TimeoutError("Mock write deadline")
