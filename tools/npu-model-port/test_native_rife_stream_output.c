@@ -1,6 +1,7 @@
 /* Neutral output-write proof only: no ORT library, Run, model or device. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <stddef.h>
 #include "native_rife_stream.c"
 
 int main(void)
@@ -8,7 +9,7 @@ int main(void)
     float *fields=malloc(OUTPUT_FLOATS*sizeof(*fields));
     assert(fields);
     /* Handles are opaque identity tokens only; neither is dereferenced. */
-    unsigned char tokens[3]={0};
+    max_align_t tokens[3];
     OrtValue *flow=(OrtValue*)&tokens[0],*mask=(OrtValue*)&tokens[1];
     OrtValue *outputs[2]={flow,mask};
 
