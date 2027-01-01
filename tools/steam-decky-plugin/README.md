@@ -46,6 +46,7 @@ Temporary files and a mocked Decky module only; no Steam session, model,
 physical device or compositor capture is accessed.
 
 Changing a preference, including disabling and re-enabling master, does not
-create a new trusted launch or authorize a retained frame. The actual live
+create a new trusted launch or authorize a retained frame. The separate [Steam game selection policy](../gamescope-integration/STEAM-GAME-SELECTION.md)
+describes the required owner-bound source checks. The actual live
 selector must independently revoke epochs on every setting/launch/focus change
 and bind window, surface, geometry and display identity before any capture.
