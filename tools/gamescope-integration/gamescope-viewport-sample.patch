@@ -1,0 +1,325 @@
+diff --git a/src/AllyFG/stock_downscale.hpp b/src/AllyFG/stock_downscale.hpp
+index e9ee97b..023b39c 100644
+--- a/src/AllyFG/stock_downscale.hpp
++++ b/src/AllyFG/stock_downscale.hpp
+@@ -45,6 +45,16 @@ inline uint32_t capture_target_app_id() {
+     return snapshot_target_app_id()?snapshot_target_app_id():compute_target_app_id();
+ }
+ 
++// Select once for the lifetime of the diagnostic pipeline. No stock
++// shader substitution and no fallback to sampling an uncropped texture.
++inline bool viewport_sample_requested() {
++    static const bool enabled=[] {
++        const char* p=std::getenv("ALLYFG_VIEWPORT_SAMPLE");
++        return p && p[0]=='1' && !p[1];
++    }();
++    return enabled;
++}
++
+ template<bool Rife> class StockComputeCapture {
+ public:
+     static_assert(SnapshotSlots::count==2);
+@@ -92,6 +102,11 @@ public:
+         if(vk.CreateDescriptorSetLayout(device,&li,nullptr,&set_layout)!=VK_SUCCESS||!set_layout)return false;
+         set_layout_=set_layout;
+         VkPipelineLayoutCreateInfo pli{};pli.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(ViewportSampleBounds)};
++        if(!Rife && viewport_sample_requested()){
++            pli.pPushConstantRanges=&range;
++            pli.pushConstantRangeCount=1;
++        }
+         pli.setLayoutCount=1;pli.pSetLayouts=&set_layout_;
+         VkPipelineLayout pipeline_layout=VK_NULL_HANDLE;
+         if(vk.CreatePipelineLayout(device,&pli,nullptr,&pipeline_layout)!=VK_SUCCESS||!pipeline_layout)return false;
+@@ -162,6 +177,20 @@ public:
+     std::optional<SnapshotSlots::Ticket> record(CVulkanCmdBuffer& cmd,const FrameInfo_t::AllyFgBase& tag,const FrameInfo_t::Layer_t& layer) {
+         if(worker_fault_.load(std::memory_order_acquire)){quarantined_=disabled_=true;return {};}
+         if(disabled_||!worker_.started()||tag.commit_id<=last_recorded_||!source_admitted(cmd,tag,layer))return {};
++        std::optional<ViewportSampleBounds> sample;
++        if(!Rife && viewport_sample_requested()){
++            // Only the selected real base commit, never the current surface
++            // state or memoized texture metadata. Target is a private tile,
++            // independent of output placement, scaling and letterboxing.
++            if(!viewport_metadata_enabled() || !tag.viewport.valid() ||
++               !layer.hasAlpha() || layer.eAlphaBlendingMode!=ALPHA_BLENDING_MODE_PREMULTIPLIED ||
++               std::bit_cast<uint32_t>(layer.opacity)!=0x3f800000u)return {};
++            const auto& v=tag.viewport.value();
++            if(uint32_t(v.buffer_width)!=layer.tex->width() ||
++               uint32_t(v.buffer_height)!=layer.tex->height())return {};
++            sample=make_viewport_sample_bounds(tag.viewport,{0,0,384,256},384,256);
++            if(!sample)return {};
++        }
+         auto acquire=tag.acquire.lock();auto release=tag.release.lock();
+         if(!acquire||!release||!acquire->GetTimeline()||!acquire->GetTimeline()->IsValid()||
+            !release->GetTimeline()||!release->GetTimeline()->IsValid())return {};
+@@ -196,6 +225,8 @@ public:
+         cmd.prepareSrcImage(source);cmd.insertBarrier();
+         vk.CmdBindPipeline(cmd.rawBuffer(),VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_);
+         vk.CmdBindDescriptorSets(cmd.rawBuffer(),VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout_,0,1,&s.set,0,nullptr);
++        if(sample)vk.CmdPushConstants(cmd.rawBuffer(),pipeline_layout_,VK_SHADER_STAGE_COMPUTE_BIT,
++                                      0,sizeof(ViewportSampleBounds),&*sample);
+         vk.CmdDispatch(cmd.rawBuffer(),groups_x,groups_y,1);
+         VkBufferMemoryBarrier barrier{};barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+         barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+@@ -308,6 +339,8 @@ private:
+     bool device_supported(){
+         auto& vk=g_device.vk;VkPhysicalDeviceProperties props{};
+         vk.GetPhysicalDeviceProperties(g_device.physDev(),&props);const auto& l=props.limits;
++        if(!Rife && viewport_sample_requested() &&
++           (!vk.CmdPushConstants || l.maxPushConstantsSize<sizeof(ViewportSampleBounds)))return false;
+         if(l.maxStorageBufferRange<bytes||l.maxComputeWorkGroupCount[0]<groups_x||l.maxComputeWorkGroupCount[1]<groups_y||
+            l.maxComputeWorkGroupCount[2]<1||l.maxComputeWorkGroupSize[0]<local_size||l.maxComputeWorkGroupSize[1]<local_size||
+            l.maxComputeWorkGroupSize[2]<1||l.maxComputeWorkGroupInvocations<local_size*local_size)return false;
+diff --git a/src/AllyFG/viewport_geometry.hpp b/src/AllyFG/viewport_geometry.hpp
+new file mode 100644
+index 0000000..f60d845
+--- /dev/null
++++ b/src/AllyFG/viewport_geometry.hpp
+@@ -0,0 +1,64 @@
++#pragma once
++#include "viewport_commit_metadata.hpp"
++#include <algorithm>
++#include <optional>
++namespace allyfg::gamescope_integration {
++// Inactive geometry only: buffer-edge coordinates, not texel indices. Never
++// use this as a source lease, sampler, crop clipping or presentation grant.
++struct ViewportPoint {double x=0,y=0;};
++struct ViewportGeometry {
++    int32_t logical_width=0,logical_height=0;
++    ViewportBox transformed_source{},buffer_source{};
++    ViewportPoint origin{},horizontal{},vertical{}; // axes span full logical rect
++};
++inline ViewportPoint viewport_inverse_edge(int transform,double x,double y,double tw,double th) noexcept {
++    // Inverse of pinned wlr_fbox_transform for an edge point. Odd rotations
++    // invert (1<->3); reflection transforms are self-inverse.
++    switch(transform){
++    case 0:return {x,y};case 1:return {y,tw-x};case 2:return {tw-x,th-y};case 3:return {th-y,x};
++    case 4:return {tw-x,y};case 5:return {y,x};case 6:return {x,th-y};case 7:return {th-y,tw-x};
++    default:return {};
++    }
++}
++inline std::optional<ViewportGeometry> viewport_geometry(const ViewportCommitMetadata& metadata) noexcept {
++    if(!metadata.valid())return {};
++    const auto& s=metadata.value();
++    const int tw=s.transform&1?s.buffer_height:s.buffer_width,th=s.transform&1?s.buffer_width:s.buffer_height;
++    ViewportBox crop{0,0,double(tw),double(th)};
++    if(s.has_source){crop={s.source.x*s.scale,s.source.y*s.scale,s.source.width*s.scale,s.source.height*s.scale};}
++    if(!viewport_box_valid(crop,tw,th))return {};
++    // Non-destination logical dimensions are source dimensions (wire protocol
++    // requires integral source size), or transformed buffer / buffer scale.
++    if(!s.has_destination){
++        if(s.has_source){if(s.source.width!=s.logical_width||s.source.height!=s.logical_height)return {};}
++        else if(tw%s.scale||th%s.scale||tw/s.scale!=s.logical_width||th/s.scale!=s.logical_height)return {};
++    }
++    auto p=viewport_inverse_edge(s.transform,crop.x,crop.y,tw,th);
++    auto q=viewport_inverse_edge(s.transform,crop.x+crop.width,crop.y,tw,th);
++    auto r=viewport_inverse_edge(s.transform,crop.x,crop.y+crop.height,tw,th);
++    auto t=viewport_inverse_edge(s.transform,crop.x+crop.width,crop.y+crop.height,tw,th);
++    const double x=std::min({p.x,q.x,r.x,t.x}),y=std::min({p.y,q.y,r.y,t.y});
++    ViewportBox raw{x,y,std::max({p.x,q.x,r.x,t.x})-x,std::max({p.y,q.y,r.y,t.y})-y};
++    // Exact dyadic wire coordinates (fixed 24.8, integral scale and extents)
++    // allow exact comparison with captured wlroots buffer-source box.
++    const auto& actual=s.buffer_source;
++    if(!viewport_box_valid(raw,s.buffer_width,s.buffer_height)||raw.x!=actual.x||raw.y!=actual.y||raw.width!=actual.width||raw.height!=actual.height)return {};
++    return ViewportGeometry{s.logical_width,s.logical_height,crop,raw,p,{q.x-p.x,q.y-p.y},{r.x-p.x,r.y-p.y}};
++}
++inline std::optional<ViewportPoint> viewport_surface_edge(const ViewportGeometry& g,double x,double y) noexcept {
++    if(!viewport_finite(x)||!viewport_finite(y)||g.logical_width<=0||g.logical_height<=0||x<0||y<0||x>g.logical_width||y>g.logical_height)return {};
++    const double u=x/g.logical_width,v=y/g.logical_height;
++    const ViewportPoint p{g.origin.x+g.horizontal.x*u+g.vertical.x*v,g.origin.y+g.horizontal.y*u+g.vertical.y*v};
++    if(!viewport_finite(p.x)||!viewport_finite(p.y)||!viewport_box_valid(g.buffer_source,32768,32768)||
++       p.x<g.buffer_source.x||p.y<g.buffer_source.y||p.x>g.buffer_source.x+g.buffer_source.width||p.y>g.buffer_source.y+g.buffer_source.height)return {};
++    return p;
++}
++// Caller supplies separately established output rectangle. Outside it is not
++// this surface (half-open). Does not infer from Layer_t full texture scale.
++inline std::optional<ViewportPoint> viewport_output_sample(const ViewportGeometry& g,ViewportBox dst,double x,double y) noexcept {
++    if(!viewport_finite(dst.x)||!viewport_finite(dst.y)||!viewport_finite(dst.width)||!viewport_finite(dst.height)||!viewport_finite(x)||!viewport_finite(y)||
++       dst.width<=0||dst.height<=0||dst.width>32768||dst.height>32768||dst.x< -32768||dst.x>32768||dst.y< -32768||dst.y>32768||
++       x<dst.x||y<dst.y||x>=dst.x+dst.width||y>=dst.y+dst.height)return {};
++    return viewport_surface_edge(g,(x-dst.x)/dst.width*g.logical_width,(y-dst.y)/dst.height*g.logical_height);
++}
++}
+diff --git a/src/AllyFG/viewport_gpu_coordinates.hpp b/src/AllyFG/viewport_gpu_coordinates.hpp
+new file mode 100644
+index 0000000..1c3d75b
+--- /dev/null
++++ b/src/AllyFG/viewport_gpu_coordinates.hpp
+@@ -0,0 +1,49 @@
++#pragma once
++#include "viewport_geometry.hpp"
++#include <array>
++#include <cmath>
++#include <cstddef>
++namespace allyfg::gamescope_integration {
++// Exact std430-compatible diagnostic coordinate record. No actual sampling,
++// shader binding, FrameInfo, scanout, source authority or renderer hook.
++struct alignas(16) ViewportGpuCoordinates {
++    std::array<int32_t,4> clip{}; // inclusive min, exclusive max pixel indices
++    std::array<float,4> destination{}; // x/y/width/height in output pixel edges
++    std::array<float,4> origin_xaxis{}; // UV origin and full signed X axis
++    std::array<float,4> yaxis_crop_min{}; // full signed Y axis and UV minima
++    std::array<float,4> crop_max_extent{}; // UV maxima and raw buffer dimensions
++};
++static_assert(sizeof(ViewportGpuCoordinates)==80&&alignof(ViewportGpuCoordinates)==16);
++static_assert(offsetof(ViewportGpuCoordinates,destination)==16&&offsetof(ViewportGpuCoordinates,origin_xaxis)==32&&offsetof(ViewportGpuCoordinates,yaxis_crop_min)==48&&offsetof(ViewportGpuCoordinates,crop_max_extent)==64);
++inline std::optional<ViewportGpuCoordinates> make_viewport_gpu_coordinates(const ViewportCommitMetadata& metadata,ViewportBox dst,int width,int height) noexcept {
++    auto g=viewport_geometry(metadata);
++    if(!g||width<=0||height<=0||width>32768||height>32768||!viewport_finite(dst.x)||!viewport_finite(dst.y)||!viewport_finite(dst.width)||!viewport_finite(dst.height)||
++       dst.width<1.0/256||dst.height<1.0/256||dst.width>32768||dst.height>32768||dst.x< -32768||dst.x>32768||dst.y< -32768||dst.y>32768)return {};
++    // Refuse destination precision loss, particularly subpixel clips near large coordinates.
++    if(double(float(dst.x))!=dst.x||double(float(dst.y))!=dst.y||double(float(dst.width))!=dst.width||double(float(dst.height))!=dst.height)return {};
++    auto edge=[](double d,int limit){return int32_t(std::clamp(std::ceil(d-0.5),0.0,double(limit)));};
++    const auto& s=metadata.value();const auto& raw=g->buffer_source;const double bw=s.buffer_width,bh=s.buffer_height;
++    auto uvx=[&](double v){return float(v/bw);};auto uvy=[&](double v){return float(v/bh);};
++    return ViewportGpuCoordinates{{edge(dst.x,width),edge(dst.y,height),edge(dst.x+dst.width,width),edge(dst.y+dst.height,height)},
++        {float(dst.x),float(dst.y),float(dst.width),float(dst.height)},
++        {uvx(g->origin.x),uvy(g->origin.y),uvx(g->horizontal.x),uvy(g->horizontal.y)},
++        {uvx(g->vertical.x),uvy(g->vertical.y),uvx(raw.x),uvy(raw.y)},
++        {uvx(raw.x+raw.width),uvy(raw.y+raw.height),float(bw),float(bh)}};
++}
++// CPU emulation of shader formula, coordinate only. Edge clamp bounds UV
++// coordinate, NOT a proof of linear filtering footprint containment.
++inline std::optional<ViewportPoint> viewport_gpu_coordinate(const ViewportGpuCoordinates& g,int x,int y) noexcept {
++    if(x<g.clip[0]||y<g.clip[1]||x>=g.clip[2]||y>=g.clip[3])return {};
++    for(auto v:g.destination)if(!viewport_finite(v))return {};
++    for(auto v:g.origin_xaxis)if(!viewport_finite(v))return {};
++    for(auto v:g.yaxis_crop_min)if(!viewport_finite(v))return {};
++    for(auto v:g.crop_max_extent)if(!viewport_finite(v))return {};
++    if(g.destination[2]<=0||g.destination[3]<=0||g.yaxis_crop_min[2]>g.crop_max_extent[0]||g.yaxis_crop_min[3]>g.crop_max_extent[1])return {};
++    const float u=std::clamp((float(x)+0.5f-g.destination[0])/g.destination[2],0.0f,1.0f);
++    const float v=std::clamp((float(y)+0.5f-g.destination[1])/g.destination[3],0.0f,1.0f);
++    const float a=std::clamp(g.origin_xaxis[0]+u*g.origin_xaxis[2]+v*g.yaxis_crop_min[0],g.yaxis_crop_min[2],g.crop_max_extent[0]);
++    const float b=std::clamp(g.origin_xaxis[1]+u*g.origin_xaxis[3]+v*g.yaxis_crop_min[1],g.yaxis_crop_min[3],g.crop_max_extent[1]);
++    if(!viewport_finite(a)||!viewport_finite(b))return {};
++    return ViewportPoint{a,b};
++}
++}
+diff --git a/src/AllyFG/viewport_sample_bounds.hpp b/src/AllyFG/viewport_sample_bounds.hpp
+new file mode 100644
+index 0000000..8bb7344
+--- /dev/null
++++ b/src/AllyFG/viewport_sample_bounds.hpp
+@@ -0,0 +1,20 @@
++#pragma once
++#include "viewport_gpu_coordinates.hpp"
++namespace allyfg::gamescope_integration {
++// Conservative explicit crop-edge replication: only texel centers within the
++// exact half-open source crop are legal taps. No sampling authority.
++struct alignas(16) ViewportSampleBounds {
++    ViewportGpuCoordinates coordinates{};
++    std::array<int32_t,4> taps{}; // min inclusive, max exclusive raw texel indices
++};
++static_assert(sizeof(ViewportSampleBounds)==96&&offsetof(ViewportSampleBounds,taps)==80);
++inline std::optional<ViewportSampleBounds> make_viewport_sample_bounds(const ViewportCommitMetadata& metadata,ViewportBox dst,int width,int height) noexcept {
++    auto coordinates=make_viewport_gpu_coordinates(metadata,dst,width,height);
++    if(!coordinates)return {};
++    const auto& s=metadata.value();const auto& b=s.buffer_source;
++    auto edge=[](double e,int bound){return int32_t(std::clamp(std::ceil(e-0.5),0.0,double(bound)));};
++    std::array<int32_t,4> taps{edge(b.x,s.buffer_width),edge(b.y,s.buffer_height),edge(b.x+b.width,s.buffer_width),edge(b.y+b.height,s.buffer_height)};
++    if(taps[0]>=taps[2]||taps[1]>=taps[3])return {}; // legal fractional subtexel crop without any centers is HOLD
++    return ViewportSampleBounds{*coordinates,taps};
++}
++}
+diff --git a/src/meson.build b/src/meson.build
+index f6ead18..dd383b4 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -69,6 +69,7 @@ else
+ endif
+ 
+ shader_src = [
++  'shaders/cs_allyfg_viewport_sample.comp',
+   'shaders/cs_allyfg_diagnostic_downscale.comp',
+   'shaders/cs_allyfg_rife_input.comp',
+   'shaders/cs_composite_blit.comp',
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index 8020fd1..f501669 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -35,6 +35,7 @@
+ #include "rendervulkan.hpp"
+ #include "AllyFG/stock_downscale.hpp"
+ #include "cs_allyfg_diagnostic_downscale.h"
++#include "cs_allyfg_viewport_sample.h"
+ #include "cs_allyfg_rife_input.h"
+ #include "main.hpp"
+ #include "steamcompmgr.hpp"
+@@ -4582,7 +4583,10 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 		{
+ 			allyDownscale = allyfg::gamescope_integration::downscale_record(*cmdBuffer,
+ 				frameInfo->allyFgBase, frameInfo->layers.get(0),
+-				cs_allyfg_diagnostic_downscale, sizeof(cs_allyfg_diagnostic_downscale),
++				allyfg::gamescope_integration::viewport_sample_requested() ?
++                    cs_allyfg_viewport_sample : cs_allyfg_diagnostic_downscale,
++                allyfg::gamescope_integration::viewport_sample_requested() ?
++                    sizeof(cs_allyfg_viewport_sample) : sizeof(cs_allyfg_diagnostic_downscale),
+ 				g_pfn_vkGetInstanceProcAddr, g_device.instance());
+ 		}
+ 		else if ( allyfg::gamescope_integration::rife_target_app_id() )
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index 042cbcb..a7476f6 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -24,6 +24,7 @@
+ #include "AllyFG/raw_image_capability.hpp"
+ #include "AllyFG/raw_sdr_admission.hpp"
+ #include "AllyFG/rife_reduced_pair.hpp"
++#include "AllyFG/viewport_sample_bounds.hpp"
+ 
+ #include "shaders/descriptor_set_constants.h"
+ 
+@@ -318,6 +319,7 @@ struct FrameInfo_t
+ 		std::weak_ptr<gamescope::CReleaseTimelinePoint> release;
+ 		allyfg::gamescope_integration::RawSdrEvidence color{};
+ 		allyfg::gamescope_integration::RifeFrameIdentity rife{};
++		allyfg::gamescope_integration::ViewportCommitMetadata viewport{};
+ 	} allyFgBase;
+ 	bool useFSRLayer0;
+ 	bool useNISLayer0;
+diff --git a/src/shaders/cs_allyfg_viewport_sample.comp b/src/shaders/cs_allyfg_viewport_sample.comp
+new file mode 100644
+index 0000000..62b59b2
+--- /dev/null
++++ b/src/shaders/cs_allyfg_viewport_sample.comp
+@@ -0,0 +1,27 @@
++#version 450
++// Private premultiplied raw UNORM base tile. Preserve all four channels.
++layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
++struct Geometry {ivec4 clip;vec4 destination;vec4 origin_xaxis;vec4 yaxis_crop_min;vec4 crop_max_extent;ivec4 taps;};
++layout(push_constant) uniform Input {Geometry g;};
++layout(set=0,binding=0) uniform sampler2D image_input;
++layout(std430,set=0,binding=1) writeonly buffer ColorOutput {uint colors[];};
++void main(){
++    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
++    if(any(greaterThanEqual(pixel,ivec2(384,256))))return;
++    uint index=uint(pixel.y*384+pixel.x);
++    ivec2 sz=textureSize(image_input,0);
++    if(any(lessThan(pixel,g.clip.xy))||any(greaterThanEqual(pixel,g.clip.zw))||
++       any(notEqual(vec2(sz.xy),g.crop_max_extent.zw))||
++       any(lessThan(g.taps.xy,ivec2(0)))||any(greaterThan(g.taps.zw,sz.xy))||any(greaterThanEqual(g.taps.xy,g.taps.zw))){colors[index]=0u;return;}
++    vec2 local=clamp((vec2(pixel)+vec2(0.5)-g.destination.xy)/g.destination.zw,vec2(0),vec2(1));
++    vec2 uv=clamp(g.origin_xaxis.xy+local.x*g.origin_xaxis.zw+local.y*g.yaxis_crop_min.xy,g.yaxis_crop_min.zw,g.crop_max_extent.xy);
++    ivec2 hi=g.taps.zw-ivec2(1);
++    // Bilinear reconstruction with crop-center edge replication. Every fetch
++    // is explicitly clamped; image sampler filter/address mode is irrelevant.
++    vec2 q=clamp(uv*vec2(sz.xy)-vec2(0.5),vec2(g.taps.xy),vec2(hi));
++    ivec2 a=clamp(ivec2(floor(q)),g.taps.xy,hi),b=min(a+ivec2(1),hi);vec2 f=fract(q);
++    vec4 c00=texelFetch(image_input,ivec2(a),0),c10=texelFetch(image_input,ivec2(b.x,a.y),0);
++    vec4 c01=texelFetch(image_input,ivec2(a.x,b.y),0),c11=texelFetch(image_input,ivec2(b),0);
++    vec4 color=mix(mix(c00,c10,f.x),mix(c01,c11,f.x),f.y);
++    colors[index]=packUnorm4x8(color.bgra);
++}
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index cb6e101..b96be98 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -3027,7 +3027,7 @@ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *
+ 	{
+ 		frameInfo->allyFgBase = { allyTarget, w->seq, lastCommit->commitID, lastCommit->surf,
+ 								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint,
+-								  lastCommit->AllyRawSourceColor(), {} };
++								  lastCommit->AllyRawSourceColor(), {}, lastCommit->allyFgViewport };
+ 		if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
+ 			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
+ 	}
