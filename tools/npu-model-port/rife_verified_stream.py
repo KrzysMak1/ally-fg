@@ -248,16 +248,21 @@ class PrivateResultStream:
         self.count=0
 
     @classmethod
-    def open(cls,child,root,model,compile_timeout,generation,fd,receipt_fd,*,cancel_pending=None):
+    def open(cls,child,root,model,compile_timeout,generation,fd,receipt_fd,*,cancel_pending=None,admission_check=None):
         if type(generation) is not int or not 0<generation<U64:
             raise ValueError("Invalid source generation")
         if type(compile_timeout) is not int or not 1<=compile_timeout<=3600:
             raise ValueError("Invalid compile timeout")
         if cancel_pending is not None and not callable(cancel_pending):
             raise ValueError("Invalid private cancellation probe")
+        if admission_check is not None and not callable(admission_check):
+            raise ValueError("Invalid private admission check")
         fd,receipt_fd=private_writers(fd,receipt_fd,child)
         try:
-            report=stream.open_admitted(child,root,model,compile_timeout)
+            if admission_check is None:
+                report=stream.open_admitted(child,root,model,compile_timeout)
+            else:
+                report=stream.open_admitted(child,root,model,compile_timeout,admission_check=admission_check)
             digest(report["report_sha256"])
             return cls(_OPEN_TOKEN,child,root,report,generation,fd,receipt_fd,cancel_pending)
         except BaseException:

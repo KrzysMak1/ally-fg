@@ -1,0 +1,286 @@
+"""No actual model or vendor Run; exact private boundaries and neutral wires."""
+import hashlib
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch,Mock
+
+import private_native_stream_diagnostic as d
+from test_private_native_admission import ManifestFixture,BDF,NATIVE,VERSION,deadline
+
+
+class TestStreamDiagnostic(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.fixture=ManifestFixture(Path(self.temp.name))
+
+    def test_production_no_authority_before_any_model_or_go(self):
+        with patch.object(d.launch,"_prepare") as prep,patch.object(d.admission,"pinned_model") as model, \
+             patch.object(d,"_spawn_stream") as spawn,patch.object(d.native,"open_admitted") as open_admitted:
+            with self.assertRaisesRegex(RuntimeError,"HOLD"):d._production_streaming_hold()
+            prep.assert_not_called();model.assert_not_called();spawn.assert_not_called();open_admitted.assert_not_called()
+
+    def counter(self):
+        path=Path(self.fixture.cfg["xrt_root"])/"bin/xrt-smi"
+        path.write_bytes(b"neutral-counter-tool");path.chmod(0o700)
+        return path,hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_pinned_counter_tool_selector_and_no_ambient_environment(self):
+        path,sha=self.counter()
+        f=self.fixture
+        def runner(args,env,_seconds):
+            if "--help" in args:return b"examine --format JSON"
+            report={"schema_version":{"schema":"JSON"},"devices":[{"interface_type":"pcie",
+                    "device_id":BDF,"aie_partitions":{"partitions":[]}}]}
+            import json
+            Path(args[-1]).write_text(json.dumps(report))
+            return b""
+        with patch.object(d.sdk,"run_bounded",side_effect=runner) as run:
+            tool=d._prepare_counter(path,sha,"format",f.snapshot,deadline())
+            self.assertEqual(tool.selector(),["--format","JSON"])
+            self.assertEqual(run.call_args_list[0].args[0],[str(path),"examine","--help"])
+            self.assertEqual(run.call_args_list[0].args[1],f.snapshot.env())
+            self.assertEqual(run.call_args.args[0][1:-1],["examine","--device",BDF,"--report","aie-partitions","--format","JSON","--output"])
+            self.assertEqual(run.call_args.args[1],f.snapshot.env())
+        path.write_bytes(b"changed")
+        with self.assertRaises(ValueError):tool.check(f.snapshot)
+
+    def test_missing_counter_capability_or_generic_refuses_before_stream(self):
+        f=self.fixture
+        path,sha=self.counter()
+        with patch.object(d.launch,"_prepare",return_value=f.snapshot), \
+             patch.object(d.sdk,"run_bounded",return_value=b"no JSON selector"), \
+             patch.object(d,"_spawn_stream") as spawn,patch.object(d.admission,"pinned_model") as model:
+            with self.assertRaises(ValueError):
+                d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"format",1,30)
+            spawn.assert_not_called();model.assert_not_called()
+        with patch.object(d.sdk,"run_bounded",return_value=NATIVE.replace(b"vitisai_available=true",b"vitisai_available=false")), \
+             patch.object(d.sdk,"device_snapshot") as device,patch.object(d,"_prepare_counter") as counter, \
+             patch.object(d,"_spawn_stream") as spawn,patch.object(d.admission,"pinned_model") as model:
+            with self.assertRaises(ValueError):
+                d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"format",1,30)
+            device.assert_not_called();counter.assert_not_called();spawn.assert_not_called();model.assert_not_called()
+
+    def test_counter_report_capability_wrong_bdf_before_launch(self):
+        f=self.fixture;path,sha=self.counter()
+        import json
+        def runner(args,_env,_seconds):
+            if "--help" in args:return b"examine --format JSON"
+            Path(args[-1]).write_text(json.dumps({"schema_version":{"schema":"JSON"},
+                "devices":[{"interface_type":"pcie","device_id":"0000:01:00.2","aie_partitions":{"partitions":[]}}]}))
+            return b""
+        with patch.object(d.launch,"_prepare",return_value=f.snapshot), \
+             patch.object(d.sdk,"run_bounded",side_effect=runner), \
+             patch.object(d,"_spawn_stream") as spawn,patch.object(d.admission,"pinned_model") as model:
+            with self.assertRaises(ValueError):
+                d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"format",1,30)
+            spawn.assert_not_called();model.assert_not_called()
+
+    def test_reject_only_hook_before_model_send_and_go(self):
+        for stop in (1,2,3):
+            with self.subTest(stop=stop):
+                check=Mock(side_effect=[None]*(stop-1)+[ValueError("snapshot changed")])
+                child=Mock()
+                with patch.object(d.admission,"marker"),patch.object(d.admission,"pinned_model",return_value=b"neutral") as model, \
+                     patch.object(d.admission,"report_summary",return_value={"report_sha256":"a"*64}), \
+                     patch.object(d.admission,"write_all") as write:
+                    with self.assertRaises(ValueError):
+                        d.native.open_admitted(child,Path("/neutral"),Path("/nonexistent-model"),30,admission_check=check)
+                    self.assertEqual(model.call_count,0 if stop==1 else 1)
+                    self.assertEqual(write.call_count,0 if stop<3 else 2)
+                    self.assertFalse(any(c.args[1]==b"GO\n" for c in write.call_args_list))
+
+    def test_actual_neutral_seven_pipe_stream_discards_fields_and_exact_terminal(self):
+        owner=d.launch._Owner()
+        client=None
+        try:
+            fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+            until=deadline(5)
+            native_argv=[sys.executable,"-B",fixture,"native",str(owner.cache)]
+            supervisor_argv=[sys.executable,"-B",fixture,"supervisor",str(owner.cache),"1",str(until)]
+            env=self.fixture.snapshot.env()
+            if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
+            client=d._spawn_stream(owner,native_argv,supervisor_argv,env,1)
+            client.admit(owner.cache,until)
+            data=bytes(d.sc.FRAME_BYTES)
+            for i in (1,2):
+                k=d.result.PairKey(1,i,i,i+1,384,256,100+(i-1)*5,100+i*5,deadline())
+                self.assertIsNone(client.exchange(owner.cache,k,data,data))
+            self.assertEqual(len(client.records),2)
+            for row in client.records:
+                self.assertEqual(set(row),{"pair","profile","fields_sha256","pair_roundtrip_ns"})
+                self.assertEqual(row["fields_sha256"],"0a1102557bb4e8249f76e6043a41aae20be6d69c7fab371a1f05d192ebb3a4bc")
+            finish=deadline()
+            client.finish(owner.cache,finish)
+            owner.wait_success(finish)
+            self.assertEqual(owner.retire(),{"native":0,"supervisor":0})
+            client.recheck(owner.cache)
+        finally:
+            if client:client.cancel()
+            owner.retire()
+            owner.remove_cache()
+
+    def test_missing_same_session_context_after_warmup_no_summary_and_cleanup(self):
+        # Actual neutral native+supervisor wire, but a synthetic empty
+        # counter report cannot qualify the native PID. No physical query.
+        f=self.fixture;path,sha=self.counter()
+        tool=d._tool(path,sha,"format",f.snapshot)
+        fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+        actual_spawn=d._spawn_stream
+        def neutral_spawn(owner,_native,_supervisor,env,generation):
+            until=int(_supervisor[-1])
+            env=dict(env)
+            if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
+            return actual_spawn(owner,[sys.executable,"-B",fixture,"native",str(owner.cache)],
+                [sys.executable,"-B",fixture,"supervisor",str(owner.cache),str(generation),str(until)],env,generation)
+        import json
+        empty=json.dumps({"schema_version":{"schema":"JSON"},"devices":[{"interface_type":"pcie",
+            "device_id":BDF,"aie_partitions":{"partitions":[]}}]}).encode()
+        with patch.object(d.launch,"_prepare",return_value=f.snapshot), \
+             patch.object(d.launch,"_revalidate"),patch.object(d,"_prepare_counter",return_value=tool), \
+             patch.object(d,"_spawn_stream",side_effect=neutral_spawn), \
+             patch.object(d,"_synthetic_frames",return_value=[bytes(d.sc.FRAME_BYTES)]*3), \
+             patch.object(d.sdk,"device_snapshot",return_value=f.target), \
+             patch.object(d.xdna,"device_identity",return_value={"bdf":BDF,"vendor":"0x1022","device":"0x17f0","driver":"amdxdna"}), \
+             patch.object(d,"_query_report",return_value=(empty,1,2)):
+            with self.assertRaises(d.DiagnosticFailure) as failure:
+                d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"format",1,30)
+            self.assertIsInstance(failure.exception.cause,ValueError)
+            self.assertIsNone(failure.exception.cleanup_error)
+            self.assertEqual(set(failure.exception.owner.statuses),{"native","supervisor"})
+            self.assertIsNone(failure.exception.owner.cache)
+            self.assertIsNone(failure.exception.client)
+
+    def test_full_neutral_diagnostic_bracket_summary_never_enables_output(self):
+        # Actual complete 7-pipe launcher/controller/neutral peer transport.
+        # Only SDK, deterministic input and counter-query/device metadata are
+        # mocked; real direct native PID is used. This is parser/lifecycle
+        # coverage, not physical counter or hardware verification.
+        f=self.fixture;path,sha=self.counter()
+        tool=d._tool(path,sha,"json",f.snapshot)
+        fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+        actual_spawn=d._spawn_stream
+        owners=[]
+        def neutral_spawn(owner,_native,_supervisor,env,generation):
+            owners.append(owner)
+            until=int(_supervisor[-1])
+            env=dict(env)
+            if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
+            return actual_spawn(owner,[sys.executable,"-B",fixture,"native",str(owner.cache)],
+                [sys.executable,"-B",fixture,"supervisor",str(owner.cache),str(generation),str(until)],env,generation)
+        import json
+        samples=[]
+        def query(_tool,bdf,_snapshot,_deadline):
+            owner=owners[0]
+            pid=owner.children["native"].pid
+            self.assertIsNone(owner._observe(owner.children["native"]))
+            count=4 if not samples else 7
+            now=time.monotonic_ns()
+            report={"schema_version":{"schema":"JSON"},"devices":[{"interface_type":"pcie",
+                "device_id":bdf,"aie_partitions":{"partitions":[{"start_col":"0","num_cols":"4","hw_contexts":[
+                    {"pid":pid,"context_id":"9","status":"Idle","command_submissions":str(count),
+                     "command_completions":str(count),"errors":"0"}]}]}}]}
+            samples.append(pid)
+            return json.dumps(report).encode(),now,now+1
+        with patch.object(d.launch,"_prepare",return_value=f.snapshot), \
+             patch.object(d.launch,"_revalidate"),patch.object(d,"_prepare_counter",return_value=tool), \
+             patch.object(d,"_spawn_stream",side_effect=neutral_spawn), \
+             patch.object(d,"_synthetic_frames",return_value=[bytes(d.sc.FRAME_BYTES)]*3), \
+             patch.object(d.sdk,"device_snapshot",return_value=f.target), \
+             patch.object(d.xdna,"device_identity",return_value={"bdf":BDF,"vendor":"0x1022","device":"0x17f0","driver":"amdxdna"}), \
+             patch.object(d,"_query_report",side_effect=query):
+            summary=d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",2,30)
+        self.assertEqual(len(samples),2)
+        self.assertEqual(samples[0],samples[1])
+        self.assertEqual(summary["context_evidence"]["process"]["pid"],samples[0])
+        self.assertEqual(summary["context_evidence"]["context_deltas"],[{"context_id":9,"submitted":3,"completed":3}])
+        self.assertEqual(summary["status"],"private_native_synthetic_counter_correlation_only")
+        self.assertEqual((summary["warmup_runs"],summary["measured_runs"]),(1,2))
+        self.assertEqual(len(summary["records"]),3)
+        for record in summary["records"]:
+            self.assertEqual(set(record),{"pair","profile","fields_sha256","pair_roundtrip_ns"})
+        for key in ("hardware_verified","npu_only_verified","hardware_attestation",
+                    "bf16_reference_compared","streaming_qualified","live_pipeline_verified"):
+            self.assertIs(summary[key],False)
+        self.assertEqual(owners[0].statuses,{"native":0,"supervisor":0})
+        self.assertIsNone(owners[0].cache)
+
+    def test_counter_correlation_cannot_reuse_fixture_or_other_process(self):
+        process={"pid":77,"start_ticks":123,"boot_id":"12345678-1234-1234-1234-123456789abc"}
+        device={"bdf":BDF,"vendor":"0x1022","device":"0x17f0","driver":"amdxdna"}
+        selector=["--format","JSON"]
+        def snap(origin,pid,begin,end,count):
+            return dict(schema=d.xdna.SCHEMA,origin=origin,process=dict(process,pid=pid),
+                        device=device,xrt_selector=selector,sample_begin_monotonic_ns=begin,
+                        sample_end_monotonic_ns=end,report_sha256="a"*64,
+                        contexts=[dict(context_id=1,partition_start=0,partition_columns=4,
+                                       command_submissions=count,command_completions=count,errors=0)])
+        for before,after in [(snap("synthetic_fixture",77,1,2,1),snap("synthetic_fixture",77,5,6,2)),
+                             (snap("local_xrt_snapshot",77,1,2,1),snap("local_xrt_snapshot",88,5,6,2)),
+                             (snap("local_xrt_snapshot",77,1,2,1),snap("local_xrt_snapshot",77,5,6,1))]:
+            with self.assertRaises(ValueError):
+                d._compare_owned(before,after,3,4,process,device,selector)
+        # Parser arithmetic only on deliberately synthetic local-shaped
+        # records. Even this mocked positive correlation grants no flag.
+        got=d._compare_owned(snap("local_xrt_snapshot",77,1,2,1),snap("local_xrt_snapshot",77,5,6,2),
+                             3,4,process,device,selector)
+        self.assertIs(got["hardware_attestation"],False)
+        self.assertIs(got["npu_only_verified"],False)
+
+    def test_positive_capture_exact_owned_pid_selector_and_context_filter(self):
+        # Actual direct child identity and real bounded report file/parser;
+        # only local hardware query/device metadata are synthetic in test.
+        import json
+        import subprocess
+        f=self.fixture;path,sha=self.counter()
+        owner=d.launch._Owner()
+        child=subprocess.Popen([sys.executable,"-I","-B","-c","import time;time.sleep(20)"],
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+            close_fds=True,start_new_session=True)
+        owner.children["native"]=child
+        device={"bdf":BDF,"vendor":"0x1022","device":"0x17f0","driver":"amdxdna"}
+        target={"pid":child.pid,"context_id":"7","status":"Idle",
+                "command_submissions":"4","command_completions":"4","errors":"0"}
+        foreign={"pid":child.pid+1,"name":"unrelated-process"}
+        report={"schema_version":{"schema":"JSON"},"devices":[{"interface_type":"pcie",
+                "device_id":BDF,"aie_partitions":{"partitions":[{"start_col":"0","num_cols":"4",
+                "hw_contexts":[target,foreign]}]}}]}
+        raw=json.dumps(report).encode()
+        try:
+            for abi in ("format","json"):
+                tool=d._tool(path,sha,abi,f.snapshot)
+                def query(args,env,_seconds):
+                    self.assertEqual(args[0],str(path))
+                    self.assertEqual(args[1:6],["examine","--device",BDF,"--report","aie-partitions"])
+                    self.assertEqual(args[6:8],tool.selector())
+                    self.assertEqual(env,f.snapshot.env())
+                    Path(args[-1]).write_bytes(raw)
+                    return b""
+                with patch.object(d.sdk,"device_snapshot",return_value=f.target), \
+                     patch.object(d.xdna,"device_identity",return_value=device), \
+                     patch.object(d.sdk,"run_bounded",side_effect=query):
+                    captured=d._capture(owner,f.path,BDF,f.snapshot,tool,deadline())
+                    begin,end,rows=d.xdna.verify_snapshot(captured)
+                    self.assertLess(begin,end)
+                    self.assertEqual(captured["process"],d.xdna.proc_identity(child.pid))
+                    self.assertEqual(captured["device"],device)
+                    self.assertEqual(captured["xrt_selector"],tool.selector())
+                    self.assertEqual(captured["report_sha256"],hashlib.sha256(raw).hexdigest())
+                    self.assertEqual(list(rows),[7])
+                    self.assertNotIn("unrelated-process",json.dumps(captured))
+        finally:
+            owner.retire()
+            owner.remove_cache()
+
+    def test_synthetic_input_fixed_normalized_planar_bytes(self):
+        frames=d._synthetic_frames()
+        self.assertEqual(len(frames),3)
+        self.assertTrue(all(type(f) is bytes and len(f)==d.sc.FRAME_BYTES for f in frames))
+        self.assertEqual(len(set(frames)),3)
+
+
+if __name__=="__main__":unittest.main()

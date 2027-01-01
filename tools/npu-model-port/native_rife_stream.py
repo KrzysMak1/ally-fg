@@ -140,16 +140,19 @@ def _run_pair_data(child,root,report,generation,pair,first,second,data,deadline)
     return candidate,profile
 
 
-def open_admitted(child,root,model,compile_timeout):
+def open_admitted(child,root,model,compile_timeout,*,admission_check=None):
     # Preserve admission ordering: generic provider refusal precedes all
     # model access or reduced frame input.
     admission.marker(child.stdout,b"READY\n",30)
+    if admission_check is not None: admission_check()
     data=admission.pinned_model(model)
+    if admission_check is not None: admission_check()
     admission.write_all(child.stdin,struct.pack("<Q",len(data)),60)
     admission.write_all(child.stdin,data,60)
     del data
     admission.marker(child.stdout,b"ADMITTED\n",compile_timeout)
     report=admission.report_summary(root)
+    if admission_check is not None: admission_check()
     admission.write_all(child.stdin,b"GO\n",15)
     return report
 

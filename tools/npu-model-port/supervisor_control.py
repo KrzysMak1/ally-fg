@@ -234,7 +234,7 @@ def _arrays(payload):
 
 def serve_inherited(root, model, compile_timeout, generation, admission_deadline,
                     native_in, native_out, request_fd, cancel_fd, status_fd,
-                    result_fd, receipt_fd, *, idle_timeout=30):
+                    result_fd, receipt_fd, *, idle_timeout=30, admission_check=None):
     """Trusted private endpoint; never launches/reaps/signals native child.
 
     No CLI or production caller. Before validation failure descriptors remain
@@ -248,6 +248,8 @@ def serve_inherited(root, model, compile_timeout, generation, admission_deadline
             or type(admission_deadline) is not int or not 0 < admission_deadline < result.U64
             or not 0 < native.remaining(admission_deadline) <= 3700):
         raise ValueError("Bounded session identity required")
+    if admission_check is not None and not callable(admission_check):
+        raise ValueError("Invalid private admission check")
     all_fds = (native_in, native_out, request_fd, cancel_fd, status_fd, result_fd, receipt_fd)
     _validate_fds(all_fds)
     # No arbitrary fd operations in this dedicated supervisor. Existing
@@ -270,9 +272,15 @@ def serve_inherited(root, model, compile_timeout, generation, admission_deadline
         cancel.start()
         cancel.check()
         transferred = True
+        def check_admission():
+            cancel.check()
+            if admission_check is not None:
+                admission_check()
+            cancel.check()
         gate = result.PrivateResultStream.open(child, root, model, compile_timeout,
                                                generation, result_fd, receipt_fd,
-                                               cancel_pending=cancel.pending)
+                                               cancel_pending=cancel.pending,
+                                               admission_check=check_admission)
         cancel.attach(gate)
         report = result.digest(gate.report["report_sha256"])
         _status(status_fd, _admitted_header(generation, admission_deadline),
