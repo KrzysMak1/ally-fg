@@ -19,7 +19,10 @@ HOSTS=list(dict.fromkeys(p.resolve() for p in HOSTS))
 
 class Pure(unittest.TestCase):
     def test_existing_neutral_elf_readonly(self):
-        p=Path("/usr/bin/true")
+        # /usr/bin/true can itself be a distro-managed symlink. The neutral
+        # fixture uses the actual canonical executable; production alias
+        # rejection remains mandatory and is tested separately below.
+        p=Path("/usr/bin/true").resolve(strict=True)
         meta=bundle.elf_metadata(p,True)
         self.assertEqual(meta["elf_type"],"ET_DYN")
         self.assertTrue(meta["df_1_pie"])
