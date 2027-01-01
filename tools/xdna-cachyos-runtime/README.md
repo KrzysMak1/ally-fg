@@ -45,6 +45,14 @@ recommend unlimited limits.
   and `PKGBUILD-amdxdna-driver`, `PKGBUILD-xrt-plugin-amdxdna`.
   Package installation and kernel configuration are intentionally outside
   this utility. Verify existing packages before making system changes.
+  The signed Arch Extra packages checked on 2027-01-01 were
+  [xrt 1:2.25.0-3](https://archlinux.org/packages/extra/x86_64/xrt/) and
+  [xrt-plugin-amdxdna 1:2.21.75-3](https://archlinux.org/packages/extra/x86_64/xrt-plugin-amdxdna/).
+  Neither matches AMD's documented 1.9 reference versions above; this
+  does not prove incompatibility, but package presence alone is insufficient.
+  The native driver/plugin can enumerate hardware while newer telemetry ioctls
+  remain unsupported or a firmware mismatch aborts submissions. Verify the
+  actual installed XRT/firmware and counter interface before qualifying a model.
 - The [driver's PCI table](https://github.com/amd/xdna-driver/blob/main/drivers/accel/amdxdna/amdxdna_pci_drv.c)
   covers AMD CPU/device vendor 1022 (not ATI/GPU vendor 1002) with several NPU IDs, including 17f0 for newer
   devices. The tool verifies driver binding and an actual /dev/accel/
@@ -156,18 +164,28 @@ target option. Keep compiled context caches tied to exact SDK/driver/model
 versions. [Operator coverage](https://ryzenai.docs.amd.com/en/latest/ops_support.html)
 is not proof that our graph compiles.
 
-Once the vendor environment genuinely exposes VitisAI, run the existing
-[strict model admission probe](../npu-model-port) using that environment:
+Once the trusted vendor environment genuinely exposes VitisAI, run
+[the complete RIFE hardware qualification](../xdna-hardware-evidence/QUALIFY-RIFE.md)
+from the repository root with a real device BDF and the supported installed
+XRT JSON report selector:
 
 ```sh
-/path/to/vendor/venv/bin/python tools/npu-model-port/probe.py /path/to/lite.onnx
+export XLNX_ONNX_EP_REPORT_FILE=vitisai_ep_report.json
+/path/to/vendor/venv/bin/python tools/xdna-hardware-evidence/qualify_rife.py \
+  --model /path/to/lite.onnx --bdf YOUR_BDF --abi format --pairs 16 \
+  --output rife-xdna-summary.json
 ```
 
-Require exclusive VitisAI kernel evidence, compiler assignment logs (including
-no internal CPU-partition execution), physical XDNA activity and BF16 numerical
-agreement with offline reference output. Measure warm latency and sustained
-timings before enabling generated frames. Registration or a synthetic fixture
-alone is not hardware qualification. No production CPU/GPU model fallback.
+Use `--abi json` instead if that selector is supported. AMD's documented
+compilation occurs when the VitisAI inference session is created; the helper
+uses fresh cache state, exact graph bytes, a strict compiler assignment
+report before inference and unchanged evidence after repeated runs. The
+older `probe.py` is a provider/profile diagnostic only, not a model admission
+gate. Require the complete qualification's correlated physical XDNA activity.
+BF16 numerical agreement with the offline reference, game quality, and
+sustained real-time latency remain separate acceptance gates. Registration
+or a synthetic fixture alone is not hardware qualification. No production
+CPU/GPU model fallback.
 
 Tests:
 
