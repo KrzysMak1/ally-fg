@@ -368,7 +368,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install source-only Vulkan and Wayland fixture dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan-dev libwayland-dev libwayland-bin wayland-protocols libffi-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan-dev libwayland-dev libwayland-bin wayland-protocols libffi-dev pkg-config libdrm-dev
       - name: Verify pinned upstream source, all five experimental patches and strict stock-command mocks
         shell: bash
         run: |
