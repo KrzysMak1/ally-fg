@@ -30,7 +30,7 @@ def decode(header,payload,k,**kwargs):
     opts=dict(expected_report=REPORT["report_sha256"],expected_profile=PROFILE["sha256"],
               expected_field=hashlib.sha256(payload).hexdigest(),is_current=lambda x:x==k)
     opts.update(kwargs)
-    return r.decode_record(header,payload,k,**opts)
+    return r._decode_record(header,payload,k,**opts)
 
 
 class TestRS01(unittest.TestCase):
@@ -162,6 +162,7 @@ class TestRS01(unittest.TestCase):
 
     def test_actual_private_pipe_and_exact_deadline(self):
         rd,wr=os.pipe()
+        ctl_rd,ctl_wr=os.pipe()
         k=key()
         child,_,_=self.child_pipes()
         got=bytearray()
@@ -179,7 +180,7 @@ class TestRS01(unittest.TestCase):
                  patch.object(r.stream,"run_pair_until",return_value=(candidate(),PROFILE)) as call, \
                  patch.object(r.stream,"profile_record",return_value=PROFILE), \
                  patch.object(r.admission,"report_summary",return_value=REPORT):
-                gate=r.PrivateResultStream.open(child,Path("/neutral/cache"),Path("mock"),30,1,wr)
+                gate=r.PrivateResultStream.open(child,Path("/neutral/cache"),Path("mock"),30,1,wr,ctl_wr)
                 receipt=gate.publish(k,None,None)
                 self.assertEqual(call.call_args.args[-1],k.deadline)
                 with self.assertRaises(ValueError):
@@ -188,27 +189,40 @@ class TestRS01(unittest.TestCase):
             worker.join(timeout=3)
             self.assertFalse(worker.is_alive())
             self.assertEqual(len(got),r.HEADER.size+r.PAYLOAD_BYTES)
-            record=r.decode_record(bytes(got[:r.HEADER.size]),bytes(got[r.HEADER.size:]),k,
-                                   receipt["report_sha256"],receipt["profile"]["sha256"],
-                                   receipt["field_sha256"],lambda x:x==k)
+            control=os.read(ctl_rd,r.HEADER.size+1)
+            self.assertEqual(len(control),r.HEADER.size)
+            self.assertEqual(os.read(ctl_rd,1),b"")
+            header=bytes(got[:r.HEADER.size])
+            payload=bytes(got[r.HEADER.size:])
+            record=r.decode_with_receipt(header,payload,control,k,receipt["report_sha256"],lambda x:x==k)
             self.assertEqual(record.key,k)
+            self.assertEqual(record.profile_sha256,receipt["profile"]["sha256"])
+            self.assertEqual(record.field_sha256,receipt["field_sha256"])
             self.assertFalse(receipt["hardware_verified"])
             self.assertFalse(receipt["streaming_qualified"])
+            for bad in (b"",control[:-1],b"RS01"+control[4:],
+                        control[:8]+bytes([1,0,0,0])+control[12:],
+                        control[:-1]+bytes([control[-1]^1])):
+                with self.assertRaises(ValueError):
+                    r.decode_with_receipt(header,payload,bad,k,receipt["report_sha256"],lambda x:True)
+            with self.assertRaises(ValueError):
+                r.decode_with_receipt(header,payload,control,k,receipt["report_sha256"],lambda x:False)
         finally:
             if gate is not None:
                 gate.cancel()
             else:
-                os.close(wr)
+                os.close(wr);os.close(ctl_wr)
             worker.join(timeout=3)
-            os.close(rd)
+            os.close(rd);os.close(ctl_rd)
 
     def test_cancel_during_inference_and_failed_evidence_no_bytes(self):
         for canceled in (True,False):
             rd,wr=os.pipe()
+            ctl_rd,ctl_wr=os.pipe()
             gate=None
             try:
                 with patch.object(r.stream,"open_admitted",return_value=REPORT):
-                    gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr)
+                    gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr,ctl_wr)
                 def proposal(*args):
                     if canceled:
                         gate.cancel()
@@ -218,44 +232,49 @@ class TestRS01(unittest.TestCase):
                     with self.assertRaises((RuntimeError,ValueError)):
                         gate.publish(key(),None,None)
                 self.assertEqual(os.read(rd,1),b"")
+                self.assertEqual(os.read(ctl_rd,1),b"")
                 self.assertTrue(gate.poisoned)
                 self.assertIsNone(gate.fd)
+                self.assertIsNone(gate.receipt_fd)
                 with self.assertRaises(ValueError):
                     gate.publish(key(),None,None)
             finally:
                 if gate is not None:
                     gate.cancel()
                 else:
-                    os.close(wr)
-                os.close(rd)
+                    os.close(wr);os.close(ctl_wr)
+                os.close(rd);os.close(ctl_rd)
 
     def test_changed_evidence_before_write_no_result(self):
         rd,wr=os.pipe()
+        ctl_rd,ctl_wr=os.pipe()
         gate=None
         try:
             with patch.object(r.stream,"open_admitted",return_value=REPORT):
-                gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr)
+                gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr,ctl_wr)
             with patch.object(r.stream,"run_pair_until",return_value=(candidate(),PROFILE)), \
                  patch.object(r.stream,"profile_record",return_value={"name":"changed","sha256":"c"*64}), \
                  patch.object(r.admission,"report_summary",return_value=REPORT):
                 with self.assertRaises(ValueError):
                     gate.publish(key(),None,None)
             self.assertEqual(os.read(rd,1),b"")
+            self.assertEqual(os.read(ctl_rd,1),b"")
             self.assertTrue(gate.poisoned)
         finally:
             if gate is not None:
                 gate.cancel()
             else:
-                os.close(wr)
-            os.close(rd)
+                os.close(wr);os.close(ctl_wr)
+            os.close(rd);os.close(ctl_rd)
 
     def test_partial_write_poison_and_incomplete_receiver(self):
         rd,wr=os.pipe()
+        ctl_rd,ctl_wr=os.pipe()
         gate=None
         k=key()
         try:
             with patch.object(r.stream,"open_admitted",return_value=REPORT):
-                gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr)
+                gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr,ctl_wr)
             def partial(key,parts):
                 os.write(gate.fd,parts[0][:20])
                 raise TimeoutError("Mock write deadline")
@@ -267,6 +286,7 @@ class TestRS01(unittest.TestCase):
                     gate.publish(k,None,None)
             self.assertEqual(len(os.read(rd,4096)),20)
             self.assertEqual(os.read(rd,1),b"")
+            self.assertEqual(os.read(ctl_rd,1),b"")
             self.assertTrue(gate.poisoned)
             with self.assertRaises(ValueError):
                 decode(b"short",b"",k)
@@ -274,8 +294,81 @@ class TestRS01(unittest.TestCase):
             if gate is not None:
                 gate.cancel()
             else:
-                os.close(wr)
-            os.close(rd)
+                os.close(wr);os.close(ctl_wr)
+            os.close(rd);os.close(ctl_rd)
+
+    def test_result_receipt_aliases_rejected_before_mutation(self):
+        child,stdin_write,stdout_write=self.child_pipes()
+        rd,wr=os.pipe()
+        duplicate=os.dup(wr)
+        standard=os.dup(1)
+        try:
+            for ctl in (wr,duplicate,stdin_write,stdout_write,standard):
+                before=[(fd,os.fstat(fd).st_ino,os.get_inheritable(fd),os.get_blocking(fd))
+                        for fd in (wr,ctl)]
+                with self.subTest(ctl=ctl),self.assertRaises(ValueError):
+                    r.private_writers(wr,ctl,child)
+                for fd,inode,inherit,blocking in before:
+                    self.assertEqual(os.fstat(fd).st_ino,inode)
+                    self.assertEqual(os.get_inheritable(fd),inherit)
+                    self.assertEqual(os.get_blocking(fd),blocking)
+        finally:
+            os.close(standard);os.close(duplicate);os.close(wr);os.close(rd)
+
+    def test_complete_staged_result_without_receipt_rejected(self):
+        for failure in ("changed","broken_control","cancel"):
+            rd,wr=os.pipe()
+            ctl_rd,ctl_wr=os.pipe()
+            gate=None
+            got=bytearray()
+            k=key()
+            def reader():
+                while True:
+                    data=os.read(rd,65536)
+                    if not data:
+                        return
+                    got.extend(data)
+            worker=threading.Thread(target=reader,daemon=True)
+            worker.start()
+            try:
+                with patch.object(r.stream,"open_admitted",return_value=REPORT):
+                    gate=r.PrivateResultStream.open(self.child_pipes()[0],Path("/neutral/cache"),Path("mock"),30,1,wr,ctl_wr)
+                if failure=="broken_control":
+                    os.close(ctl_rd);ctl_rd=None
+                checks=[]
+                def evidence(*args):
+                    checks.append(1)
+                    if len(checks)==2:
+                        if failure=="changed":
+                            return {"name":"changed","sha256":"c"*64}
+                        if failure=="cancel":
+                            gate.cancel()
+                    return PROFILE
+                with patch.object(r.stream,"run_pair_until",return_value=(candidate(),PROFILE)), \
+                     patch.object(r.stream,"profile_record",side_effect=evidence), \
+                     patch.object(r.admission,"report_summary",return_value=REPORT):
+                    with self.assertRaises((ValueError,RuntimeError,OSError)):
+                        gate.publish(k,None,None)
+                worker.join(timeout=3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(len(got),r.HEADER.size+r.PAYLOAD_BYTES)
+                if ctl_rd is not None:
+                    self.assertEqual(os.read(ctl_rd,1),b"")
+                self.assertTrue(gate.poisoned)
+                self.assertIsNone(gate.fd)
+                self.assertIsNone(gate.receipt_fd)
+                with self.assertRaises(ValueError):
+                    r.decode_with_receipt(bytes(got[:r.HEADER.size]),bytes(got[r.HEADER.size:]),
+                                          b"",k,REPORT["report_sha256"],lambda x:True)
+            finally:
+                if gate is not None:
+                    gate.cancel()
+                else:
+                    os.close(wr);os.close(ctl_wr)
+                worker.join(timeout=3)
+                os.close(rd)
+                if ctl_rd is not None:
+                    os.close(ctl_rd)
 
 
 if __name__=="__main__":
