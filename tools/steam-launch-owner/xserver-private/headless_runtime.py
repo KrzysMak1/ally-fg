@@ -388,9 +388,13 @@ def qualify(xwayland, weston):
                 challenge = SyntheticChallenge()
                 with setup_descriptors(challenge) as (auth, rd, wr, close_writer):
                     print("READY: private listener and synthetic auth/readiness descriptors", flush=True)
-                    # Exact private DISPLAY path only, per pinned
-                    # ListenOnOpenFD handling; never inherited host display.
-                    xe = dict(env, WAYLAND_DISPLAY="wayland-only", DISPLAY=str(path))
+                    # Pinned Xtrans1.6.0 SocketReopen Linux accepts only
+                    # a <=14-byte port string incl NUL. The long private
+                    # pathname DISPLAY would make stock reopen fail before
+                    # SetNotifyFd. Absent DISPLAY selects stock ":42"
+                    # metadata; the exact inherited socket FD stays private
+                    # and Xtrans sets TRANS_NOUNLINK (no global bind/unlink).
+                    xe = dict(env, WAYLAND_DISPLAY="wayland-only")
                     args = [xwayland, ":42", "-listenfd", str(listener.fileno()),
                             "-displayfd", str(wr), "-auth", f"/proc/self/fd/{auth}",
                             "-nolisten", "tcp", "-noreset", "-shm", "-geometry", "640x480"]

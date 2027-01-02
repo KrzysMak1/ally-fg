@@ -22,8 +22,8 @@ synthetic sealed/read-only auth memfd and a readiness pipe are inherited
 into Xwayland. Rootful mode uses `-shm -geometry 640x480` and avoids the WM
 connection; `-listenfd` sets upstream `NoListenAll`, preventing the stock
 global listener creation and display lock, and `ListenOnOpenFD(..., FALSE)`
-does not set Xtrans NOXAUTH. The unique fixture-only DISPLAY path is supplied
-for the upstream Xtrans reopen path. No user's DISPLAY, WAYLAND_DISPLAY,
+does not set Xtrans NOXAUTH. DISPLAY remains absent; the upstream Xtrans reopen path uses the
+short logical display port, not a global listener. No user's DISPLAY, WAYLAND_DISPLAY,
 XAUTHORITY, game, input device or physical GPU is accessed.
 
 Requires exact `42\n` readiness with pipe EOF, live child pidfd and group,
@@ -98,3 +98,33 @@ Four added neutral tests check real SCM_CREDENTIALS and header timeout,
 actual neutral child epoll fdinfo/backlog-readable sampling, strict complete
 identity parsing and the real stale-slot regression (epoll retains A while
 its numeric FD is reused for B). No pathname listener is opened.
+
+### Exact stock Xtrans reopen correction
+
+Hosted run 53229840131 confirmed baseline epoll-read=no and all three
+Setup attempts header-read-deadline, backlog-readable=yes and no connected
+private server socket. The official Xtrans 1.6.0 release archive at
+https://xorg.freedesktop.org/archive/individual/lib/xtrans-1.6.0.tar.xz
+has SHA256 `faafea166bf2451a173d9d593352940ec6404145c5d1da5c213423ce4d359e92`;
+its `Xtranssock.c` SHA256 is
+`bc444f17ac712460c2bdabaae1aab4b5ee48ac5e2d29b72716af7e4d76b9fa6a`.
+The actual hosted Arch package was xtrans 1.6.0-1. On Linux without
+SOCK_MAXADDRLEN, exact SocketReopen rejects a port string exceeding 14
+bytes including NUL. The previous long private absolute DISPLAY value
+therefore caused stock Xwayland ListenOnOpenFD to select an unusable
+port and return before SetNotifyFd. Removing DISPLAY from the already
+isolated environment triggers stock short textual `:42` fallback.
+The exact unchanged listener FD is still inherited: SocketReopen
+constructs metadata, assigns the passed FD and sets LOCAL|NOUNLINK,
+not NOXAUTH. No standard/global listener is created, and no global
+path is needed. The private pathname, explicit synthetic auth and
+all original listener inventory / response validation remain unchanged.
+
+The strict workflow now verifies the installed exact Xtranssock.c
+digest and compiles its exact SocketReopen and is_numeric bodies under
+the Linux branch in a small neutral function-only fixture: the former
+long port refuses, the short port retains the original real socket
+inode and descriptor flags, no NOXAUTH, no bind or display. Minimal
+declarations are test-only, not a full Xtrans server. This is source
+regression evidence; actual correct/wrong/missing auth outcomes are
+still unknown until the new hosted run. No stock auth fallback is changed.

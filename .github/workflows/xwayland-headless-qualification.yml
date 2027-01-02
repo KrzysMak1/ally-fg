@@ -8,6 +8,7 @@ on:
       - ".github/workflows/xwayland-headless-qualification.yml"
       - "tools/steam-launch-owner/xserver-private/headless_runtime.py"
       - "tools/steam-launch-owner/xserver-private/test_headless_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/xtrans_reopen_probe.py"
       - "tools/steam-launch-owner/xserver-private/version_capture.py"
       - "tools/steam-launch-owner/xserver-private/test_version_capture.py"
       - "tools/steam-launch-owner/wlr-private/setup_wire.py"
@@ -105,6 +106,9 @@ jobs:
           timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
             test -x "$executable" 2>/dev/null || rc=$?
           if [ "$rc" -ne 0 ]; then echo "HOLD: executable traversal exit=$rc"; exit 1; fi
+          echo "STEP: verify exact installed Xtrans reopen regression"
+          python3 -B tools/steam-launch-owner/xserver-private/xtrans_reopen_probe.py \
+            --source /usr/include/X11/Xtrans/Xtranssock.c
           echo "STEP: verify exact built Xwayland version"
           # Use a bounded anonymous pipe, not RLIMIT_FSIZE: runuser/PAM
           # may update existing accounting files before starting Xwayland.
