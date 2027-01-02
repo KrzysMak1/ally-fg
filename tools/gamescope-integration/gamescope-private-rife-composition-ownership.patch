@@ -1,0 +1,173 @@
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index b6353f3..d3e72ce 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -1913,6 +1913,59 @@ bool CVulkanCmdBuffer::AllyCopyPreparedComposite(const gamescope::Rc<CVulkanText
+ 	return true;
+ }
+ #endif
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++// Inactive source prerequisite. The future trusted owner must already hold
++// exact retired/immutable A/B and independently qualified fields. This is
++// ONLY command ownership and memory visibility, not a render/grant API.
++bool CVulkanCmdBuffer::AllyPreparePrivateRifeComposition(const gamescope::Rc<CVulkanTexture>& a,
++    const gamescope::Rc<CVulkanTexture>& b,const gamescope::Rc<CVulkanTexture>& out) noexcept
++{
++    if(!a||!b||!out||a.get()==b.get()||a.get()==out.get()||b.get()==out.get()||
++       m_device!=&g_device||!m_cmdBuffer||m_queue!=g_device.queue()||m_queueFamily!=g_device.queueFamily()||
++       m_target||!m_textureRefs.empty()||!m_textureState.empty()||
++       !a->AllyPrivateCompositeCopyTarget()||!b->AllyPrivateCompositeCopyTarget()||!out->AllyPrivateCompositeRenderTarget())return false;
++    for(const auto& t:m_boundTextures)if(t)return false;
++    const auto valid=[&](CVulkanTexture* t){
++        return t->GetRefCount()==1&&t->vkImage()&&t->srgbView()&&!t->externalImage()&&!t->outputImage()&&!t->GetBackendFb()&&!t->mappedData()&&
++            t->format()==VK_FORMAT_B8G8R8A8_UNORM&&t->depth()==1&&t->width()==a->width()&&t->height()==a->height()&&
++            t->width()>=2&&t->width()<=1920&&t->height()>=2&&t->height()<=1080&&
++            t->contentWidth()==t->width()&&t->contentHeight()==t->height();
++    };
++    if(!valid(a.get())||!valid(b.get())||!valid(out.get())||
++       a->vkImage()==b->vkImage()||a->vkImage()==out->vkImage()||b->vkImage()==out->vkImage()||
++       a->queueFamily!=m_queueFamily||b->queueFamily!=m_queueFamily||
++       (out->queueFamily!=VK_QUEUE_FAMILY_IGNORED&&out->queueFamily!=m_queueFamily))return false;
++    VkFormatProperties format{};m_device->vk.GetPhysicalDeviceFormatProperties(m_device->physDev(),VK_FORMAT_B8G8R8A8_UNORM,&format);
++    constexpr VkFormatFeatureFlags needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
++    if((format.optimalTilingFeatures&needed)!=needed)return false;
++    // Real stock command refs remain until actual stock submit/GC reset.
++    m_textureRefs.emplace_back(a);m_textureRefs.emplace_back(b);m_textureRefs.emplace_back(out);
++    prepareSrcImage(a.get());prepareSrcImage(b.get());prepareDestImage(out.get());insertBarrier();
++    // Prior stock command reset clears dirty metadata; explicitly carry
++    // prior same-queue private writes into the new compute shader reads.
++    std::array<VkImageMemoryBarrier,2> barriers{};
++    for(size_t i=0;i<barriers.size();++i){
++        auto& barrier=barriers[i];barrier.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
++        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
++        barrier.oldLayout=barrier.newLayout=VK_IMAGE_LAYOUT_GENERAL;
++        barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
++        barrier.image=i?b->vkImage():a->vkImage();barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
++    }
++    m_device->vk.CmdPipelineBarrier(m_cmdBuffer,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
++        0,0,nullptr,0,nullptr,uint32_t(barriers.size()),barriers.data());
++    return true;
++}
++bool CVulkanCmdBuffer::AllyMarkPrivateRifeCompositionWritten(CVulkanTexture* out) noexcept
++{
++    // Caller only after its actual dispatch. Marking is not evidence that
++    // a dispatch, receipt, submission or present happened.
++    const auto state=m_textureState.find(out);
++    if(!out||!out->AllyPrivateCompositeRenderTarget()||m_textureRefs.size()!=3||m_textureRefs[2].get()!=out||
++       state==m_textureState.end()||state->second.discarded||state->second.needsImport||
++       state->second.needsExport||state->second.needsPresentLayout)return false;
++    markDirty(out);return true;
++}
++#endif
+ void CVulkanCmdBuffer::copyImage(gamescope::Rc<CVulkanTexture> src, gamescope::Rc<CVulkanTexture> dst)
+ {
+ 	assert(src->width() == dst->width());
+@@ -2169,19 +2222,31 @@ static VkImageViewType VulkanImageTypeToViewType(VkImageType type)
+ }
+ 
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA /* = nullptr */,  uint32_t contentWidth /* = 0 */, uint32_t contentHeight /* =  0 */, CVulkanTexture *pExistingImageToReuseMemory, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb, VkDeviceSize allyPrivateAllocationCap, bool allyPrivateRenderTarget )
++#else
+ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA /* = nullptr */,  uint32_t contentWidth /* = 0 */, uint32_t contentHeight /* =  0 */, CVulkanTexture *pExistingImageToReuseMemory, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb, VkDeviceSize allyPrivateAllocationCap )
++#endif
+ #else
+ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA /* = nullptr */,  uint32_t contentWidth /* = 0 */, uint32_t contentHeight /* =  0 */, CVulkanTexture *pExistingImageToReuseMemory, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb )
+ #endif
+ {
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
+ 	m_allyPrivateCompositeCopyTarget = false;
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++	m_allyPrivateCompositeRenderTarget = false;
++	if(allyPrivateRenderTarget&&!allyPrivateAllocationCap)return false;
++#endif
+ 	if ( allyPrivateAllocationCap &&
+ 		 ( allyPrivateAllocationCap != allyfg::gamescope_integration::composite_gpu_copy_allocation_cap ||
+ 		   pDMA || pExistingImageToReuseMemory || pBackendFb || contentWidth || contentHeight ||
+ 		   width < 2 || width > 1920 || height < 2 || height > 1080 || depth != 1 || drmFormat != DRM_FORMAT_ARGB8888 ||
+ 		   !flags.bSampled || !flags.bTransferSrc || !flags.bTransferDst || flags.bFlippable || flags.bExportable ||
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++		   flags.bMappable || flags.bLinear || flags.bStorage != allyPrivateRenderTarget || flags.bOutputImage || flags.bColorAttachment ||
++#else
+ 		   flags.bMappable || flags.bLinear || flags.bStorage || flags.bOutputImage || flags.bColorAttachment ||
++#endif
+ 		   flags.imageType != VK_IMAGE_TYPE_2D ) ) return false;
+ #endif
+ 	m_AllyRawSampleCapability.reset();
+@@ -2828,7 +2893,12 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 			g_device.device(), DRMModifierProps );
+ 	}
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++	m_allyPrivateCompositeCopyTarget = allyPrivateAllocationCap != 0&&!allyPrivateRenderTarget;
++	m_allyPrivateCompositeRenderTarget = allyPrivateAllocationCap != 0&&allyPrivateRenderTarget;
++#else
+ 	m_allyPrivateCompositeCopyTarget = allyPrivateAllocationCap != 0;
++#endif
+ #endif
+ 	m_bInitialized = true;
+ 	
+@@ -2839,6 +2909,9 @@ bool CVulkanTexture::BInitFromSwapchain( VkImage image, uint32_t width, uint32_t
+ {
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
+ 	m_allyPrivateCompositeCopyTarget = false;
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++	m_allyPrivateCompositeRenderTarget = false;
++#endif
+ #endif
+ 	m_AllyRawSampleCapability.reset();
+ 	m_drmFormat = VulkanFormatToDRM( format );
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index b6ed1e1..0b2fce2 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -1,6 +1,11 @@
+ // Initialize Vulkan and composite stuff with a compute queue
+ 
+ #pragma once
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++#ifndef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++#error private RIFE composition requires private composite copy
++#endif
++#endif
+ 
+ #include <atomic>
+ #include <stdint.h>
+@@ -176,8 +181,15 @@ public:
+ 	};
+ 
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++	bool BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA = nullptr, uint32_t contentWidth = 0, uint32_t contentHeight = 0, CVulkanTexture *pExistingImageToReuseMemory = nullptr, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb = nullptr, VkDeviceSize allyPrivateAllocationCap = 0, bool allyPrivateRenderTarget = false );
++#else
+ 	bool BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA = nullptr, uint32_t contentWidth = 0, uint32_t contentHeight = 0, CVulkanTexture *pExistingImageToReuseMemory = nullptr, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb = nullptr, VkDeviceSize allyPrivateAllocationCap = 0 );
++#endif
+ 	bool AllyPrivateCompositeCopyTarget() const { return m_allyPrivateCompositeCopyTarget; }
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++	bool AllyPrivateCompositeRenderTarget() const { return m_allyPrivateCompositeRenderTarget; }
++#endif
+ #else
+ 	bool BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA = nullptr, uint32_t contentWidth = 0, uint32_t contentHeight = 0, CVulkanTexture *pExistingImageToReuseMemory = nullptr, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb = nullptr );
+ #endif
+@@ -240,6 +252,9 @@ private:
+ 	std::optional<allyfg::gamescope_integration::RawSampleCapability> m_AllyRawSampleCapability;
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
+ 	bool m_allyPrivateCompositeCopyTarget = false;
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++	bool m_allyPrivateCompositeRenderTarget = false;
++#endif
+ #endif
+ 	bool m_bInitialized = false;
+ 	bool m_bExternal = false;
+@@ -1087,6 +1102,11 @@ public:
+ 	void copyImage(gamescope::Rc<CVulkanTexture> src, gamescope::Rc<CVulkanTexture> dst);
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
+ 	bool AllyPreparedCompositeSource(CVulkanTexture* src, const CVulkanTexture* exact_base) const noexcept;
++#ifdef ALLYFG_EXPERIMENTAL_PRIVATE_RIFE_COMPOSITION
++    bool AllyPreparePrivateRifeComposition(const gamescope::Rc<CVulkanTexture>& a,
++        const gamescope::Rc<CVulkanTexture>& b,const gamescope::Rc<CVulkanTexture>& out) noexcept;
++    bool AllyMarkPrivateRifeCompositionWritten(CVulkanTexture* out) noexcept;
++#endif
+ 	bool AllyCopyPreparedComposite(const gamescope::Rc<CVulkanTexture>& src, const gamescope::Rc<CVulkanTexture>& dst,
+ 		const CVulkanTexture* exact_base) noexcept;
+ #endif
