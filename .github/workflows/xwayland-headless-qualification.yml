@@ -8,6 +8,8 @@ on:
       - ".github/workflows/xwayland-headless-qualification.yml"
       - "tools/steam-launch-owner/xserver-private/headless_runtime.py"
       - "tools/steam-launch-owner/xserver-private/test_headless_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/version_capture.py"
+      - "tools/steam-launch-owner/xserver-private/test_version_capture.py"
       - "tools/steam-launch-owner/wlr-private/setup_wire.py"
 
 permissions:
@@ -104,20 +106,17 @@ jobs:
             test -x "$executable" 2>/dev/null || rc=$?
           if [ "$rc" -ne 0 ]; then echo "HOLD: executable traversal exit=$rc"; exit 1; fi
           echo "STEP: verify exact built Xwayland version"
-          # The pinned include/meson.build defines VENDOR_MAN_VERSION
-          # with the literal Version prefix (and release integer 12601000).
-          # Capture bounded output separately from exit status. Never
-          # print an unexpected child banner or arbitrary error text.
-          version_file="$ALLY_XWL_BUILD/version-output"
-          rc=0
-          (ulimit -f 8; timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
-            "$executable" -version) >"$version_file" 2>&1 || rc=$?
-          if [ "$rc" -ne 0 ]; then echo "HOLD: Xwayland version command exit=$rc"; exit 1; fi
-          if ! grep -Fxq 'The X.Org Foundation Xwayland Version 26.1.0 (12601000)' "$version_file" ||
-             ! grep -Fxq 'X Protocol Version 11, Revision 0' "$version_file"; then
-            echo "HOLD: exact Xwayland version banner mismatch"; exit 1
-          fi
-          echo "READY: exact Xwayland 26.1.0 version verified as normal user"
+          # Use a bounded anonymous pipe, not RLIMIT_FSIZE: runuser/PAM
+          # may update existing accounting files before starting Xwayland.
+          # No arbitrary banner or error bytes are printed.
+          python3 -B - <<'PY_VERSION_TEST'
+          import unittest
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover('tools/steam-launch-owner/xserver-private',
+                                                  pattern='test_version_capture.py'))
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 4 and not result.skipped else 1)
+          PY_VERSION_TEST
+          python3 -B tools/steam-launch-owner/xserver-private/version_capture.py --xwayland "$executable"
           echo "STEP: strict neutral bootstrap"
           fixture="$ALLY_XWL_BUILD/fixture"
           mkdir -p "$fixture/xserver-private" "$fixture/wlr-private"
