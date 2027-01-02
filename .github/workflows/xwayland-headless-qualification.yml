@@ -1,0 +1,108 @@
+name: Explicit stock Xwayland transport qualification
+# Manual or exact relevant main changes only. No PR execution and no real game.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/xwayland-headless-qualification.yml"
+      - "tools/steam-launch-owner/xserver-private/headless_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/test_headless_runtime.py"
+      - "tools/steam-launch-owner/wlr-private/setup_wire.py"
+
+permissions:
+  contents: read
+
+jobs:
+  headless-private-xwayland:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare disposable Arch container
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman -Syu --needed --noconfirm \
+            git curl xz python meson ninja pkgconf gcc util-linux weston \
+            wayland wayland-protocols xorgproto xtrans libx11 libxau libxdmcp \
+            libxfont2 libxkbfile libxcvt pixman libbsd openssl libdrm \
+            libxshmfence libepoxy mesa xorg-xkbcomp xkeyboard-config \
+            xorg-fonts-misc xorg-font-util
+          pacman -Q weston wayland wayland-protocols xorgproto xtrans
+          pkg-config --atleast-version=1.26.0 wayland-client
+          pkg-config --atleast-version=1.38 wayland-protocols
+          pkg-config --atleast-version=7.0.31 xproto
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and build exact upstream Xwayland release (software only)
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d /tmp/ally-xwl-build.XXXXXX)"
+          chmod 0755 "$work"
+          printf 'ALLY_XWL_BUILD=%s\n' "$work" >> "$GITHUB_ENV"
+          curl --fail --location --proto '=https' --proto-redir '=https' \
+            --max-time 60 --max-filesize 2097152 \
+            --output "$work/release.tar.xz" \
+            https://xorg.freedesktop.org/archive/individual/xserver/xwayland-26.1.0.tar.xz
+          printf '%s  %s\n' 3ae08c201dd7fcdb6bb4f34a9dda502431b3b4159fa5f7ddc5dd78af43445850 \
+            "$work/release.tar.xz" | sha256sum --check --strict
+          # Refuse non-regular/non-directory or escaping entries, even in
+          # the pinned archive. No links, special files, or unbounded tree.
+          python3 -B - "$work" <<'PY_EXTRACT'
+          from pathlib import Path, PurePosixPath
+          import sys, tarfile
+          root = Path(sys.argv[1])
+          total = 0
+          seen = set()
+          with tarfile.open(root / 'release.tar.xz', mode='r|xz') as archive:
+              for count, member in enumerate(archive, 1):
+                  p = PurePosixPath(member.name)
+                  total += member.size
+                  if (count > 1024 or member.size < 0 or total > 16*1024*1024 or
+                      p.is_absolute() or not p.parts or p.parts[0] != 'xwayland-26.1.0' or
+                      '..' in p.parts or p in seen or not (member.isdir() or member.isreg())):
+                      raise SystemExit('HOLD: unexpected release archive structure')
+                  seen.add(p)
+                  archive.extract(member, root, filter='data')
+          if not 800 <= len(seen) <= 1024:
+              raise SystemExit('HOLD: unexpected release archive count')
+          PY_EXTRACT
+          meson setup "$work/build" "$work/xwayland-26.1.0" --wrap-mode=nodownload \
+            --prefix=/usr -Dglamor=false -Dglx=false -Dglx_dri=false \
+            -Ddri3=false -Ddrm=false -Dxvfb=false -Dxwayland_ei=false \
+            -Dlibdecor=false -Ddocs=false -Ddevel-docs=false -Ddocs-pdf=false \
+            -Dxkb_dir=/usr/share/X11/xkb -Dxkb_bin_dir=/usr/bin \
+            -Ddefault_font_path=/usr/share/fonts/misc
+          meson compile -C "$work/build" -j 4
+          executable="$work/build/hw/xwayland/Xwayland"
+          test -x "$executable"
+          sha256sum "$executable"
+      - name: Strict normal-user neutral bootstrap and private stock runtime
+        run: |
+          set -euo pipefail
+          # Disposable container account, no host DISPLAY/auth/environment.
+          useradd --system --no-create-home --shell /usr/bin/nologin ally-xwl-test
+          # Fixed exact built executable, not the distribution Xwayland.
+          timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            "$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland" -version 2>&1 | grep -F 'Xwayland 26.1.0'
+          fixture="$ALLY_XWL_BUILD/fixture"
+          mkdir -p "$fixture/xserver-private" "$fixture/wlr-private"
+          cp tools/steam-launch-owner/xserver-private/{headless_runtime.py,test_headless_runtime.py} \
+            "$fixture/xserver-private/"
+          cp tools/steam-launch-owner/wlr-private/setup_wire.py "$fixture/wlr-private/"
+          runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            python3 -B - "$fixture/xserver-private" <<'PY_TEST'
+          import sys, unittest
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_headless_runtime.py'))
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 7 and not result.skipped else 1)
+          PY_TEST
+          timeout 45s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            python3 -B "$fixture/xserver-private/headless_runtime.py" \
+            --disposable-hosted-only \
+            --xwayland "$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland" --weston /usr/bin/weston

@@ -1,0 +1,70 @@
+# Explicit hosted stock Xwayland runtime qualification — unverified
+
+The independent manual or exact runtime-path main-push workflow
+`.github/workflows/xwayland-headless-qualification.yml` builds exactly the
+official Xwayland 26.1.0 release archive (SHA256
+`3ae08c201dd7fcdb6bb4f34a9dda502431b3b4159fa5f7ddc5dd78af43445850`).
+It validates the bounded archive structure and does not permit Meson
+dependency downloads. The disposable Arch container supplies current
+distribution build prerequisites (not a pinned entire distribution image).
+The release source is pinned; dependencies and Weston are version-reported
+rather than reproducibly pinned. Software build, no glamor/DRI3/GLX,
+no installation on a user system. Exact upstream requirements are Wayland
+>=1.26.0, wayland-protocols >=1.38 and xproto >=7.0.31. If package availability,
+source compilation or headless backend selection fails, the workflow fails
+rather than substitutes a different Xwayland or renderer.
+
+A fixed separate normal-user account runs the freshly built executable
+(no stock server patch), a private Weston headless pixman compositor with
+kiosk shell, and a fresh 0700 runtime directory. The environment is built
+from scratch. Only a fixed private pathname X11 listener (0600), one
+synthetic sealed/read-only auth memfd and a readiness pipe are inherited
+into Xwayland. Rootful mode uses `-shm -geometry 640x480` and avoids the WM
+connection; `-listenfd` sets upstream `NoListenAll`, preventing the stock
+global listener creation and display lock, and `ListenOnOpenFD(..., FALSE)`
+does not set Xtrans NOXAUTH. The unique fixture-only DISPLAY path is supplied
+for the upstream Xtrans reopen path. No user's DISPLAY, WAYLAND_DISPLAY,
+XAUTHORITY, game, input device or physical GPU is accessed.
+
+Requires exact `42\n` readiness with pipe EOF, live child pidfd and group,
+then actual correct/wrong/missing-cookie X11 Setup exchanges with complete
+bounded protocol framing and per-message kernel response credentials from
+the retained Xwayland child. Connection-time SO_PEERCRED would name the
+listener creator and is not substituted. No cookie contents or reply bytes
+are printed. Wrong or missing cookie success is recorded as SUCCESS and
+fails this qualification; transport errors are HOLD, not proof of denial.
+The pinned upstream `ClientAuthorized` retains its InvalidHost fallback,
+so the negative tests are empirical requirements, not assumptions. A correct
+cookie does not exclude other same-cookie clients or prove title authority.
+
+Four process-local FD/socket table snapshots (readiness and after each
+exchange) require exactly the one private pathname listening socket inode,
+no abstract/extra Unix listening socket, no TCP listening socket among those
+Xwayland FDs, and live retained server/compositor. Snapshot evidence does
+not prove absence of transient or delegated listeners between samples.
+Cleanup signals both directly retained, separately owned process groups
+before leader reap, bounded waits, then removes only the owned temporary
+directory. It closes the exact owned pidfd even if direct-child ownership
+is lost, without numeric signaling after ECHILD. Partial auth/pipe setup is
+scoped for cleanup even when later allocation fails. Fixed readiness stages
+and numeric exit/wait status are reported, never process stderr, auth bytes,
+private pathnames or payloads. No claim is made about escaped descendants; the hosted job's
+disposable container supplies further containment.
+
+The workflow is manually dispatchable and automatically runs only for exact
+workflow/runtime/bootstrap/Setup-code paths on main. It may yield HOLD/failure if the actual
+headless stack is unsupported or stock auth fallback accepts an invalid
+credential. No production Xserver observation provider, Gamescope, Steam,
+actual game/source authority, NPU or frame-generation activation is involved.
+
+Local command for **neutral bootstrap only**:
+```sh
+python3 -B -m unittest discover -s tools/steam-launch-owner/xserver-private -p test_headless_runtime.py -v
+```
+Seven tests check exact private listener table acceptance/rejection, IPv4/IPv6
+table semantics, real neutral direct-child/pidfd lifecycle and readiness pipe
+framing, executable metadata refusal, ECHILD no-signal pidfd cleanup, partial and complete
+FD allocation failure cleanup, and fixed numeric child exit diagnostics. This is not a real Xwayland run:
+the current cloud has no installed Xwayland/Weston/Xvfb and private pathname
+socket bind was denied. Real hosted compilation and authentication outcomes
+remain HOLD until the manual workflow actually runs.
