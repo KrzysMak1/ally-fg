@@ -1,0 +1,342 @@
+diff --git a/src/AllyFG/stock_downscale.hpp b/src/AllyFG/stock_downscale.hpp
+index 023b39c..cc898a7 100644
+--- a/src/AllyFG/stock_downscale.hpp
++++ b/src/AllyFG/stock_downscale.hpp
+@@ -188,7 +188,15 @@ public:
+             const auto& v=tag.viewport.value();
+             if(uint32_t(v.buffer_width)!=layer.tex->width() ||
+                uint32_t(v.buffer_height)!=layer.tex->height())return {};
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++            if(tag.logicalPaint.commit_id!=tag.commit_id ||
++               !viewport_same_raw_transform(tag.logicalComposite,int(layer.tex->width()),int(layer.tex->height()),
++                   {layer.scale.x,layer.scale.y},{layer.offset.x,layer.offset.y},
++                   {layer.offsetPixelCenter().x,layer.offsetPixelCenter().y}))return {};
++            sample=viewport_logical_tile_bounds(tag.viewport,tag.logicalComposite);
++#else
+             sample=make_viewport_sample_bounds(tag.viewport,{0,0,384,256},384,256);
++#endif
+             if(!sample)return {};
+         }
+         auto acquire=tag.acquire.lock();auto release=tag.release.lock();
+diff --git a/src/AllyFG/viewport_logical_placement.hpp b/src/AllyFG/viewport_logical_placement.hpp
+new file mode 100644
+index 0000000..b1183a6
+--- /dev/null
++++ b/src/AllyFG/viewport_logical_placement.hpp
+@@ -0,0 +1,83 @@
++#pragma once
++#include "viewport_sample_bounds.hpp"
++#include <array>
++#include <bit>
++#include <cmath>
++namespace allyfg::gamescope_integration {
++// Inactive source-shaped calculation only. The caller must establish these
++// borrowed observations in one owner-thread FrameInfo, NOT from IDs or from
++// the diagnostic result. No texture ownership, dispatch, or presentation grant.
++enum class ViewportScalePolicy { fit, fill };
++struct ViewportBasePlacement {
++    enum class Route { unsupported, private_full_composite };
++    Route route=Route::unsupported;
++    bool explicit_profile=false, exact_selected_raw_base=false;
++    bool ordinary_unmodified_transform=false, linear_unorm_sdr=false;
++    bool no_overlay_cursor_or_effects=false, no_rotation_or_color_management=false;
++    uint32_t layer_count=0;
++    int output_width=0,output_height=0,nested_width=0,nested_height=0;
++    int raw_width=0,raw_height=0;
++    float global_scale=0,zoom_scale=0,opacity=0;
++    ViewportScalePolicy policy=ViewportScalePolicy::fit;
++    std::array<float,2> raw_reciprocal{},raw_offset{},raw_offset_pixel_center{};
++};
++inline bool viewport_placement_finite(float x) noexcept {
++    return (std::bit_cast<uint32_t>(x)&0x7f800000u)!=0x7f800000u;
++}
++struct ViewportStockTransform {
++    float reciprocal=0;
++    std::array<float,2> offset{},offset_pixel_center{};
++};
++inline std::optional<ViewportStockTransform> viewport_stock_centered_transform(
++        ViewportScalePolicy policy,int ow,int oh,int sw,int sh) noexcept {
++    // Strict subset of pinned calc_scale_factor_scaler + compute_window_transform:
++    // same nested/output extent, global/zoom=1, w==scaleW, no fit/NoScale/offset,
++    // ordinary snapped on-screen offsets. FIT=min, FILL=max. No AUTO/STRETCH/INTEGER.
++    auto dimension=[](int v){return v>0&&v<=32768;};
++    if(!dimension(ow)||!dimension(oh)||!dimension(sw)||!dimension(sh))return {};
++    if(policy!=ViewportScalePolicy::fit&&policy!=ViewportScalePolicy::fill)return {};
++    const float xratio=float(ow)/float(sw),yratio=float(oh)/float(sh);
++    const float ratio=policy==ViewportScalePolicy::fit?std::min(xratio,yratio):std::max(xratio,yratio);
++    const float reciprocal=float(1.0/double(ratio));
++    const float dx=-std::trunc((float(ow)-float(sw)*ratio)/2.0f);
++    const float dy=-std::trunc((float(oh)-float(sh)*ratio)/2.0f);
++    return ViewportStockTransform{reciprocal,{dx,dy},{dx+0.5f/reciprocal,dy+0.5f/reciprocal}};
++}
++struct ViewportLogicalPlacement {
++    ViewportBox destination{};
++    ViewportSampleBounds sample{};
++};
++inline std::optional<ViewportLogicalPlacement> viewport_private_logical_placement(
++        const ViewportCommitMetadata& metadata,const ViewportBasePlacement& layer) noexcept {
++    if(layer.route!=ViewportBasePlacement::Route::private_full_composite||!layer.explicit_profile||
++       !layer.exact_selected_raw_base||!layer.ordinary_unmodified_transform||!layer.linear_unorm_sdr||
++       !layer.no_overlay_cursor_or_effects||!layer.no_rotation_or_color_management||layer.layer_count!=1||
++       layer.output_width!=layer.nested_width||layer.output_height!=layer.nested_height||
++       !viewport_placement_finite(layer.global_scale)||!viewport_placement_finite(layer.zoom_scale)||
++       !viewport_placement_finite(layer.opacity)||layer.global_scale!=1||layer.zoom_scale!=1||layer.opacity!=1)return {};
++    auto g=viewport_geometry(metadata);if(!g)return {};
++    const auto& s=metadata.value();
++    if(s.buffer_width!=layer.raw_width||s.buffer_height!=layer.raw_height)return {};
++    auto raw=viewport_stock_centered_transform(layer.policy,layer.output_width,layer.output_height,layer.raw_width,layer.raw_height);
++    if(!raw)return {};
++    for(size_t i=0;i<2;++i){
++        if(!viewport_placement_finite(layer.raw_reciprocal[i])||!viewport_placement_finite(layer.raw_offset[i])||
++           !viewport_placement_finite(layer.raw_offset_pixel_center[i])||layer.raw_reciprocal[i]!=raw->reciprocal||
++           layer.raw_offset[i]!=raw->offset[i]||layer.raw_offset_pixel_center[i]!=raw->offset_pixel_center[i])return {};
++    }
++    auto logical=viewport_stock_centered_transform(layer.policy,layer.output_width,layer.output_height,g->logical_width,g->logical_height);
++    if(!logical)return {};
++    // Coordinate shader's stock edge formula is (pixel + offset + .5/scale)*scale.
++    // Derive destination from *logical* reciprocal, never the raw Layer_t size.
++    // Existing GPU record rejects destination precision loss. Also reject if
++    // floating push-centering differs from exact pixel center, rather than inventing
++    // a rounding rule. This deliberately excludes many non-dyadic placements.
++    const double r=logical->reciprocal;
++    for(size_t i=0;i<2;++i)
++        if(double(logical->offset_pixel_center[i])!=double(logical->offset[i])+0.5/r)return {};
++    ViewportBox dst{-double(logical->offset[0]),-double(logical->offset[1]),g->logical_width/r,g->logical_height/r};
++    auto sample=make_viewport_sample_bounds(metadata,dst,layer.output_width,layer.output_height);
++    if(!sample||sample->coordinates.clip[0]>=sample->coordinates.clip[2]||sample->coordinates.clip[1]>=sample->coordinates.clip[3])return {};
++    return ViewportLogicalPlacement{dst,*sample};
++}
++}
+diff --git a/src/AllyFG/viewport_logical_tile.hpp b/src/AllyFG/viewport_logical_tile.hpp
+new file mode 100644
+index 0000000..3a1f16d
+--- /dev/null
++++ b/src/AllyFG/viewport_logical_tile.hpp
+@@ -0,0 +1,62 @@
++#pragma once
++#include "viewport_logical_placement.hpp"
++namespace allyfg::gamescope_integration {
++// Values only, retained in the ordinary same-call AllyFgBase tag. An observed
++// paint is deliberately NOT a private full-composite route until final checks.
++struct ViewportLogicalPaint {
++    uint64_t commit_id=0;
++    ViewportBasePlacement observed{};
++};
++// Compare the actual final layer against the observed raw transform; this is
++// correlation of borrowed values, not a texture/source lease.
++inline bool viewport_same_raw_transform(const ViewportBasePlacement& p,int width,int height,
++    std::array<float,2> reciprocal,std::array<float,2> offset,std::array<float,2> center) noexcept {
++    if(p.raw_width!=width||p.raw_height!=height)return false;
++    for(size_t i=0;i<2;++i){
++        if(!viewport_placement_finite(reciprocal[i])||!viewport_placement_finite(offset[i])||
++           !viewport_placement_finite(center[i])||reciprocal[i]!=p.raw_reciprocal[i]||
++           offset[i]!=p.raw_offset[i]||center[i]!=p.raw_offset_pixel_center[i])return false;
++    }
++    return true;
++}
++// Exact output-edge domain projected onto existing fixed private diagnostic
++// tile. Anisotropic projection is deliberate (384x256 diagnostic contract),
++// NOT a display resize. Refuse any destination that cannot be represented
++// exactly by the existing float shader record; no raw or full-tile fallback.
++inline std::optional<ViewportSampleBounds> viewport_logical_tile_bounds(
++    const ViewportCommitMetadata& metadata,const ViewportBasePlacement& placement) noexcept {
++    auto logical=viewport_private_logical_placement(metadata,placement);
++    if(!logical)return {};
++    const auto& d=logical->destination;
++    // logical placement already requires exact FP32 destination values.
++    // Form the integer-valued/rational numerator before division, not a
++    // separately rounded scale factor. Reject inexact projected float edges.
++    const ViewportBox tile{d.x*384/placement.output_width,d.y*256/placement.output_height,
++        d.width*384/placement.output_width,d.height*256/placement.output_height};
++    if(double(float(tile.x))*placement.output_width!=d.x*384||
++       double(float(tile.y))*placement.output_height!=d.y*256||
++       double(float(tile.width))*placement.output_width!=d.width*384||
++       double(float(tile.height))*placement.output_height!=d.height*256)return {};
++    auto sample=make_viewport_sample_bounds(metadata,tile,384,256);
++    if(!sample||sample->coordinates.clip[0]>=sample->coordinates.clip[2]||
++       sample->coordinates.clip[1]>=sample->coordinates.clip[3])return {};
++    return sample;
++}
++// Final route may only be set by the full ordinary compositor diagnostic
++// branch after checking actual output geometry and exact selected raw layer.
++inline std::optional<ViewportBasePlacement> viewport_finalize_logical_paint(
++    const ViewportLogicalPaint& paint,uint64_t commit_id,int output_width,int output_height,
++    int nested_width,int nested_height,int raw_width,int raw_height,
++    std::array<float,2> reciprocal,std::array<float,2> offset,std::array<float,2> center) noexcept {
++    const auto& p=paint.observed;
++    if(!commit_id||paint.commit_id!=commit_id||!p.explicit_profile||
++       p.route!=ViewportBasePlacement::Route::unsupported||p.no_overlay_cursor_or_effects||
++       p.output_width!=output_width||p.output_height!=output_height||
++       p.nested_width!=nested_width||p.nested_height!=nested_height||
++       !viewport_same_raw_transform(p,raw_width,raw_height,reciprocal,offset,center))return {};
++    auto qualified=p;
++    qualified.route=ViewportBasePlacement::Route::private_full_composite;
++    qualified.no_overlay_cursor_or_effects=true;
++    return qualified;
++}
++}
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index f501669..4e90e00 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -4504,6 +4504,10 @@ namespace
+ 
+ ReshadeEffectPipeline *g_pLastReshadeEffect = nullptr;
+ 
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++extern bool g_bColorSliderInUse;
++extern float globalScaleRatio, zoomScaleRatio;
++#endif
+ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamescope::Rc<CVulkanTexture> pPipewireTexture, bool partial, gamescope::Rc<CVulkanTexture> pOutputOverride, bool increment, std::unique_ptr<CVulkanCmdBuffer> pInCommandBuffer )
+ {
+ 	// Same-call only, never carry a prior capture/output association.
+@@ -4581,6 +4585,47 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 	{
+ 		if ( allyfg::gamescope_integration::downscale_target_app_id() )
+ 		{
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++			if ( allyfg::gamescope_integration::viewport_sample_requested() )
++			{
++				// This branch is already an ordinary full Vulkan composite with
++				// exactly one layer. Direct planes never call it. Recheck final
++				// route/geometry and use a local value-only copy of the exact tag.
++				const auto& layer = frameInfo->layers.get(0);
++				const auto center = layer.offsetPixelCenter();
++				auto tag = frameInfo->allyFgBase;
++				if ( increment && compositeImage && layer.tex && layer.tex.get() == tag.texture &&
++				     layer.zpos == g_zposBase && compositeImage != layer.tex &&
++				     currentOutputWidth > 0 && currentOutputWidth <= 32768 &&
++				     currentOutputHeight > 0 && currentOutputHeight <= 32768 &&
++				     currentOutputWidth == g_nOutputWidth && currentOutputHeight == g_nOutputHeight &&
++				     compositeImage->width() == currentOutputWidth && compositeImage->height() == currentOutputHeight &&
++				     layer.tex->width() <= 32768 && layer.tex->height() <= 32768 &&
++				     !g_bOutputHDREnabled && !uOutputRotation && !g_uCompositeDebug && !g_bColorSliderInUse &&
++				     std::bit_cast<uint32_t>(globalScaleRatio) == 0x3f800000u &&
++				     std::bit_cast<uint32_t>(zoomScaleRatio) == 0x3f800000u &&
++				     !frameInfo->applyOutputColorMgmt && !layer.applyColorMgmt && !layer.ctm && !layer.hdr_metadata_blob &&
++				     frameInfo->outputEncodingEOTF == EOTF_Gamma22 && layer.filter == GamescopeUpscaleFilter::LINEAR &&
++				     layer.hasAlpha() && layer.eAlphaBlendingMode == ALPHA_BLENDING_MODE_PREMULTIPLIED &&
++				     std::bit_cast<uint32_t>(layer.opacity) == 0x3f800000u &&
++				     ( ( frameInfo->eUpscaleScaler == GamescopeUpscaleScaler::FIT && tag.logicalPaint.observed.policy == allyfg::gamescope_integration::ViewportScalePolicy::fit ) ||
++				       ( frameInfo->eUpscaleScaler == GamescopeUpscaleScaler::FILL && tag.logicalPaint.observed.policy == allyfg::gamescope_integration::ViewportScalePolicy::fill ) ) )
++				{
++					auto qualified = allyfg::gamescope_integration::viewport_finalize_logical_paint(tag.logicalPaint, tag.commit_id,
++						int(currentOutputWidth), int(currentOutputHeight), g_nNestedWidth, g_nNestedHeight,
++						int(layer.tex->width()), int(layer.tex->height()), {layer.scale.x, layer.scale.y},
++						{layer.offset.x, layer.offset.y}, {center.x, center.y});
++					if ( qualified && allyfg::gamescope_integration::viewport_logical_tile_bounds(tag.viewport, *qualified) )
++					{
++						tag.logicalComposite = *qualified;
++						allyDownscale = allyfg::gamescope_integration::downscale_record(*cmdBuffer, tag, layer,
++							cs_allyfg_viewport_sample, sizeof(cs_allyfg_viewport_sample), g_pfn_vkGetInstanceProcAddr, g_device.instance());
++					}
++				}
++			}
++			else
++			{
++#endif
+ 			allyDownscale = allyfg::gamescope_integration::downscale_record(*cmdBuffer,
+ 				frameInfo->allyFgBase, frameInfo->layers.get(0),
+ 				allyfg::gamescope_integration::viewport_sample_requested() ?
+@@ -4588,6 +4633,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+                 allyfg::gamescope_integration::viewport_sample_requested() ?
+                     sizeof(cs_allyfg_viewport_sample) : sizeof(cs_allyfg_diagnostic_downscale),
+ 				g_pfn_vkGetInstanceProcAddr, g_device.instance());
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++			}
++#endif
+ 		}
+ 		else if ( allyfg::gamescope_integration::rife_target_app_id() )
+ 		{
+@@ -4835,7 +4883,14 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 		const bool accepted = allyfg::gamescope_integration::downscale_submitted(*allyDownscale,sequence);
+ 		// Correlate only an exact real capture recorded in this successful
+ 		// ordinary stock composite, and its actual chosen output texture.
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++		// Logical private tile is not a displayed capture association.
++		const bool logicalTile = allyfg::gamescope_integration::downscale_target_app_id() &&
++			allyfg::gamescope_integration::viewport_sample_requested();
++		if ( accepted && !logicalTile && !pOutputOverride && increment && !GetBackend()->UsesVulkanSwapchain() &&
++#else
+ 		if ( accepted && !pOutputOverride && increment && !GetBackend()->UsesVulkanSwapchain() &&
++#endif
+ 			 !frameInfo->output8bpc && frameInfo->outputEncodingEOTF == EOTF_Gamma22 &&
+ 			 !g_bOutputHDREnabled && !g_uCompositeDebug && !uOutputRotation &&
+ 			 frameInfo->layers.count() == 1 && frameInfo->layers.get(0).tex.get() == frameInfo->allyFgBase.texture )
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index a7476f6..1ce0297 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -25,6 +25,9 @@
+ #include "AllyFG/raw_sdr_admission.hpp"
+ #include "AllyFG/rife_reduced_pair.hpp"
+ #include "AllyFG/viewport_sample_bounds.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++#include "AllyFG/viewport_logical_tile.hpp"
++#endif
+ 
+ #include "shaders/descriptor_set_constants.h"
+ 
+@@ -320,6 +323,10 @@ struct FrameInfo_t
+ 		allyfg::gamescope_integration::RawSdrEvidence color{};
+ 		allyfg::gamescope_integration::RifeFrameIdentity rife{};
+ 		allyfg::gamescope_integration::ViewportCommitMetadata viewport{};
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++		allyfg::gamescope_integration::ViewportLogicalPaint logicalPaint{};
++		allyfg::gamescope_integration::ViewportBasePlacement logicalComposite{};
++#endif
+ 	} allyFgBase;
+ 	bool useFSRLayer0;
+ 	bool useNISLayer0;
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index b96be98..184da42 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -3028,6 +3028,47 @@ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *
+ 		frameInfo->allyFgBase = { allyTarget, w->seq, lastCommit->commitID, lastCommit->surf,
+ 								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint,
+ 								  lastCommit->AllyRawSourceColor(), {}, lastCommit->allyFgViewport };
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++		// Observations from the exact selected paint only. No source lease,
++		// final route or output placement is granted here.
++		if ( allyfg::gamescope_integration::viewport_sample_requested() &&
++		     allyfg::gamescope_integration::viewport_metadata_enabled() &&
++		     allyfg::gamescope_integration::downscale_target_app_id() == allyTarget &&
++		     lastCommit->allyFgViewport.valid() && layer->tex && w == scaleW && !fit &&
++		     flags == ( PaintWindowFlag::BasePlane | PaintWindowFlag::DrawBorders ) &&
++		     flOpacityScale == 1.0f && frameInfo->layers.count() == 1 &&
++		     currentOutputWidth > 0 && currentOutputWidth <= 32768 &&
++		     currentOutputHeight > 0 && currentOutputHeight <= 32768 &&
++		     g_nNestedWidth > 0 && g_nNestedWidth <= 32768 &&
++		     g_nNestedHeight > 0 && g_nNestedHeight <= 32768 &&
++		     currentOutputWidth == g_nOutputWidth && currentOutputHeight == g_nOutputHeight &&
++		     layer->tex->width() <= 32768 && layer->tex->height() <= 32768 &&
++		     !g_bOutputHDREnabled && !g_uOutputRotation && !g_uCompositeDebug && !g_bColorSliderInUse &&
++		     !layer->applyColorMgmt && !frameInfo->applyOutputColorMgmt && !layer->ctm && !layer->hdr_metadata_blob &&
++		     frameInfo->outputEncodingEOTF == EOTF_Gamma22 && layer->filter == GamescopeUpscaleFilter::LINEAR &&
++		     layer->hasAlpha() && layer->eAlphaBlendingMode == ALPHA_BLENDING_MODE_PREMULTIPLIED &&
++		     ( frameInfo->eUpscaleScaler == GamescopeUpscaleScaler::FIT || frameInfo->eUpscaleScaler == GamescopeUpscaleScaler::FILL ) &&
++		     allyfg::gamescope_integration::raw_sdr_admitted(layer->tex->format(),
++		         layer->colorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR, frameInfo->allyFgBase.color) )
++		{
++			auto& paint = frameInfo->allyFgBase.logicalPaint;
++			paint.commit_id = lastCommit->commitID;
++			auto& observed = paint.observed;
++			observed.explicit_profile = observed.exact_selected_raw_base = observed.ordinary_unmodified_transform = true;
++			observed.linear_unorm_sdr = observed.no_rotation_or_color_management = true;
++			observed.layer_count = frameInfo->layers.count();
++			observed.output_width = int(currentOutputWidth); observed.output_height = int(currentOutputHeight);
++			observed.nested_width = g_nNestedWidth; observed.nested_height = g_nNestedHeight;
++			observed.raw_width = int(layer->tex->width()); observed.raw_height = int(layer->tex->height());
++			observed.global_scale = globalScaleRatio; observed.zoom_scale = zoomScaleRatio; observed.opacity = layer->opacity;
++			observed.policy = frameInfo->eUpscaleScaler == GamescopeUpscaleScaler::FIT ?
++				allyfg::gamescope_integration::ViewportScalePolicy::fit : allyfg::gamescope_integration::ViewportScalePolicy::fill;
++			const auto center = layer->offsetPixelCenter();
++			observed.raw_reciprocal = { layer->scale.x, layer->scale.y };
++			observed.raw_offset = { layer->offset.x, layer->offset.y };
++			observed.raw_offset_pixel_center = { center.x, center.y };
++		}
++#endif
+ 		if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
+ 			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
+ 	}
