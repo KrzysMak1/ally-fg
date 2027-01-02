@@ -1,0 +1,40 @@
+diff --git a/os/connection.c b/os/connection.c
+--- a/os/connection.c
++++ b/os/connection.c
+@@ -115,6 +115,9 @@
+ #endif
+ 
+ #include "probes.h"
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++#include "ally_private_accept.h"
++#endif
+ 
+ struct ospoll   *server_poll;
+ 
+@@ -684,6 +687,26 @@
+ 
+     newconn = _XSERVTransGetConnectionNumber(new_trans_conn);
+ 
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    /* Private compile-only profile: every outcome refuses the newly
++     * owned accepted transport, never reaches stock auth or allocation. */
++    static bool ally_accept_quarantined;
++    if (!ally_accept_quarantined) {
++        enum ally_accept_outcome result = ally_inspect_accepted(
++            curconn, newconn, ally_private_listener_snapshot,
++            ally_private_peer_observer, NULL);
++        if (result == ALLY_RETAIN_UNCERTAIN_TRANSPORT) {
++            /* Cannot close a changed socket inode through Xtrans. Retain
++             * this one uncertain transport and stop invoking callbacks. */
++            ally_accept_quarantined = true;
++            return;
++        }
++        if (result == ALLY_QUARANTINE_REFUSE)
++            ally_accept_quarantined = true;
++    }
++    _XSERVTransClose(new_trans_conn);
++    return;
++#endif
+     _XSERVTransSetOption(new_trans_conn, TRANS_NONBLOCKING, 1);
+ 
+     if (trans_conn->flags & TRANS_NOXAUTH)
