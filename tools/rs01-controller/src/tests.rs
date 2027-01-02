@@ -41,6 +41,13 @@ fn python() -> Command {
     Command::new(std::env::var_os("ALLY_TEST_PYTHON").unwrap_or_else(|| "python3".into()))
 }
 fn spawn(mode: &str) -> (Controller, FixtureChild, FixtureChild) {
+    spawn_mode(mode, false, None)
+}
+fn spawn_mode(
+    mode: &str,
+    deferred: bool,
+    report_file: Option<&Path>,
+) -> (Controller, FixtureChild, FixtureChild) {
     let (nin_r, nin_w) = pipe();
     let (nout_r, nout_w) = pipe();
     let (req_r, req_w) = pipe();
@@ -49,17 +56,30 @@ fn spawn(mode: &str) -> (Controller, FixtureChild, FixtureChild) {
     let (rs_r, rs_w) = pipe();
     let (ra_r, ra_w) = pipe();
     let deadline = now().unwrap() + 5_000_000_000;
-    let controller = Controller::new(
-        req_w,
-        cancel_w,
-        status_r,
-        rs_r,
-        ra_r,
-        [nin_w.as_fd(), nout_r.as_fd()],
-        1,
-        [0xaa; 32],
-        deadline,
-    )
+    let controller = if deferred {
+        Controller::new_awaiting_report(
+            req_w,
+            cancel_w,
+            status_r,
+            rs_r,
+            ra_r,
+            [nin_w.as_fd(), nout_r.as_fd()],
+            1,
+            deadline,
+        )
+    } else {
+        Controller::new(
+            req_w,
+            cancel_w,
+            status_r,
+            rs_r,
+            ra_r,
+            [nin_w.as_fd(), nout_r.as_fd()],
+            1,
+            [0xaa; 32],
+            deadline,
+        )
+    }
     .unwrap();
     let mut cmd = python();
     cmd.arg(fixture_path("neutral_native.py"))
@@ -99,8 +119,11 @@ fn spawn(mode: &str) -> (Controller, FixtureChild, FixtureChild) {
         .arg(mode)
         .arg(deadline.to_string())
         .arg("1")
-        .args(inherited.iter().map(|fd| fd.to_string()))
-        .stdin(Stdio::null())
+        .args(inherited.iter().map(|fd| fd.to_string()));
+    if let Some(path) = report_file {
+        cmd.arg(path);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // Test-only direct child: no descendant or process-group claim. Exact
@@ -301,4 +324,96 @@ fn two_ordered_pairs_exact_status_chain() {
     c.finish(now().unwrap() + 5_000_000_000, || true).unwrap();
     native.success();
     supervisor.success();
+}
+
+#[test]
+fn actual_deferred_report_matches_independent_neutral_record() {
+    let (mut controller, mut native, mut supervisor) = spawn_mode("normal", true, None);
+    controller
+        .admit_independent(|| true, || Ok([0xaa; 32]))
+        .unwrap();
+    let pair = retained(1000);
+    let frame = vec![0; FRAME_BYTES];
+    controller
+        .exchange(pair.clone(), &frame, &frame, current(&pair))
+        .unwrap();
+    controller
+        .consume(&pair, current(&pair), |_, _| ())
+        .unwrap();
+    controller
+        .finish(now().unwrap() + 1_000_000_000, || true)
+        .unwrap();
+    native.success();
+    supervisor.success();
+}
+#[test]
+fn deferred_report_mismatch_and_pinned_api_fail_closed() {
+    let (mut controller, _native, _supervisor) = spawn_mode("normal", true, None);
+    assert!(matches!(
+        controller.admit_independent(|| true, || Ok([0xbb; 32])),
+        Err(Error::Mismatch)
+    ));
+    assert!(controller.is_poisoned());
+    let (mut controller, _native, _supervisor) = spawn_mode("normal", true, None);
+    assert!(controller.admit(|| true).is_err());
+    assert!(controller.is_poisoned());
+}
+
+#[test]
+fn actual_deferred_report_from_separate_fresh_neutral_file() {
+    use std::fs;
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Remove(std::env::temp_dir().join(format!(
+        "ally-report-{}-{}",
+        std::process::id(),
+        now().unwrap()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+    let path = dir.0.join("report.json");
+    assert!(!path.exists());
+    let (mut controller, mut native, mut supervisor) =
+        spawn_mode("independent_report", true, Some(&path));
+    controller.admit_independent(||true,||{
+        let raw=fs::read(&path)?;
+        assert_eq!(raw,b"{\"deviceStat\":[{\"name\":\"all\",\"nodeNum\":1},{\"name\":\"NPU\",\"nodeNum\":1}]}\n");
+        Ok(Sha256::digest(&raw).into())
+    }).unwrap();
+    let pair = retained(1000);
+    let frame = vec![0; FRAME_BYTES];
+    controller
+        .exchange(pair.clone(), &frame, &frame, current(&pair))
+        .unwrap();
+    controller
+        .consume(&pair, current(&pair), |_, _| ())
+        .unwrap();
+    controller
+        .finish(now().unwrap() + 1_000_000_000, || true)
+        .unwrap();
+    native.success();
+    supervisor.success();
+}
+#[test]
+fn deferred_missing_report_and_current_lost_during_independent_read_poison() {
+    let (mut controller, _native, _supervisor) = spawn_mode("normal", true, None);
+    assert!(matches!(
+        controller.admit_independent(|| true, || Ok(ZERO)),
+        Err(Error::Invalid)
+    ));
+    assert!(controller.is_poisoned());
+    let (mut controller, _native, _supervisor) = spawn_mode("normal", true, None);
+    let valid = AtomicBool::new(true);
+    let result = controller.admit_independent(
+        || valid.load(Ordering::Acquire),
+        || {
+            valid.store(false, Ordering::Release);
+            Ok([0xaa; 32])
+        },
+    );
+    assert!(matches!(result, Err(Error::Canceled)));
+    assert!(controller.is_poisoned());
 }

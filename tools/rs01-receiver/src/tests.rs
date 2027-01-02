@@ -594,3 +594,21 @@ fn evidence_accessor_stale_arc_poison() {
     ));
     assert!(receiver.is_poisoned());
 }
+#[test]
+fn unbound_receiver_never_reads_and_binding_is_one_shot() {
+    let (rx, _tx) = pipe();
+    let (ra, _ra_tx) = pipe();
+    let mut receiver = Receiver::new_awaiting_report(rx, ra, &[], 1).unwrap();
+    let pair = retained(key(1000));
+    assert!(matches!(
+        receiver.stage(pair.clone(), current(&pair)),
+        Err(Error::InvalidPair)
+    ));
+    assert!(receiver.is_poisoned());
+    let (rx, _tx) = pipe();
+    let (ra, _ra_tx) = pipe();
+    let mut receiver = Receiver::new_awaiting_report(rx, ra, &[], 1).unwrap();
+    receiver.bind_report([0xaa; 32]).unwrap();
+    assert!(receiver.bind_report([0xaa; 32]).is_err());
+    assert!(receiver.is_poisoned());
+}

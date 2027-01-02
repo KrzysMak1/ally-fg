@@ -179,7 +179,36 @@ impl Receiver {
         generation: u64,
         expected_report: Hash,
     ) -> Result<Self> {
-        if generation == 0 || expected_report == [0; 32] {
+        if expected_report == [0; 32] {
+            return Err(Error::InvalidPair);
+        }
+        Self::new_inner(
+            fd,
+            receipt_fd,
+            forbidden_native,
+            generation,
+            expected_report,
+        )
+    }
+
+    /// Preflight pipes before spawn; cannot stage until the independently
+    /// admitted report is bound. This never derives trust from wire bytes.
+    pub fn new_awaiting_report(
+        fd: OwnedFd,
+        receipt_fd: OwnedFd,
+        forbidden_native: &[BorrowedFd<'_>],
+        generation: u64,
+    ) -> Result<Self> {
+        Self::new_inner(fd, receipt_fd, forbidden_native, generation, [0; 32])
+    }
+    fn new_inner(
+        fd: OwnedFd,
+        receipt_fd: OwnedFd,
+        forbidden_native: &[BorrowedFd<'_>],
+        generation: u64,
+        expected_report: Hash,
+    ) -> Result<Self> {
+        if generation == 0 {
             return Err(Error::InvalidPair);
         }
         let data = inspect_private_reader(&fd)?;
@@ -210,6 +239,19 @@ impl Receiver {
             last: None,
             last_now: 0,
         })
+    }
+    /// One-time independent report binding, before reading any field bytes.
+    pub fn bind_report(&mut self, report: Hash) -> Result<()> {
+        if self.report != [0; 32]
+            || report == [0; 32]
+            || !matches!(self.phase, Phase::Idle)
+            || self.count != 0
+        {
+            self.poison();
+            return Err(Error::InvalidPair);
+        }
+        self.report = report;
+        Ok(())
     }
     pub fn is_poisoned(&self) -> bool {
         matches!(self.phase, Phase::Poisoned)
@@ -265,6 +307,10 @@ impl Receiver {
         retained: Arc<RetainedPair>,
         current: impl Fn(&RetainedPair) -> bool,
     ) -> Result<()> {
+        if self.report == [0; 32] {
+            self.poison();
+            return Err(Error::InvalidPair);
+        }
         match self.phase {
             Phase::Poisoned | Phase::Finished => return Err(Error::Poisoned),
             Phase::Idle => (),

@@ -90,7 +90,58 @@ impl Controller {
         expected_report: Hash,
         admission_deadline: u64,
     ) -> Result<Self> {
-        if generation == 0 || expected_report == ZERO {
+        if expected_report == ZERO {
+            return Err(Error::Invalid);
+        }
+        Self::new_inner(
+            request,
+            cancel,
+            status,
+            result,
+            receipt,
+            native,
+            generation,
+            expected_report,
+            admission_deadline,
+        )
+    }
+
+    /// Preflight all seven pipe identities before either child is spawned.
+    /// Real compiler evidence does not exist until the private admission.
+    pub fn new_awaiting_report(
+        request: OwnedFd,
+        cancel: OwnedFd,
+        status: OwnedFd,
+        result: OwnedFd,
+        receipt: OwnedFd,
+        native: [BorrowedFd<'_>; 2],
+        generation: u64,
+        admission_deadline: u64,
+    ) -> Result<Self> {
+        Self::new_inner(
+            request,
+            cancel,
+            status,
+            result,
+            receipt,
+            native,
+            generation,
+            ZERO,
+            admission_deadline,
+        )
+    }
+    fn new_inner(
+        request: OwnedFd,
+        cancel: OwnedFd,
+        status: OwnedFd,
+        result: OwnedFd,
+        receipt: OwnedFd,
+        native: [BorrowedFd<'_>; 2],
+        generation: u64,
+        expected_report: Hash,
+        admission_deadline: u64,
+    ) -> Result<Self> {
+        if generation == 0 {
             return Err(Error::Invalid);
         }
         live(admission_deadline, MAX_ADMISSION_NS, &|| true)?;
@@ -127,7 +178,11 @@ impl Controller {
         for (fd, info) in [&request, &cancel, &status].into_iter().zip(&infos) {
             configure(fd.as_raw_fd(), info)?;
         }
-        let receiver = Receiver::new(result, receipt, &native, generation, expected_report)?;
+        let receiver = if expected_report == ZERO {
+            Receiver::new_awaiting_report(result, receipt, &native, generation)?
+        } else {
+            Receiver::new(result, receipt, &native, generation, expected_report)?
+        };
         Ok(Self {
             request: Some(request),
             cancel: Some(cancel),
@@ -147,8 +202,28 @@ impl Controller {
     /// The expected report is externally pinned by the trusted cache owner;
     /// ADMITTED status is only corroboration, not a way to create trust.
     pub fn admit(&mut self, current: impl Fn() -> bool) -> Result<()> {
+        self.admit_inner(current, None::<fn() -> Result<Hash>>)
+    }
+
+    /// Real-session integration seam: after exact structural ADMITTED,
+    /// ask the independent fresh-cache owner for its verified compiler
+    /// report digest. No status bytes are passed to this callback. It must
+    /// be bounded and verify the actual pinned model/compiler assignment
+    /// independently; this controller itself grants no vendor authority.
+    pub fn admit_independent(
+        &mut self,
+        current: impl Fn() -> bool,
+        independent: impl FnOnce() -> Result<Hash>,
+    ) -> Result<()> {
+        self.admit_inner(current, Some(independent))
+    }
+    fn admit_inner(
+        &mut self,
+        current: impl Fn() -> bool,
+        independent: Option<impl FnOnce() -> Result<Hash>>,
+    ) -> Result<()> {
         self.run(|this| {
-            if this.phase != Phase::Admission {
+            if this.phase != Phase::Admission || (this.report == ZERO) != independent.is_some() {
                 return Err(Error::Busy);
             }
             let h = read_status(
@@ -163,7 +238,23 @@ impl Controller {
             expected[6..8].copy_from_slice(&1u16.to_le_bytes());
             expected[12..20].copy_from_slice(&this.generation.to_le_bytes());
             expected[76..84].copy_from_slice(&this.admission_deadline.to_le_bytes());
-            match_status(&h, expected, this.report, ZERO, ZERO)?;
+            if h[..84] != expected || h[116..] != [0; 64] || h[84..116] == ZERO {
+                return Err(Error::Mismatch);
+            }
+            live(this.admission_deadline, MAX_ADMISSION_NS, &current)?;
+            let report = match independent {
+                Some(verify) => verify()?,
+                None => this.report,
+            };
+            if report == ZERO {
+                return Err(Error::Invalid);
+            }
+            live(this.admission_deadline, MAX_ADMISSION_NS, &current)?;
+            match_status(&h, expected, report, ZERO, ZERO)?;
+            if this.report == ZERO {
+                this.receiver.bind_report(report)?;
+                this.report = report;
+            }
             live(this.admission_deadline, MAX_ADMISSION_NS, &current)?;
             this.phase = Phase::Idle;
             Ok(())

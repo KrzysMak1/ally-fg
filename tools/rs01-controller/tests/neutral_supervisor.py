@@ -1,5 +1,6 @@
 """Actual private SC01/RS01/RA01 Python seam; synthetic evidence test only."""
 import os
+import hashlib
 from pathlib import Path
 import sys
 import time
@@ -18,7 +19,7 @@ if len(sys.argv)>2 and sys.argv[2]=="--dual-owner":
         "ALLY_DIAG_REQUEST_FD","ALLY_DIAG_CANCEL_FD","ALLY_DIAG_STATUS_FD",
         "ALLY_DIAG_RESULT_FD","ALLY_DIAG_RECEIPT_FD")]
 else:
-    deadline,generation,*fds=map(int,sys.argv[2:])
+    deadline,generation,*fds=map(int,sys.argv[2:-1] if mode=="independent_report" else sys.argv[2:])
 assert len(fds)==7
 # Confirm exact inherited private fd set after exec before imports.
 for name in os.listdir("/proc/self/fd"):
@@ -41,6 +42,14 @@ import rife_verified_stream as r
 # original deadline; do not charge lazy NumPy import to the fixture run.
 import numpy
 report={"report_sha256":"a"*64,"counts":{"all":1,"NPU":1}}
+if mode=="independent_report":
+    # Neutral fixture only: create a fresh independent local report record,
+    # not a model or vendor compiler execution. Controller reads the file,
+    # never the wire hash as its expected report.
+    raw=b'{"deviceStat":[{"name":"all","nodeNum":1},{"name":"NPU","nodeNum":1}]}\n'
+    fd=os.open(sys.argv[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_CLOEXEC,0o600)
+    with os.fdopen(fd,"wb") as out:out.write(raw)
+    report["report_sha256"]=hashlib.sha256(raw).hexdigest()
 profile={"name":"rife_1_1_mock.json","sha256":"b"*64}
 actual_status=sc._status
 def status(fd,header,rep,prof,field,deadline,cancel):
