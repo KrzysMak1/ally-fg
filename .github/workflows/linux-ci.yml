@@ -562,6 +562,25 @@ jobs:
             tools/rife-ffi/control/test_diagnostic_drop.cpp -ldl -lcrypto -pthread -o "$RUNNER_TEMP/rife-diagnostic-drop"
           timeout 45 "$RUNNER_TEMP/rife-diagnostic-drop" "$PWD/$lib" "$RUNNER_TEMP/rife-ffi-default.so"
           python3 -B tools/rife-ffi/control/verify_stage9_view.py
+      - name: Test scoped reduced GPU lease C++ to Rust diagnostic ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ALLY_TEST_PYTHON="$RUNNER_TEMP/ally-test-python/bin/python"
+          fixture="$RUNNER_TEMP/ally-reduced-cabi-fixture.so"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -x c -fsyntax-only \
+            -include tools/rife-ffi/control/composite_reduced_cabi.h /dev/null
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic \
+            -pthread -shared -fPIC tools/rife-ffi/control/test_composite_reduced_cabi.cpp \
+            -lcrypto -o "$fixture"
+          export ALLY_REDUCED_CABI_FIXTURE="$(realpath "$fixture")"
+          export ALLY_REDUCED_CABI_SHA256="$(sha256sum "$fixture" | cut -d' ' -f1)"
+          cargo fmt --manifest-path tools/rs01-controller/Cargo.toml --check
+          cargo test --locked --release --features reduced-cabi-test \
+            --manifest-path tools/rs01-controller/Cargo.toml \
+            tests::actual_reduced_cabi::actual_cpp_reduced_cabi_neutral_scope -- --exact \
+            | tee "$RUNNER_TEMP/ally-reduced-cabi-test.log"
+          grep -F 'test tests::actual_reduced_cabi::actual_cpp_reduced_cabi_neutral_scope ... ok' "$RUNNER_TEMP/ally-reduced-cabi-test.log"
       - name: Verify actual neutral receipt to caller-owned software Vulkan
         shell: bash
         run: |

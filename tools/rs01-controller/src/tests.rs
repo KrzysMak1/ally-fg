@@ -783,3 +783,191 @@ fn actual_reduced_session_refuses_overlapping_reduced_digest_change() {
     ));
     assert!(c.is_poisoned());
 }
+
+#[cfg(all(
+    feature = "reduced-cabi-test",
+    target_endian = "little",
+    target_pointer_width = "64"
+))]
+mod actual_reduced_cabi {
+    use super::*;
+    use crate::reduced_cabi::{with_reduced_bridge, DiagnosticSession, ExchangeV1};
+    use std::{
+        ffi::{c_void, CString},
+        fs::{File, Metadata, OpenOptions},
+        io::{Read, Seek, SeekFrom},
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    type FixtureFn = unsafe extern "C" fn(*mut c_void, ExchangeV1, u64, u64, u32) -> i32;
+    struct Fixture {
+        handle: *mut c_void,
+        run: FixtureFn,
+        _held: File,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            assert_eq!(unsafe { libc::dlclose(self.handle) }, 0);
+        }
+    }
+    fn stamp(m: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
+        (
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+    }
+    fn fixture_hash(file: &mut File, expected: &str) -> (u64, u64, u64, i64, i64, i64, i64) {
+        let meta = file.metadata().unwrap();
+        assert!(meta.is_file() && (1..=2 << 20).contains(&meta.len()));
+        let before = stamp(&meta);
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut bytes = vec![0; meta.len() as usize];
+        file.read_exact(&mut bytes).unwrap();
+        let mut tail = [0];
+        assert_eq!(file.read(&mut tail).unwrap(), 0);
+        assert_eq!(stamp(&file.metadata().unwrap()), before);
+        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected);
+        before
+    }
+    fn load_fixture() -> Fixture {
+        // Explicit trusted local freshly built shared fixture only. No path
+        // comes from a worker, wire record, model or C++ source identity.
+        let path = std::path::PathBuf::from(
+            std::env::var_os("ALLY_REDUCED_CABI_FIXTURE")
+                .expect("explicit fixture path required when test feature enabled"),
+        );
+        assert!(path.is_absolute());
+        assert_eq!(path.canonicalize().unwrap(), path);
+        let expected =
+            std::env::var("ALLY_REDUCED_CABI_SHA256").expect("exact local fixture SHA required");
+        assert_eq!(expected.len(), 64);
+        assert!(expected
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&path)
+            .unwrap();
+        let before = fixture_hash(&mut file, &expected);
+        let path = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+        let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_LOCAL | libc::RTLD_NOW) };
+        assert!(!handle.is_null(), "trusted local fixture dlopen failed");
+        let name = c"ally_reduced_cabi_fixture_v1";
+        let symbol = unsafe { libc::dlsym(handle, name.as_ptr()) };
+        assert!(!symbol.is_null());
+        let run = unsafe { std::mem::transmute::<*mut c_void, FixtureFn>(symbol) };
+        let mut result = Fixture {
+            handle,
+            run,
+            _held: file,
+        };
+        assert_eq!(fixture_hash(&mut result._held, &expected), before);
+        result
+    }
+    static PANIC_PAYLOAD_DROPS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            PANIC_PAYLOAD_DROPS.fetch_add(1, Ordering::SeqCst);
+            panic!("panic payload destructor");
+        }
+    }
+    #[test]
+    fn actual_cpp_reduced_cabi_neutral_scope() {
+        let fixture = load_fixture();
+        for mode in 0..=15 {
+            struct Remove(std::path::PathBuf);
+            impl Drop for Remove {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let dir = Remove(std::env::temp_dir().join(format!(
+                "ally-cabi-{}-{}",
+                std::process::id(),
+                now().unwrap()
+            )));
+            std::fs::create_dir(&dir.0).unwrap();
+            let report = dir.0.join("report.json");
+            assert!(!report.exists());
+            let (mut owner, mut native, mut supervisor) =
+                reduced_controller("independent_report", Some(&report));
+            owner.admit_independent(||true,||{let raw=std::fs::read(&report)?;
+                assert_eq!(raw,b"{\"deviceStat\":[{\"name\":\"all\",\"nodeNum\":1},{\"name\":\"NPU\",\"nodeNum\":1}]}\n");
+                Ok(Sha256::digest(raw).into())}).unwrap();
+            let session = DiagnosticSession {
+                generation: 1,
+                expiry: now().unwrap() + 1_000_000_000,
+            };
+            let profiles = std::cell::Cell::new(0);
+            let profile_valid = std::cell::Cell::new(true);
+            let fixture_status = std::cell::Cell::new(-99);
+            let accepted = with_reduced_bridge(
+                &mut owner,
+                session,
+                |lease| {
+                    profiles.set(profiles.get() + 1);
+                    if lease.key().generation != 1 || lease.token().a.stamp.app != 42 {
+                        profile_valid.set(false);
+                        return Err(Error::Mismatch);
+                    }
+                    if mode == 13 {
+                        panic!("ordinary trusted Rust profile panic");
+                    }
+                    if mode == 14 {
+                        std::panic::panic_any(PanicOnDrop);
+                    }
+                    Ok(if mode == 4 { [0xcc; 32] } else { [0xbb; 32] })
+                },
+                |context, exchange| {
+                    let result = unsafe {
+                        (fixture.run)(
+                            context,
+                            exchange,
+                            session.generation,
+                            session.expiry,
+                            if mode == 15 { 0 } else { mode },
+                        )
+                    };
+                    fixture_status.set(result);
+                    if mode == 15 {
+                        std::panic::panic_any(PanicOnDrop);
+                    }
+                    result == 1
+                },
+            );
+            let positive = matches!(mode, 0 | 5 | 8);
+            assert_eq!(
+                fixture_status.get(),
+                i32::from(positive || mode == 15),
+                "C++ fixture mode {mode}"
+            );
+            assert!(
+                profile_valid.get(),
+                "wrong trusted profile identity in mode {mode}"
+            );
+            assert_eq!(accepted, positive, "C++ fixture mode {mode}");
+            assert_eq!(
+                profiles.get(),
+                u32::from(matches!(mode, 0 | 4 | 5 | 8 | 9 | 13 | 14 | 15)),
+                "profile callback mode {mode}"
+            );
+            if positive {
+                owner
+                    .finish(now().unwrap() + 1_000_000_000, || true)
+                    .unwrap();
+                native.success();
+                supervisor.success();
+            } else {
+                assert!(owner.is_poisoned(), "mode {mode} left reusable controller");
+            }
+        }
+        assert_eq!(PANIC_PAYLOAD_DROPS.load(Ordering::SeqCst), 0);
+    }
+}

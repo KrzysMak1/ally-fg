@@ -945,6 +945,13 @@ fn configure(fd: i32, info: &PipeInfo) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(
+    feature = "reduced-cabi-test",
+    target_endian = "little",
+    target_pointer_width = "64"
+))]
+pub mod reduced_cabi;
+
 pub mod owned;
 
 #[cfg(test)]
