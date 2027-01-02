@@ -32,6 +32,10 @@ were 0.000101 pixels, 0.000872 mask and 0.000299 RGB (rounded up).
 Observed graph SHA-256 was dc99be65bf93c0b93d00007257f4f41d56b1db6138ecec7af236b5cb6b97af24.
 These checks do not establish BF16 quality, game performance or NPU placement.
 
+For an already exported trusted local file, the [read-only artifact verifier](MODEL-ARTIFACT.md)
+checks the exact graph identity and static metadata without importing ONNX
+Runtime, PyTorch or executing the model. This does not qualify AMD placement.
+
 ## Renderer contract
 
 All tensors are float32 NCHW with batch 1, height 256 and width 384.
