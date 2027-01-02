@@ -191,11 +191,23 @@ jobs:
           "$RUNNER_TEMP/viewport-sample-cpu"
           glslangValidator -V --target-env vulkan1.1 tools/gamescope-integration/viewport_sample.comp -o "$RUNNER_TEMP/viewport-sample.spv"
           spirv-val --target-env vulkan1.1 "$RUNNER_TEMP/viewport-sample.spv"
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_logical_placement.cpp -o "$RUNNER_TEMP/viewport-logical-placement-cpu"
+          timeout 12 "$RUNNER_TEMP/viewport-logical-placement-cpu"
           g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_sample_vulkan.cpp -lvulkan -o "$RUNNER_TEMP/viewport-sample-vk"
-          for fmt in rgba bgra; do
-            timeout 12 "$RUNNER_TEMP/viewport-sample-vk" "$RUNNER_TEMP/viewport-sample.spv" "$fmt" 2> "$RUNNER_TEMP/viewport-sample-$fmt.log"
-            cat "$RUNNER_TEMP/viewport-sample-$fmt.log"
-            ! grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$RUNNER_TEMP/viewport-sample-$fmt.log"
+          g++ -DALLYFG_TEST_LOGICAL_PLACEMENT -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_sample_vulkan.cpp -lvulkan -o "$RUNNER_TEMP/viewport-logical-placement-vk"
+          for fixture in viewport-sample viewport-logical-placement; do
+            for fmt in rgba bgra; do
+              log="$RUNNER_TEMP/$fixture-$fmt.log"
+              timeout 12 "$RUNNER_TEMP/$fixture-vk" "$RUNNER_TEMP/viewport-sample.spv" "$fmt" 2> "$log" || { cat "$log"; exit 1; }
+              cat "$log"
+              # Negated grep is exempt from errexit inside a loop. Fail
+              # immediately for any validation finding or grep error.
+              if grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$log"; then
+                exit 1
+              else
+                test "$?" -eq 1
+              fi
+            done
           done
 
       - name: Test native AFGP worker client
