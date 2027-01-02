@@ -41,7 +41,8 @@ enum ally_accept_outcome {
 typedef bool (*ally_listener_snapshot)(void *, struct ally_listener_stamp *);
 typedef bool (*ally_peer_observer)(void *, const struct ally_peer_candidate *);
 
-/* Future trusted owner must supply these; no provider in this repository.
+/* Future trusted owner must explicitly supply these; no provider is
+ * linked/initialized by real Xserver. Optional source-only provider exists.
  * Synchronous, serialized, bounded, nonreentrant; no closing, changing or
  * retaining any borrowed FD. Even true cannot authorize AllocNewConnection. */
 extern bool ally_private_listener_snapshot(void *, struct ally_listener_stamp *);
@@ -135,7 +136,7 @@ static bool ally_peer_current(const struct ally_peer_candidate *p) {
         ally_pidfs_identity(p->peer_pidfd,&id)&&ally_same(id,p->pidfs)&&
         fcntl(p->peer_pidfd,F_GETFD)==FD_CLOEXEC&&ally_peer_live(p->peer_pidfd);
 }
-static enum ally_accept_outcome
+static inline enum ally_accept_outcome
 ally_inspect_accepted(int listener,int accepted,ally_listener_snapshot snapshot,
                       ally_peer_observer observe,void *data) {
     struct ally_fd_identity original,listener_id;

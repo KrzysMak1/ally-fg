@@ -1,7 +1,8 @@
 # AXO1 neutral accepted-socket observation sender (inactive)
 
 The prior pinned Xserver accepted-client inspection still refuses every
-client, has no trusted owner callback provider, and is not modified here.
+client and is not modified here. The separate optional [source-only
+provider](OBSERVATION-PROVIDER.md) has no real Xserver startup or link wiring.
 This standalone C helper is a prerequisite for a separately authorized,
 trusted diagnostics receiver, **not** an Xserver/Steam launch, source
 lease or positive admission hook. It does not open a socket, discover an

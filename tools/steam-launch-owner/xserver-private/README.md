@@ -40,9 +40,10 @@ conditional branch at the actual accepted-client boundary just after
 GetConnectionNumber and before nonblocking/TRANS_NOXAUTH/client allocation.
 With macro **ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY** it calls an
 explicit trusted synchronous owner snapshot and peer observer interface.
-There is deliberately **no provider in the project** (the fixture
-provides only test callbacks). It refuses every result, even a successful
-observation, with stock Xtrans transport close on the original owned
+There is deliberately **no provider installed or initialized in Xserver**.
+A separate [optional source-only AXO1 provider](OBSERVATION-PROVIDER.md)
+can supply these exact callback symbols only through explicit trusted setup.
+The hook refuses every result, even a successful observation, with stock Xtrans transport close on the original owned
 accepted transport. If a borrowed accepted FD's socket inode has unexpectedly changed, it
 cannot safely close that numeric FD through Xtrans: retain
 that one uncertain transport and stop invoking callbacks permanently in
@@ -64,14 +65,18 @@ must be distinct. The observer sees the exact borrowed original accepted
 socket, trusted listener stamp, kernel SO_PEERCRED and **socket-specific
 SO_PEERPIDFD**. Require actual Linux pidfs 64-bit identity, CLOEXEC and
 zero-time liveness before/after; never use pidfd_open of a reusable numeric
-PID as fallback. No socket reads/waits, flags changes, descriptor transfers,
-permission changes or authentication performed. The returned pidfd is owned by the inspection helper and is closed only
+PID as fallback. The inspection helper itself performs no client socket
+payload reads/waits, flags changes, descriptor transfers, permission changes
+or authentication. The returned pidfd is owned by the inspection helper and is closed only
 if its pidfs task inode still matches the held one. That inode is not an
 open-file-description identity: independently opened pidfds for the same
 task can have the same dev+ino, even with different OFD status flags. Borrowed FD identity/epoch checks are
 repeated after the synchronous callback; any loss is refusal/quarantine.
 The callback must be trusted, bounded, nonreentrant and never close,
-modify, duplicate or retain borrowed descriptors.
+modify or retain borrowed descriptors. Only the explicit optional AXO1
+provider may create one checked owned accepted-stream duplicate for its
+bounded diagnostic send, immediately closing it locally; no listener or
+peer pidfd duplication and no actual authorization or provider startup.
 
 [Linux unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html) and the
 [pinned native peer audit](../../gamescope-integration/NATIVE-LAUNCH-PEER.md)
