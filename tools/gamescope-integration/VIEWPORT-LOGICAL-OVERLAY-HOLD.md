@@ -47,7 +47,18 @@ linked **719/719** steps and passed the real omitted-extra graph refusal,
 16 actual Ninja dependency consumers and three generated shader checks.
 See [exact ELF/build evidence](COMPILE-CI.md#additional-viewport-logical-overlay-full-build).
 The same revision's [ordinary 16-tile fixture job](https://github.com/KrzysMak1/ally-fg/actions/runs/53225013857/job/164824419543)
-failed after shader hash/compiler output; hosted tile completion remains
-HOLD. Earlier local 16-tile neutral software results are separate.
+failed after shader hash/compiler output; hosted tile completion was
+HOLD at that revision. Earlier local 16-tile neutral results are separate.
+
+At ally-fg `ef2346762f3961e8991bbea65f22a8f693c619b0`, the corrected
+[Linux-tools run 53226228797/job 164828398146](https://github.com/KrzysMak1/ally-fg/actions/runs/53226228797/job/164828398146)
+passed all 16 actual neutral software Vulkan tiles (cases 0–15), each with
+393,216 bytes and maximum one 8-bit channel value error. All eight
+outside-crop poison comparisons were byte-identical; the validation-error
+and synchronization-hazard gate passed (informational deprecated-layer-
+settings warnings only). Full Linux CI and [Windows CI](https://github.com/KrzysMak1/ally-fg/actions/runs/53226228766)
+also succeeded. The earlier failed run's actual artifact is unavailable,
+so the precise original failure cause is not independently established.
+Hosted neutral tile evidence is now PASS, not stock runtime qualification.
 No runtime source lease, stock display behavior, physical XDNA or actual
 generated presentation was tested.

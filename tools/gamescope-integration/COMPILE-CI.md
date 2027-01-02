@@ -354,6 +354,17 @@ also succeeded. This is separate compile/link evidence, not activation.
 The same revision's ordinary [Linux-tools job 53225013857/164824419543](https://github.com/KrzysMak1/ally-fg/actions/runs/53225013857/job/164824419543)
 failed the new 16-tile fixture step after the exact shader hash and
 compiler output. The logs do not establish completion of all 16 hosted
-tiles, so hosted tile acceptance remains HOLD; the earlier local neutral
-software Vulkan results are separate. No runtime source/command lease,
-stock display behavior, actual generated present or physical NPU is qualified.
+tiles at that revision; the earlier local neutral software results are separate.
+
+At ally-fg `ef2346762f3961e8991bbea65f22a8f693c619b0`, the corrected
+[Linux-tools run 53226228797/job 164828398146](https://github.com/KrzysMak1/ally-fg/actions/runs/53226228797/job/164828398146)
+passed all 16 actual neutral software Vulkan tiles (cases 0–15), each with
+393,216 bytes and maximum one 8-bit channel value error. All eight
+outside-crop poison comparisons were byte-identical; the validation-error
+and synchronization-hazard gate passed (informational deprecated-layer-
+settings warnings only). Full Linux CI and [Windows CI](https://github.com/KrzysMak1/ally-fg/actions/runs/53226228766)
+also succeeded. The earlier failed run's actual artifact is unavailable,
+so the precise original failure cause is not independently established.
+Hosted neutral tile evidence is now PASS, not stock runtime qualification.
+No runtime source/command lease, stock display behavior, actual generated
+present or physical NPU is qualified.
