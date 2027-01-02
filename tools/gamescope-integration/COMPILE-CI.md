@@ -226,7 +226,7 @@ with a fresh Stage9 tree. No experimental profile changes the default build.
 - `--profile backend-release-observation` applies only the exact Stage9 →
   exact-commit-origin → release-binding observation chain. It checks the
   exact-origin intermediate plus the release patch SHA-256
-  `0156c47c6fcf4e50988b824b6e713b7f81d6b814328dcb5d8fd4e17362a4d759`
+  `488cae88dcb6724c9c0fd26a339e4d857042223fb31a9dda4fac2f7320de833f`
   and runs the strict pinned lifetime-fragment fixture on the already
   prepared intermediate source. Meson's built-in `cpp_args` requires both
   `ALLYFG_EXACT_COMMIT_ORIGIN` and `ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION`

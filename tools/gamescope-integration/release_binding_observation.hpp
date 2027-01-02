@@ -45,9 +45,9 @@ public:
 // no FD ownership, no timeline query/signal or permission to read pixels.
 class ReleaseBindingObservation final {
 public:
-    enum class Status {Missing, SamePointer, Invalid, Installed};
+    enum class BindingState {Missing, SamePointer, Invalid, Installed};
 private:
-    Status status_=Status::Missing;
+    BindingState status_=BindingState::Missing;
     const void *backend_=nullptr,*point_=nullptr,*timeline_=nullptr;
     uint64_t stamp_=0,value_=0;
     uint32_t syncobj_handle_=0;
@@ -57,24 +57,24 @@ private:
         return !stored.expired()&&!stored.owner_before(ref)&&!ref.owner_before(stored);
     }
 public:
-    Status status()const noexcept{return status_;}
+    BindingState status()const noexcept{return status_;}
     uint64_t stamp()const noexcept{return stamp_;}
-    static ReleaseBindingObservation same_pointer() noexcept {ReleaseBindingObservation r;r.status_=Status::SamePointer;return r;}
+    static ReleaseBindingObservation same_pointer() noexcept {ReleaseBindingObservation r;r.status_=BindingState::SamePointer;return r;}
     // Only with the ordinary original SetReleasePoint argument still strongly
     // owned by that call. A repeated pointer is deliberately not a fresh handoff.
     template<class Ref> static ReleaseBindingObservation installed(const void* backend,const Ref& point,uint64_t stamp) noexcept {
-        ReleaseBindingObservation r;r.status_=Status::Invalid;
+        ReleaseBindingObservation r;r.status_=BindingState::Invalid;
         if(!backend||!point||!stamp||(stamp&1)||!point->GetPoint())return r;
         const auto& timeline=point->GetTimeline();
         if(!timeline||!timeline->IsValid()||!timeline->GetSyncobjHandle()||timeline->GetSyncobjFd()<0)return r;
-        r.status_=Status::Installed;r.backend_=backend;r.point_=point.get();r.timeline_=timeline.get();
+        r.status_=BindingState::Installed;r.backend_=backend;r.point_=point.get();r.timeline_=timeline.get();
         r.stamp_=stamp;r.value_=point->GetPoint();r.syncobj_handle_=timeline->GetSyncobjHandle();r.syncobj_fd_=timeline->GetSyncobjFd();
         r.point_owner_=point;r.timeline_owner_=timeline;
         return r;
     }
     // Exact original strong argument is available ONLY in same-call handoff.
     template<class Ref> bool matches_handoff(const void* backend,const Ref& point,uint64_t current)const noexcept {
-        if(status_!=Status::Installed||backend!=backend_||current!=stamp_||!point||point.get()!=point_||!same(point_owner_,point))return false;
+        if(status_!=BindingState::Installed||backend!=backend_||current!=stamp_||!point||point.get()!=point_||!same(point_owner_,point))return false;
         const auto& timeline=point->GetTimeline();
         return timeline&&timeline.get()==timeline_&&same(timeline_owner_,timeline)&&timeline->IsValid()&&
             value_==point->GetPoint()&&syncobj_handle_==timeline->GetSyncobjHandle()&&syncobj_fd_==timeline->GetSyncobjFd();
@@ -84,7 +84,7 @@ public:
     // A matching epoch proves no observed backend mutation, NOT exclusive
     // timeline ownership, current signal state, buffer identity or a lease.
     template<class Weak> bool matches_observed(const void* backend,const Weak& point,uint64_t current)const noexcept {
-        return status_==Status::Installed&&backend==backend_&&current==stamp_&&same(point_owner_,point)&&!timeline_owner_.expired();
+        return status_==BindingState::Installed&&backend==backend_&&current==stamp_&&same(point_owner_,point)&&!timeline_owner_.expired();
     }
 };
 }

@@ -3,6 +3,18 @@
 #include "rc.h"
 #include "rife_reduced_pair.hpp"
 #include "release_binding_observation.hpp"
+// Match actual steamcompmgr.cpp: backend observer is included before Xlib,
+// then exact_commit_origin.hpp sees Xlib's Status macro. Use the actual
+// installed header when available. The fallback faithfully models the
+// upstream libX11 include/X11/Xlib.h Status macro (blob
+// 29ea571505963342c882dc428fd2b2ea1c29a737), without requiring local X11.
+#if __has_include(<X11/Xlib.h>)
+#include <X11/Xlib.h>
+#else
+#define Status int
+#endif
+#include <type_traits>
+static_assert(std::is_same_v<Status,int>);
 #include "exact_commit_origin.hpp"
 #include <algorithm>
 #include <cassert>
@@ -136,11 +148,11 @@ int main(){
     commit->vulkanTex->allyFgSourceCommit=0;assert(inspect()==SourceBlock::Image); // stock duplicate invalidation
     commit->vulkanTex->allyFgSourceCommit=7;
     auto same=backend->AllySetReleasePointObserved(lower);
-    assert(same.status()==ReleaseBindingObservation::Status::SamePointer&&lower.use_count()==after_refs);
+    assert(same.status()==ReleaseBindingObservation::BindingState::SamePointer&&lower.use_count()==after_refs);
     assert(inspect()==SourceBlock::ReleaseBindingChanged);
     auto newer=std::make_shared<gamescope::CReleaseTimelinePoint>(release_timeline,23);
     auto refs=newer.use_count();auto r=backend->AllySetReleasePointObserved(newer);
-    assert(newer.use_count()==refs+1&&r.status()==ReleaseBindingObservation::Status::Installed);
+    assert(newer.use_count()==refs+1&&r.status()==ReleaseBindingObservation::BindingState::Installed);
     assert(r.matches_handoff(backend.get(),newer,backend->AllyObserveReleaseEpoch()));
     assert(!r.matches_handoff(second.get(),newer,backend->AllyObserveReleaseEpoch()));
     auto alias=std::shared_ptr<gamescope::CReleaseTimelinePoint>(newer,lower.get());
@@ -153,7 +165,7 @@ int main(){
     gamescope::Rc<gamescope::CBaseBackendFb> another_public=backend;another_public=nullptr;
     assert(!r.matches_handoff(backend.get(),newer,backend->AllyObserveReleaseEpoch())); // even non-last Release invalidates
     auto final_point=std::make_shared<gamescope::CReleaseTimelinePoint>(release_timeline,24);
-    auto final=backend->AllySetReleasePointObserved(final_point);assert(final.status()==ReleaseBindingObservation::Status::Installed);
+    auto final=backend->AllySetReleasePointObserved(final_point);assert(final.status()==ReleaseBindingObservation::BindingState::Installed);
     backend->SetBuffer(&buf);assert(!final.matches_handoff(backend.get(),final_point,backend->AllyObserveReleaseEpoch()));
     drain();assert(buf.locks==2); // stock SetBuffer retains extra implicit lock
     // A real last public FB release invalidates even if a private memo keeps object alive.

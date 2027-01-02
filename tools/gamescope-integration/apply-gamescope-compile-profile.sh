@@ -30,7 +30,7 @@ case "$profile" in
         ;;
     backend-release-observation)
         patch=gamescope-release-binding-observation.patch
-        digest=0156c47c6fcf4e50988b824b6e713b7f81d6b814328dcb5d8fd4e17362a4d759
+        digest=488cae88dcb6724c9c0fd26a339e4d857042223fb31a9dda4fac2f7320de833f
         headers=(release_binding_observation.hpp)
         ;;
     viewport-logical-overlay)
