@@ -174,7 +174,7 @@ The existing unqualified invocation and `--profile stage9` both retain
 exact Stage0–9. The separate public-only
 [experimental overlay compile workflow](../../.github/workflows/gamescope-experimental-compile.yml)
 uses the same pinned upstream source/dependencies, separate no-VR builds,
-no install/launch or artifact upload, fail-fast disabled and five independent
+no install/launch or artifact upload, fail-fast disabled and six independent
 profiles. Its main-push paths are limited to the exact experimental
 patch/header/profile scripts and workflow, or manual dispatch. Each job starts
 with a fresh Stage9 tree. No experimental profile changes the default build.
@@ -214,10 +214,17 @@ with a fresh Stage9 tree. No experimental profile changes the default build.
   before adding the diagnostic sample patch. Its third generated header
   must be cs_allyfg_viewport_sample.h. No experimental C++ macro is
   enabled. No runtime opt-in variables or global protocol are enabled.
+- `--profile viewport-logical-overlay` applies only the exact Stage9 →
+  metadata → sample → logical prerequisite chain in a fresh tree. It
+  consistently defines `ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT`
+  across all Gamescope C++ target commands, checks the six selected TUs
+  and actual Ninja dependencies of every layout consumer, and regenerates
+  the same three shaders. It is an inactive private Stage4 tile alternative,
+  not stock rendering or a production launch option.
 
 The reviewed SHA-256 manifest covers the Stage9 integration files and
 profile-specific changes. Re-review those hashes on any source revision.
-Run `python3 test_compile_profiles.py /path/to/stage9` to exercise all five
+Run `python3 test_compile_profiles.py /path/to/stage9` to exercise all six
 source overlays and negative compiler database fixtures. Each CI leg runs
 only its own fixture. Where Ninja is available, the exact-origin fixture
 also enumerates a real (intentionally unbuildable) Ninja target graph,
@@ -325,3 +332,28 @@ The exact-origin layout change is isolated, not combined with early-source-owner
 or another overlay. It remains an observation-only source prerequisite:
 no real commit/source lease, owner handoff, capture, NPU inference,
 compositor execution or generated presentation was established.
+
+### Additional viewport-logical-overlay full build
+
+Actual hosted full Arch `viewport-logical-overlay` at ally-fg
+`544fdf36023b2289f9574063335e4babf0ce55af`, [run 53225013841/job 164824419757](https://github.com/KrzysMak1/ally-fg/actions/runs/53225013841/job/164824419757),
+linked **719/719** steps. ELF SHA-256
+`539ffc47c5b2023989c3a8831181051e975bc4bea3f5e6ced4ce3cf5a0bdb039`,
+Build ID `5177e00c702266249c378772deee090f4f7be1aa`. The real omitted-extra
+Ninja graph refusal fixture passed. The post-build verifier confirmed 33
+exact source images, six named Gamescope translation units, the exact
+layout macro on all 40 Gamescope C++ commands, valid Ninja dependencies
+on 16 actual consumers and the three regenerated/validated shader headers:
+DualPyr `048cda7aa76e7a533337637c1b0fbd026d8358df438b0a693ad6b3ebc327c9e6`,
+RIFE `5f3c05446ea79ac8b24eac6d408aba7061613d9ef633836b99df0f81c6d506ee`,
+viewport `e4c1732a0beb9dbf59187db109d7b6325f6d7d05f7cb680f6e7e85ab927e5f3e`.
+All six experimental jobs in that run succeeded; standard Stage9
+[compile run 53225013950](https://github.com/KrzysMak1/ally-fg/actions/runs/53225013950)
+also succeeded. This is separate compile/link evidence, not activation.
+
+The same revision's ordinary [Linux-tools job 53225013857/164824419543](https://github.com/KrzysMak1/ally-fg/actions/runs/53225013857/job/164824419543)
+failed the new 16-tile fixture step after the exact shader hash and
+compiler output. The logs do not establish completion of all 16 hosted
+tiles, so hosted tile acceptance remains HOLD; the earlier local neutral
+software Vulkan results are separate. No runtime source/command lease,
+stock display behavior, actual generated present or physical NPU is qualified.

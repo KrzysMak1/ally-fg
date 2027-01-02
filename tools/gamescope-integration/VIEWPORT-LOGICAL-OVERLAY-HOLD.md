@@ -37,4 +37,17 @@ The verifier copies only four exact source leaves and existing AllyFG headers to
 
 Actual local software Vulkan results: all 16 cases (1,572,864 output pixels), 98,304 pixels/393,216 bytes per tile, eight orientations and FIT letterboxes/FILL clipping, maximum one 8-bit channel, eight poisoned crop-exterior pairs byte-identical; Khronos validation/synchronization requested, no diagnostics. CPU fixture also checks 1920x1080 full output projection and exact nonrepresentable letterbox refusal. No physical target, NPU inference, real game surface, stock runtime or generated frame presentation was executed.
 
-**HOLD:** A real full pinned compositor build of this alternative and controlled nested/runtime source-lifetime acceptance, including same-buffer release and viewport-only duplicate transitions, remain prerequisites. The alternative borrows the existing stock Stage4 seam only: it does not resolve shared release-point ambiguity or certify a lease on a new source. If actual source/driver/owner evidence is missing, never activate it. Displayed viewport geometry, direct planes, input mapping, black-border/alpha and color/rotation remain separate stock correctness work.
+**HOLD:** The full pinned compositor build of this alternative has now passed (below). Controlled nested/runtime source-lifetime acceptance, including same-buffer release and viewport-only duplicate transitions, remains a prerequisite. The alternative borrows the existing stock Stage4 seam only: it does not resolve shared release-point ambiguity or certify a lease on a new source. If actual source/driver/owner evidence is missing, never activate it. Displayed viewport geometry, direct planes, input mapping, black-border/alpha and color/rotation remain separate stock correctness work.
+
+
+Actual hosted full Arch `viewport-logical-overlay` at ally-fg
+`544fdf36023b2289f9574063335e4babf0ce55af`, [run 53225013841/job 164824419757](https://github.com/KrzysMak1/ally-fg/actions/runs/53225013841/job/164824419757),
+linked **719/719** steps and passed the real omitted-extra graph refusal,
+33 exact source images, six named TUs, 40 Gamescope layout-macro commands,
+16 actual Ninja dependency consumers and three generated shader checks.
+See [exact ELF/build evidence](COMPILE-CI.md#additional-viewport-logical-overlay-full-build).
+The same revision's [ordinary 16-tile fixture job](https://github.com/KrzysMak1/ally-fg/actions/runs/53225013857/job/164824419543)
+failed after shader hash/compiler output; hosted tile completion remains
+HOLD. Earlier local 16-tile neutral software results are separate.
+No runtime source lease, stock display behavior, physical XDNA or actual
+generated presentation was tested.
