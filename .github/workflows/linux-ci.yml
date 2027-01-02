@@ -306,6 +306,70 @@ jobs:
           raise SystemExit(0 if ok else 1)
           PY_TEST
 
+      - name: Verify pinned Xwayland source-only accepted transport boundary
+        working-directory: tools/steam-launch-owner
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/ally-xwayland-source.XXXXXX")"
+          archive="$work/xwayland-26.1.0.tar.xz"
+          export XWAYLAND_SOURCE_DIR="$work/source"
+          curl --fail --location --proto '=https' --proto-redir '=https' \
+            --max-time 60 --max-filesize 2097152 --output "$archive" \
+            'https://xorg.freedesktop.org/archive/individual/xserver/xwayland-26.1.0.tar.xz'
+          printf '%s  %s\n' '3ae08c201dd7fcdb6bb4f34a9dda502431b3b4159fa5f7ddc5dd78af43445850' "$archive" | sha256sum --check --strict
+          # Never extract archive paths wholesale. Only four exact regular
+          # source members are read into a fresh private destination.
+          python3 -B - "$archive" "$XWAYLAND_SOURCE_DIR" <<'PY_EXTRACT'
+          from pathlib import Path
+          import sys
+          import tarfile
+          archive, destination = map(Path, sys.argv[1:])
+          wanted = {
+              'xwayland-26.1.0/os/connection.c': 'os/connection.c',
+              'xwayland-26.1.0/os/access.c': 'os/access.c',
+              'xwayland-26.1.0/os/auth.c': 'os/auth.c',
+              'xwayland-26.1.0/hw/xwayland/xwayland.c': 'hw/xwayland/xwayland.c',
+          }
+          destination.mkdir(mode=0o700)
+          seen = set()
+          total = 0
+          with tarfile.open(archive, mode='r|xz') as source:
+              for count, item in enumerate(source, 1):
+                  total += item.size
+                  if count > 1024 or item.size < 0 or total > 16 * 1024 * 1024:
+                      raise SystemExit('HOLD: release archive exceeds reviewed bounds')
+                  if item.name not in wanted:
+                      continue
+                  if item.name in seen or not item.isreg() or not 1 <= item.size <= 262144:
+                      raise SystemExit('HOLD: unexpected source member')
+                  stream = source.extractfile(item)
+                  if stream is None:
+                      raise SystemExit('HOLD: missing regular source stream')
+                  with stream:
+                      data = stream.read(item.size + 1)
+                  if len(data) != item.size:
+                      raise SystemExit('HOLD: source member length mismatch')
+                  target = destination / wanted[item.name]
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  with target.open('xb') as output:
+                      output.write(data)
+                  seen.add(item.name)
+          if seen != set(wanted):
+              raise SystemExit('HOLD: missing exact source member')
+          print('Extracted exactly four bounded release source files')
+          PY_EXTRACT
+          # test_accept independently hashes all four files, checks exact
+          # disabled-source equivalence and compiles the guarded hook with
+          # a neutral Xtrans stand-in. No actual Xserver executable or build.
+          ALLYFG_REQUIRE_PATHNAME_TESTS=1 python3 -B - <<'PY_TEST'
+          import unittest
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover('xserver-private', pattern='test_accept.py'))
+          print(f'test_accept.py: {result.testsRun} tests (minimum 7), {len(result.skipped)} skipped')
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 7 and not result.skipped else 1)
+          PY_TEST
+
   npu-abi-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
