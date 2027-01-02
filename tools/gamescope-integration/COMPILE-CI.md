@@ -442,3 +442,29 @@ compile/link and compositor/runtime remain HOLD until independently observed.
 The tests involve internal synthetic images and GPU preprocessing only,
 not a trained model, per-game authority, physical device, or presentation.
 See [COMPOSITE-REDUCED-HOLD.md](COMPOSITE-REDUCED-HOLD.md).
+
+### Tenth independent GPU-backed pair lease profile
+
+The separate lease diagnostic stacks only Stage9 → viewport metadata →
+sample → composite-gpu-copy → composite-reduced → composite-gpu-pair-lease,
+with 38 exact final source images and all predecessors verified. All
+actual Gamescope C++ commands must carry the three exact requested macros
+(COPY, REDUCED, PAIR_LEASE with ALLYFG_EXPERIMENTAL_COMPOSITE_ prefix);
+every other profile explicitly rejects the new macro. The real Ninja
+graph/layout dependency verification remains mandatory, with the original
+copy layout stamp and both reduced headers checked, plus the actual
+lease header required in both owner translation units. All three original
+shader headers remain regenerated and validated.
+
+The existing composite-only disposable Arch software Vulkan dependencies
+are also selected for this profile. On the exact already-present sampled
+preimage the job preserves the mandatory actual copy proof (including
+the specific missing-barrier diagnostic), reduced shader proof and both
+source/mock fixtures, then requires the exact lease owner fixture, strict
+standalone threaded lease test and actual software Vulkan lease fixture
+(12 tensors and six actual private lease retirements). No additional
+checkout or physical GPU/ROG, no Gamescope runtime/no worker attached and
+no actual NPU model. Local compile-only use still requires all three
+source/owner fixtures and the standalone lease test; hosted compile/link
+and runtime remain HOLD until independently observed. See
+[COMPOSITE-GPU-PAIR-LEASE-HOLD.md](COMPOSITE-GPU-PAIR-LEASE-HOLD.md).

@@ -25,11 +25,13 @@ def exercise_profile(source, profile, extra, require_ninja=False):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, root / name)
         apply = ["bash", APPLY, profile, root]
-        layout = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy", "composite-reduced")
+        layout = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy", "composite-reduced", "composite-gpu-pair-lease")
         if profile == "viewport-logical-overlay":
             # The final patch cannot apply directly to Stage9; it must stack
             # on the independently verified metadata + sample images.
             check(["git", "-C", root, "apply", "--check", HERE / "gamescope-viewport-logical-placement.patch"], False)
+        if profile == "composite-gpu-pair-lease":
+            check(["git", "-C", root, "apply", "--check", HERE / "gamescope-composite-gpu-pair-lease.patch"], False)
         if profile == "composite-reduced":
             check(["git", "-C", root, "apply", "--check", HERE / "gamescope-composite-reduced.patch"], False)
         if profile == "composite-gpu-copy":
@@ -48,7 +50,7 @@ def exercise_profile(source, profile, extra, require_ninja=False):
         commands = []
         units = ["steamcompmgr.cpp", "wlserver.cpp", "commit.cpp", "rendervulkan.cpp",
                  "Backends/DRMBackend.cpp"]
-        if profile in ("viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy", "composite-reduced"):
+        if profile in ("viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy", "composite-reduced", "composite-gpu-pair-lease"):
             units.append("Backends/WaylandBackend.cpp")
         if profile == "backend-release-observation":
             units.append("backend.cpp")
@@ -82,7 +84,8 @@ def exercise_profile(source, profile, extra, require_ninja=False):
                     "-UALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION", "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION=0",
                     "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION", "-UALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY",
                     "-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY=0", "-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY", "-UALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED",
-                    "-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED=0", "-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED", "@args"]:
+                    "-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED=0", "-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED", "-UALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE",
+                    "-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE=0", "-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE", "@args"]:
             commands[0]["arguments"].append(bad)
             database.write_text(json.dumps(commands))
             check(verify, False)
@@ -169,6 +172,19 @@ def exercise_profile(source, profile, extra, require_ninja=False):
             check(verify, False, "unexpected overlay")
             reduced_header.unlink()
             check(verify, True)
+        lease_header = root / "src/AllyFG/composite_gpu_pair_lease.hpp"
+        if profile == "composite-gpu-pair-lease":
+            for altered in (lease_header, root / "src/AllyFG/composite_private_gpu_copy.hpp", root / "src/rendervulkan.cpp"):
+                raw = altered.read_bytes()
+                altered.write_bytes(raw + b"\n")
+                check(verify, False, "composite-gpu-pair-lease image mismatch")
+                altered.write_bytes(raw)
+            check(verify, True)
+        elif profile == "composite-reduced":
+            lease_header.write_bytes(b"not an ordinary reduced overlay")
+            check(verify, False, "unexpected overlay")
+            lease_header.unlink()
+            check(verify, True)
         steam.write_bytes(original)
         if profile == "drm-passive-macro-only":
             (root / "src/Backends/DRMBackend.cpp").write_text("")
@@ -182,6 +198,7 @@ if __name__ == "__main__":
         ("viewport-sample", []),
         ("composite-gpu-copy", ["-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY"]),
         ("composite-reduced", ["-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY", "-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED"]),
+        ("composite-gpu-pair-lease", ["-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY", "-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED", "-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE"]),
         ("viewport-logical-overlay", ["-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT"]),
         ("early-source-owner", ["-DALLYFG_INSPECT_EARLY_SOURCE"]),
         ("exact-commit-origin", ["-DALLYFG_EXACT_COMMIT_ORIGIN"]),

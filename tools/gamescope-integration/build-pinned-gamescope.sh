@@ -9,7 +9,7 @@ if (( $# != 0 )); then
     profile=$2
 fi
 case "$profile" in
-    stage9|composite-gpu-copy|composite-reduced|exact-commit-origin|backend-release-observation|early-source-owner|viewport-sample|viewport-logical-overlay|viewport-metadata-only|drm-passive-macro-only) ;;
+    stage9|composite-gpu-copy|composite-reduced|composite-gpu-pair-lease|exact-commit-origin|backend-release-observation|early-source-owner|viewport-sample|viewport-logical-overlay|viewport-metadata-only|drm-passive-macro-only) ;;
     *) echo 'HOLD: unsupported Gamescope compile profile' >&2; exit 2 ;;
 esac
 profile_meson_args=()
@@ -18,6 +18,8 @@ if [[ $profile == exact-commit-origin ]]; then
 elif [[ $profile == backend-release-observation ]]; then
     # Both layout macros must be uniform on every Gamescope C++ target.
     profile_meson_args+=("-Dcpp_args=['-DALLYFG_EXACT_COMMIT_ORIGIN','-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION']")
+elif [[ $profile == composite-gpu-pair-lease ]]; then
+    profile_meson_args+=("-Dcpp_args=['-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY','-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED','-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE']")
 elif [[ $profile == composite-reduced ]]; then
     profile_meson_args+=("-Dcpp_args=['-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY','-DALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED']")
 elif [[ $profile == composite-gpu-copy ]]; then
@@ -161,6 +163,12 @@ if [[ $profile != stage9 ]]; then
         # Run the existing strict source-fragment fixture on the already-applied
         # sampled preimage, before the final logical alternative. No second checkout.
         bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-logical-fragments
+    elif [[ $profile == composite-gpu-pair-lease ]]; then
+        if [[ ${ALLY_VERIFY_COMPOSITE_COPY_VULKAN:-0} == 1 ]]; then
+            bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-composite-lease-vulkan
+        else
+            bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-composite-lease-fragments
+        fi
     elif [[ $profile == composite-reduced ]]; then
         if [[ ${ALLY_VERIFY_COMPOSITE_COPY_VULKAN:-0} == 1 ]]; then
             bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-composite-reduced-vulkan
