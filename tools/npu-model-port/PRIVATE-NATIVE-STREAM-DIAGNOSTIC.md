@@ -181,3 +181,43 @@ With the official API25 headers a fresh strict native C build was also
 invoked against the trusted local generic CPU-only ORT library at level 2:
 exit 1, VitisAI unavailable/ambiguous, no READY/VAIML output, config file
 or model access. This is provider refusal, not model execution.
+
+### Optional same-session offline RIFREF01 numeric comparison
+
+The private call also accepts `reference_path=Path("/absolute/reference.rifref01")`
+and `reference_sha256="<independently obtained lowercase SHA-256>"` together
+with explicit `level=1`, `2` or `3`. This is not a public launcher. Both
+options are required; the SDK/device gate still precedes reference loading,
+and an invalid reference fails before native process creation/model admission.
+The existing reference-free path keeps its original local input patterns and
+summary. No additional inference or CPU/GPU model path is added.
+
+The optional mode uses the exact Python qualifier's shared seed-422 FP32
+NCHW inputs: A, B=roll(A,+6,x), C=roll(A,-4,y). The RIFREF01 reader admits
+only the pinned graph, exact fixed extent, hash, and three directed input
+pairs A→B, B→C and C→A. A→B is warmup, followed by the existing number
+of measured cyclic pairs; even one measured pair performs only two runs.
+Actual immutable request byte hashes are checked against the reference before
+transport. After verified RS01/RA01/SA01, independent per-run VitisAI profile
+and unchanged compiler/config checks, the measured flow is losslessly
+reordered from transport HWC to canonical NCHW and the mask retained
+unchanged. At most sixteen measured results are temporarily retained (30 MiB
+of canonical field bytes); warmup fields are excluded. The comparison is
+performed only after the actual same-process XRT counter bracket, FINISH,
+both clean exits, and post-teardown report/profile/config/SDK/tool checks.
+Those checks run again before removing the cache; failure returns no
+successful summary, and cancellation clears retained fields.
+
+`offline_reference` contains only per-pair hashes and absolute error
+statistics from the shared reference comparator. No raw fields or renderer
+submission are returned. The supplied offline reference is not independently
+proven to originate from the FP32 graph: `fp32_reference_provenance_verified`,
+`output_quality_verified`, `bf16_reference_compared`, and all hardware/live
+qualification flags remain false. No thresholds are applied. This is not
+proof of effective BF16 options or physical NPU execution.
+
+Neutral private wire tests check exact seed-422 input hashes at the actual
+native fixture reader, nonuniform output lanes/order, both two- and one-pair
+measured modes, missing/mismatched reference options before spawn, and refusal
+without comparison on absent counter delta. All fixtures are local synthetic
+bytes, not trained graph execution or actual XDNA queries.

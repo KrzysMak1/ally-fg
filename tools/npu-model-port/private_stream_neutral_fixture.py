@@ -1,4 +1,5 @@
 """Neutral private stream wire fixture; no model, SDK or hardware execution."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ def write(data):
         view=view[count:]
 
 
-def native(root,level=None,mutate=False):
+def native(root,level=None,mutate=False,reference=False):
     # The outer owner alone holds process authority, and native sees only
     # its private stdio. Check exact inherited descriptor set.
     for entry in os.listdir("/proc/self/fd"):
@@ -60,7 +61,17 @@ def native(root,level=None,mutate=False):
             return
         token=HEADER.unpack(first+exact(HEADER.size-1))
         assert token[0]==b"RFS1" and token[1]==INPUT_BYTES
-        assert exact(INPUT_BYTES)==bytes(INPUT_BYTES)
+        raw=exact(INPUT_BYTES)
+        if reference:
+            # Fixed seed422 original Python input identities, independently
+            # checked against bytes actually read by the native fixture.
+            hashes=("80a1ff96ff465b89a8c1450846e5f86f264084d21010f5a1b37b40e9a781ebec",
+                    "23a4a504d8886f304e92a6742542d7408809b2858fe39366301af87d4ad6b8c2",
+                    "3e345817bf43cf7186918c4383aefa4f69c373770c03e569a889fd4222f15c10")
+            i=(token[3]-1)%3
+            assert hashlib.sha256(raw[:INPUT_BYTES//2]).hexdigest()==hashes[i]
+            assert hashlib.sha256(raw[INPUT_BYTES//2:]).hexdigest()==hashes[(i+1)%3]
+        else:assert raw==bytes(INPUT_BYTES)
         (root/f"rife_{token[2]}_{token[3]}_neutral.json").write_text(json.dumps(PROFILE))
         if mutate:
             assert level is not None
@@ -99,8 +110,8 @@ if __name__=="__main__":
     if role=="native":
         args=sys.argv[3:]
         level=optional_level(args)
-        assert args in ([],["--mutate-config-before-response"])
-        native(Path(root),level,bool(args))
+        assert args in ([],["--mutate-config-before-response"],["--reference"])
+        native(Path(root),level,args==["--mutate-config-before-response"],args==["--reference"])
     elif role=="supervisor":
         generation,deadline=map(int,sys.argv[3:5])
         args=sys.argv[5:];level=optional_level(args)

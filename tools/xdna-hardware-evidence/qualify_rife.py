@@ -75,11 +75,10 @@ def profile_evidence(midpoint, root, profile, count):
 
 def pairs(midpoint, count):
     # Fixed local synthetic inputs, no desktop/game capture, no weights on CPU.
-    np = midpoint.np
-    a = np.random.default_rng(422).random((1, 3, midpoint.H, midpoint.W), dtype=np.float32)
-    b = np.roll(a, 6, axis=3)
-    c = np.roll(a, -4, axis=2)
-    frames = (a, b, c)
+    from reference_evidence import fixed_frames, H, W
+    if (midpoint.H,midpoint.W)!=(H,W):
+        raise ValueError("Fixed RIFREF01 input geometry changed")
+    frames = fixed_frames()
     return [dict(a=frames[i % 3], b=frames[(i + 1) % 3]) for i in range(count + 1)]
 
 

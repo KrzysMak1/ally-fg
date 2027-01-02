@@ -253,7 +253,44 @@ class TestStreamDiagnostic(unittest.TestCase):
     def test_full_neutral_explicit_level_bracket_summary_never_enables_output(self):
         self._full_neutral(2)
 
-    def _full_neutral(self,requested_level):
+    def test_full_neutral_reference_exact_native_bytes_and_lanes(self):
+        self._full_neutral(2,reference=True)
+
+    def test_reference_single_measured_no_extra_native_runs(self):
+        self._full_neutral(3,reference=True,pairs=1)
+
+    def test_reference_counter_failure_no_comparison_or_retained_fields(self):
+        self._full_neutral(1,reference=True,counter_failure=True)
+
+    def _reference_fixture(self):
+        import reference_evidence as ref
+        frames=ref.fixed_frames()
+        keys=[ref.input_key(dict(a=frames[i],b=frames[(i+1)%3])) for i in range(3)]
+        raw=ref.HEADER.pack(ref.MAGIC,bytes.fromhex(ref.MODEL),ref.H,ref.W,3)
+        for i,key in enumerate(keys):
+            flow=ref.np.empty((1,4,ref.H,ref.W),ref.np.float32)
+            for lane,value in enumerate((1.,-2.,3.,-4.)):flow[0,lane]=value+i
+            mask=ref.np.full((1,1,ref.H,ref.W),.25+i*.125,ref.np.float32)
+            raw+=bytes.fromhex(key[0])+bytes.fromhex(key[1])+b"".join(ref.fields(flow,mask))
+        path=Path(self.temp.name)/"reference.rifref01";path.write_bytes(raw)
+        return path,ref.digest(raw)
+
+    def test_reference_options_and_wrong_hash_fail_before_spawn(self):
+        f=self.fixture;path,sha=self.counter();reference,digest=self._reference_fixture()
+        tool=d._tool(path,sha,"json",f.snapshot)
+        with patch.object(d.launch,"_prepare",return_value=f.snapshot) as prepare, \
+             patch.object(d,"_prepare_counter",return_value=tool),patch.object(d,"_spawn_stream") as spawn:
+            for options in (dict(reference_path=reference,reference_sha256=digest),
+                            dict(level=2,reference_path=reference),dict(level=2,reference_sha256=digest)):
+                with self.assertRaises(ValueError):
+                    d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",1,30,**options)
+            prepare.assert_not_called()
+            with self.assertRaises(ValueError):
+                d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",1,30,
+                    level=2,reference_path=reference,reference_sha256="1"*64)
+            spawn.assert_not_called()
+
+    def _full_neutral(self,requested_level,reference=False,pairs=2,counter_failure=False):
         # Actual complete 7-pipe launcher/controller/neutral peer transport.
         # Only SDK, deterministic input and counter-query/device metadata are
         # mocked; real direct native PID is used. This is parser/lifecycle
@@ -273,7 +310,7 @@ class TestStreamDiagnostic(unittest.TestCase):
                 self.assertEqual(_supervisor[-1:],token)
             env=dict(env)
             if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
-            return actual_spawn(owner,[sys.executable,"-B",fixture,"native",str(owner.cache)]+token,
+            return actual_spawn(owner,[sys.executable,"-B",fixture,"native",str(owner.cache)]+token+(["--reference"] if reference else []),
                 [sys.executable,"-B",fixture,"supervisor",str(owner.cache),str(generation),str(until)]+token,
                 env,generation,level=level)
         import json
@@ -282,7 +319,7 @@ class TestStreamDiagnostic(unittest.TestCase):
             owner=owners[0]
             pid=owner.children["native"].pid
             self.assertIsNone(owner._observe(owner.children["native"]))
-            count=4 if not samples else 7
+            count=4 if not samples or counter_failure else 7
             now=time.monotonic_ns()
             report={"schema_version":{"schema":"JSON"},"devices":[{"interface_type":"pcie",
                 "device_id":bdf,"aie_partitions":{"partitions":[{"start_col":"0","num_cols":"4","hw_contexts":[
@@ -290,14 +327,51 @@ class TestStreamDiagnostic(unittest.TestCase):
                      "command_completions":str(count),"errors":"0"}]}]}}]}
             samples.append(pid)
             return json.dumps(report).encode(),now,now+1
-        with patch.object(d.launch,"_prepare",return_value=f.snapshot), \
+        options={}
+        if reference:
+            ref_path,ref_sha=self._reference_fixture()
+            options=dict(reference_path=ref_path,reference_sha256=ref_sha)
+        import reference_evidence as ref
+        real_compare=ref.compare
+        def checked_compare(reference,captured):
+            self.assertEqual(owners[0].statuses,{"native":0,"supervisor":0})
+            return real_compare(reference,captured)
+        clients=[]
+        old_spawn=neutral_spawn
+        def observe_spawn(*args,**kwargs):
+            client=old_spawn(*args,**kwargs);clients.append(client);return client
+        with patch.object(ref,"compare",side_effect=checked_compare) as compare, \
+             patch.object(d.launch,"_prepare",return_value=f.snapshot), \
              patch.object(d.launch,"_revalidate"),patch.object(d,"_prepare_counter",return_value=tool), \
-             patch.object(d,"_spawn_stream",side_effect=neutral_spawn), \
-             patch.object(d,"_synthetic_frames",return_value=[bytes(d.sc.FRAME_BYTES)]*3), \
+             patch.object(d,"_spawn_stream",side_effect=observe_spawn), \
+             patch.object(d,"_synthetic_frames",return_value=[bytes(d.sc.FRAME_BYTES)]*3) as old_frames, \
              patch.object(d.sdk,"device_snapshot",return_value=f.target), \
              patch.object(d.xdna,"device_identity",return_value={"bdf":BDF,"vendor":"0x1022","device":"0x17f0","driver":"amdxdna"}), \
              patch.object(d,"_query_report",side_effect=query):
-            summary=d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",2,30,level=requested_level)
+            if counter_failure:
+                with self.assertRaises(d.DiagnosticFailure):
+                    d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",pairs,30,level=requested_level,**options)
+                compare.assert_not_called()
+                self.assertEqual(clients[0]._captured,[])
+                self.assertIsNone(clients[0]._reference)
+                self.assertIsNone(owners[0].cache)
+                return
+            summary=d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",pairs,30,level=requested_level,**options)
+            if reference:old_frames.assert_not_called();compare.assert_called_once()
+            else:compare.assert_not_called()
+            self.assertEqual(clients[0]._captured,[])
+            self.assertIsNone(clients[0]._reference)
+        if reference:
+            info=summary["offline_reference"]
+            self.assertEqual(info["reference_sha256"],ref_sha)
+            self.assertIs(info["fp32_reference_provenance_verified"],False)
+            self.assertIs(info["output_quality_verified"],False)
+            self.assertEqual([x["reference_pair"] for x in info["measured_pairs"]],list(range(1,pairs+1)))
+            for i,row in enumerate(info["measured_pairs"],1):
+                self.assertEqual(row["flow_abs_error"]["max"],i)
+                self.assertEqual(row["flow_abs_error"]["mean"],i)
+                self.assertEqual(row["mask_abs_error"]["max"],i*.125)
+        else:self.assertNotIn("offline_reference",summary)
         self.assertEqual(len(samples),2)
         self.assertEqual(samples[0],samples[1])
         self.assertEqual(summary["context_evidence"]["process"]["pid"],samples[0])
@@ -309,8 +383,8 @@ class TestStreamDiagnostic(unittest.TestCase):
             self.assertIs(summary["compiler_options_effective_verified"],False)
         else:
             self.assertNotIn("requested_vaiml_level",summary)
-        self.assertEqual((summary["warmup_runs"],summary["measured_runs"]),(1,2))
-        self.assertEqual(len(summary["records"]),3)
+        self.assertEqual((summary["warmup_runs"],summary["measured_runs"]),(1,pairs))
+        self.assertEqual(len(summary["records"]),pairs+1)
         for record in summary["records"]:
             self.assertEqual(set(record),{"pair","profile","fields_sha256","pair_roundtrip_ns"})
         for key in ("hardware_verified","npu_only_verified","hardware_attestation",

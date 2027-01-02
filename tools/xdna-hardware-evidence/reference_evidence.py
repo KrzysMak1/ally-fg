@@ -32,6 +32,12 @@ def tensor(value, channels):
     return value.astype('<f4', copy=False).tobytes(order='C')
 
 
+def fixed_frames():
+    """The three already-specified synthetic inputs, no model execution."""
+    a = np.random.default_rng(422).random((1,3,H,W), dtype=np.float32)
+    return a, np.roll(a,6,axis=3), np.roll(a,-4,axis=2)
+
+
 def input_key(feed):
     if type(feed) is not dict or set(feed) != {'a','b'}:
         raise ValueError('invalid input pair')

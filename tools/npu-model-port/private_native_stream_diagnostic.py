@@ -211,6 +211,8 @@ class _Client:
         self.active=None
         self.chain=hashlib.sha256()
         self.records=[]
+        self._reference=None
+        self._captured=[]
         self.last_status_ns=None
         for fd in self.fds.values():os.set_blocking(fd,False)
 
@@ -219,6 +221,8 @@ class _Client:
         if fd is not None:os.close(fd)
 
     def cancel(self):
+        self._captured.clear()
+        self._reference=None
         fd=self.fds.get("cancel")
         if fd is not None:
             current=self.active or self.last
@@ -315,6 +319,11 @@ class _Client:
         if len(a)!=sc.FRAME_BYTES or len(b)!=sc.FRAME_BYTES or type(a) is not bytes or type(b) is not bytes:
             raise ValueError("Fixed synthetic reduced frame size required")
         key.validate()
+        if self._reference is not None:
+            import reference_evidence as ref
+            input_key=(ref.digest(a),ref.digest(b))
+            if key.pair!=len(self.records)+1 or input_key!=self._reference.records[(key.pair-1)%3].key:
+                raise ValueError("Unexpected actual RIFREF01 pair bytes/order")
         self._check_config(root)
         request=sc._header(b"SC01",sc.PAIR,native.INPUT_BYTES,key)
         sc._parse(request,self.generation,self.last)
@@ -332,13 +341,26 @@ class _Client:
         expected=sc._header(b"SA01",sc.PUBLISHED,0,key)+result.digest(self.report["report_sha256"])+profile+fields
         if published!=expected:
             raise ValueError("Private status/receipt evidence mismatch")
-        del payload,record,header,receipt
+        del payload,header,receipt
         actual_profile=native.profile_record(root,key.generation,key.pair)
         if result.digest(actual_profile["sha256"])!=profile or admission.report_summary(root)!=self.report:
             raise ValueError("Independent compiler/profile evidence mismatch")
         self._check_config(root)
+        retained=None
+        if self._reference is not None and key.pair>1:
+            import reference_evidence as ref
+            if len(self._captured)>=MAX_MEASURED:
+                raise ValueError("Reference measured pair limit")
+            # Exact admitted provider output: undo transport RGBA interleave,
+            # not a new inference or a conversion through lower precision.
+            flow=ref.np.frombuffer(record.flow,"<f4").reshape(native.H,native.W,4)
+            flow=flow.transpose(2,0,1).copy(order="C").reshape(1,4,native.H,native.W)
+            mask=ref.np.frombuffer(record.mask,"<f4").reshape(1,1,native.H,native.W)
+            retained=ref.Record(input_key,*ref.fields(flow,mask))
+        del record
         ended=time.monotonic_ns()
         launch._remaining(key.deadline)
+        if retained is not None:self._captured.append(retained)
         self.chain.update(published)
         self.last=key
         self.active=None
@@ -423,13 +445,18 @@ class DiagnosticFailure(RuntimeError):
 
 
 def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,counter_sha,abi,
-                                     measured_pairs=4,compile_timeout=1800,*,level=None):
+                                     measured_pairs=4,compile_timeout=1800,*,level=None,
+                                     reference_path=None,reference_sha256=None):
     """Explicit local synthetic qualification ONLY. No production launch.
 
     No outputs/fields exposed to renderer; no previous-session or caller
     snapshot input, no arbitrary PID, no hardware-attestation mint.
     """
     if level is not None: admission.vaiml_bytes(level)
+    reference_requested=reference_path is not None or reference_sha256 is not None
+    if reference_requested and (level is None or reference_path is None
+            or type(reference_sha256) is not str or not sdk.SHA.fullmatch(reference_sha256)):
+        raise ValueError("Paired reference options require explicit VAIML level")
     manifest=sdk.absolute(str(manifest));model=sdk.absolute(str(model));counter_path=sdk.absolute(str(counter_path))
     if (type(expected_bdf) is not str or not sdk.BDF.fullmatch(expected_bdf)
             or type(counter_sha) is not str or not sdk.SHA.fullmatch(counter_sha)
@@ -439,6 +466,16 @@ def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,c
     admission_deadline=time.monotonic_ns()+(compile_timeout+100)*1_000_000_000
     snapshot=launch._prepare(manifest,expected_bdf,admission_deadline)
     tool=_prepare_counter(counter_path,counter_sha,abi,snapshot,admission_deadline)
+    reference=None
+    if reference_requested:
+        import reference_evidence as ref
+        if sys.byteorder!="little" or (native.H,native.W)!=(ref.H,ref.W):
+            raise ValueError("Fixed little-endian RIFREF01 geometry required")
+        frames=ref.fixed_frames()
+        feeds=[dict(a=frames[i],b=frames[(i+1)%3]) for i in range(3)]
+        reference=ref.load(sdk.absolute(str(reference_path)),reference_sha256,admission.PINNED,feeds)
+        frames=tuple(ref.tensor(frame,3) for frame in frames)
+        del feeds
     _,_,_,pins=snapshot.manifest
     owner=launch._Owner();client=None
     try:
@@ -462,7 +499,8 @@ def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,c
         # Exact one native process/session retained throughout warmup,
         # baseline, measured pairs, after and only then FINISH.
         process,device=_live_native(owner,expected_bdf,snapshot)
-        frames=_synthetic_frames()
+        if reference is None:frames=_synthetic_frames()
+        else:client._reference=reference
         def pair(i):
             return result.PairKey(generation,i,i,i+1,native.W,native.H,100+(i-1)*5,100+i*5,
                                   time.monotonic_ns()+MAX_PAIR_SECONDS*1_000_000_000)
@@ -491,11 +529,22 @@ def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,c
         client.recheck(owner.cache)
         launch._revalidate(manifest,expected_bdf,snapshot,finish_deadline)
         tool.check(snapshot)
+        reference_result={}
+        if reference is not None:
+            if len(client._captured)!=measured_pairs:
+                raise ValueError("Incomplete native reference captures")
+            reference_result["offline_reference"]=ref.compare(reference,client._captured)
+            client._captured.clear()
+            client._reference=None
+            client.recheck(owner.cache)
+            launch._revalidate(manifest,expected_bdf,snapshot,finish_deadline)
+            tool.check(snapshot)
+            launch._remaining(finish_deadline)
         client.close("cancel")
         owner.remove_cache()
         return dict(status="private_native_synthetic_counter_correlation_only",
                     snapshot_sha256=snapshot.digest(),counter_tool_sha256=tool.pin[3],
-                    model_sha256=admission.PINNED,compiler=client.report,**client.profile_config,
+                    model_sha256=admission.PINNED,compiler=client.report,**client.profile_config,**reference_result,
                     warmup_runs=1,measured_runs=measured_pairs,records=client.records,
                     before_report_sha256=before["report_sha256"],after_report_sha256=after["report_sha256"],
                     context_evidence=correlation,hardware_verified=False,npu_only_verified=False,
