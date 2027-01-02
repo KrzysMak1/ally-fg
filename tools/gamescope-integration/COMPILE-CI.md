@@ -264,3 +264,42 @@ binary was installed or run, no generated-frame or viewport-global
 activation, no device or model execution, and no combined overlay build.
 The standard Stage9 local bundle contract stays unchanged; the
 experimental overlays are not accepted as that standard profile.
+
+### Five-profile hosted full build and post-build verification
+
+At ally-fg `58b3aa2a87ffbae744983503498395d897723c37`, the standard build and all four independent
+experimental jobs succeeded. The viewport-sample leg builds its expected
+third shader (719 steps); every other leg links at 718/718.
+
+| Profile | Steps | Hosted run/job (success) | ELF SHA-256 | GNU Build ID |
+|---|---:|---|---|---|
+| Stage9 | 718/718 | [53219653502/164807008555](https://github.com/KrzysMak1/ally-fg/actions/runs/53219653502/job/164807008555) | `2ac7b107accd4b93db0aca3f27521ccf6950c147263948b599faf6bbd2a47707` | `a60acd136a3c045ce939239c766e69bca48bfa03` |
+| DRM passive macro | 718/718 | [53219653432/164807007941](https://github.com/KrzysMak1/ally-fg/actions/runs/53219653432/job/164807007941) | `83879dad05dc6d2cc566c320f1f5becfcf02f733752a10b93faf62f05ea47256` | `ec6a85048385ca398ff0edadaa22cf3d74109127` |
+| Early source owner | 718/718 | [53219653432/164807008108](https://github.com/KrzysMak1/ally-fg/actions/runs/53219653432/job/164807008108) | `86f8e1ad633a4626e1cd04c9ec94e88b3dcb47162bc2f4771e913a38c86cda15` | `7412b69f6e7b2f5b386179aabd1a432ec4e91197` |
+| Viewport sample | 719/719 | [53219653432/164807008224](https://github.com/KrzysMak1/ally-fg/actions/runs/53219653432/job/164807008224) | `c86e4f1920806a7037801cc674a6750d5aa1e08c259cfb3bce2337040f9c67bd` | `0844bb12d6ce7f155678fc6d66e3a3192659e89d` |
+| Viewport metadata | 718/718 | [53219653432/164807008342](https://github.com/KrzysMak1/ally-fg/actions/runs/53219653432/job/164807008342) | `35079eed48e9b50d790c2cc4fcfa09f2546c46a9ce5c27b2ad3db161d59c10f9` | `930b6b9949d51e71fce42a915df7fa36875b1c12` |
+
+Each experimental log records successful post-build source-image and actual
+TU/object verification: DRM 28, early-source-owner 27, viewport-sample
+31 and viewport-metadata-only 27 images. All four verify the five actual
+Gamescope objects (steamcompmgr, commit, wlserver, rendervulkan,
+DRMBackend); the exact verifier requires ELF objects, valid Ninja deps,
+used overlay/generated headers, exact generated compile argv, byte-identical
+shader regeneration and spirv-val. The DRM leg requires exactly one
+`-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT` per selected TU and no early
+macro; the early leg exactly one `-DALLYFG_INSPECT_EARLY_SOURCE` and no DRM
+macro. Both viewport legs require neither macro. Standard Stage9 has its
+normal build/link/hash checks, not the experimental post-build verifier.
+
+All five logs record the same generated DualPyr and RIFE header hashes
+listed above. The viewport-sample verifier additionally records
+`cs_allyfg_viewport_sample.h` SHA-256
+`e4c1732a0beb9dbf59187db109d7b6325f6d7d05f7cb680f6e7e85ab927e5f3e`;
+its corresponding source image in the exact verified manifest is
+`bae52b1e67508aa97bb3b12703272641262826df73269abeebe4f6b5e0ec4bb8`.
+The viewport-sample profile deliberately includes its metadata prerequisite;
+no other experimental overlay combination is qualified. All are compile-only,
+no install, compositor run, real capture/lease, display/DRM events, Steam,
+physical XDNA or model inference, and no generated presentation. Ordinary
+Stage9 remains the default and (among these profiles) the only Stage9
+bundle target.
