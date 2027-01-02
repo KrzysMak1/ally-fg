@@ -35,6 +35,11 @@ for fd in (0,1,2):
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"npu-model-port"))
 import supervisor_control as sc
 import rife_verified_stream as r
+
+# Initialize the neutral fixture dependency before advertising ADMITTED.
+# The first real protocol PAIR still validates all bytes and uses its
+# original deadline; do not charge lazy NumPy import to the fixture run.
+import numpy
 report={"report_sha256":"a"*64,"counts":{"all":1,"NPU":1}}
 profile={"name":"rife_1_1_mock.json","sha256":"b"*64}
 actual_status=sc._status
