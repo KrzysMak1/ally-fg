@@ -25,11 +25,13 @@ def exercise_profile(source, profile, extra, require_ninja=False):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, root / name)
         apply = ["bash", APPLY, profile, root]
-        layout = profile in ("exact-commit-origin", "viewport-logical-overlay")
+        layout = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation")
         if profile == "viewport-logical-overlay":
             # The final patch cannot apply directly to Stage9; it must stack
             # on the independently verified metadata + sample images.
             check(["git", "-C", root, "apply", "--check", HERE / "gamescope-viewport-logical-placement.patch"], False)
+        if profile == "backend-release-observation":
+            check(["git", "-C", root, "apply", "--check", HERE / "gamescope-release-binding-observation.patch"], False)
         steam = root / "src/steamcompmgr.cpp"
         original = steam.read_bytes()
         steam.write_bytes(original + b"\n")
@@ -42,8 +44,10 @@ def exercise_profile(source, profile, extra, require_ninja=False):
         commands = []
         units = ["steamcompmgr.cpp", "wlserver.cpp", "commit.cpp", "rendervulkan.cpp",
                  "Backends/DRMBackend.cpp"]
-        if profile == "viewport-logical-overlay":
+        if profile in ("viewport-logical-overlay", "backend-release-observation"):
             units.append("Backends/WaylandBackend.cpp")
+        if profile == "backend-release-observation":
+            units.append("backend.cpp")
         if layout:
             # Additional target-shaped argv fixture beyond the named units.
             # It is not a compiled or source-qualified object.
@@ -70,25 +74,28 @@ def exercise_profile(source, profile, extra, require_ninja=False):
         for bad in ["-UALLYFG_INSPECT_EARLY_SOURCE", "-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT",
                     "-DALLYFG_INSPECT_EARLY_SOURCE=0", "-UALLYFG_EXACT_COMMIT_ORIGIN",
                     "-DALLYFG_EXACT_COMMIT_ORIGIN=0", "-UALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT",
-                    "-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT=0", "@args"]:
+                    "-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT=0",
+                    "-UALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION", "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION=0",
+                    "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION", "@args"]:
             commands[0]["arguments"].append(bad)
             database.write_text(json.dumps(commands))
             check(verify, False)
             commands[0]["arguments"].pop()
-        if layout:
-            flag = commands[-1]["arguments"].pop(1)
-            database.write_text(json.dumps(commands))
-            check(verify, False)
-            commands[-1]["arguments"].insert(1, flag)
-            commands[-1]["arguments"].append("-U" + flag.removeprefix("-D"))
-            database.write_text(json.dumps(commands))
-            check(verify, False)
-            commands[-1]["arguments"].pop()
-        if extra:
-            flag = commands[0]["arguments"].pop(1)
-            database.write_text(json.dumps(commands))
-            check(verify, False)
-            commands[0]["arguments"].insert(1, flag)
+        # Every required macro independently missing/undefined on a named
+        # or transitive target must fail, including BOTH backend layout flags.
+        targets = [commands[0], commands[-1]] if layout else [commands[0]]
+        for entry in targets:
+            for flag in extra:
+                args = entry["arguments"]
+                index = args.index(flag)
+                args.pop(index)
+                database.write_text(json.dumps(commands))
+                check(verify, False, "wrong " + flag.removeprefix("-D"))
+                args.insert(index, flag)
+                args.append("-U" + flag.removeprefix("-D"))
+                database.write_text(json.dumps(commands))
+                check(verify, False, "wrong " + flag.removeprefix("-D"))
+                args.pop()
         database.write_text(json.dumps(commands))
         check(verify, True)
         if layout:
@@ -118,6 +125,19 @@ def exercise_profile(source, profile, extra, require_ninja=False):
             check(verify, False, "unexpected overlay")
             logical_header.unlink()
             check(verify, True)
+        release_header = root / "src/AllyFG/release_binding_observation.hpp"
+        if profile == "backend-release-observation":
+            for altered in (release_header, root / "src/backend.h", root / "src/AllyFG/exact_commit_origin.hpp"):
+                raw = altered.read_bytes()
+                altered.write_bytes(raw + b"\n")
+                check(verify, False, "backend-release-observation image mismatch")
+                altered.write_bytes(raw)
+            check(verify, True)
+        elif profile == "exact-commit-origin":
+            release_header.write_bytes(b"not part of the ordinary exact-origin profile")
+            check(verify, False, "unexpected overlay")
+            release_header.unlink()
+            check(verify, True)
         steam.write_bytes(original)
         if profile == "drm-passive-macro-only":
             (root / "src/Backends/DRMBackend.cpp").write_text("")
@@ -132,6 +152,7 @@ if __name__ == "__main__":
         ("viewport-logical-overlay", ["-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT"]),
         ("early-source-owner", ["-DALLYFG_INSPECT_EARLY_SOURCE"]),
         ("exact-commit-origin", ["-DALLYFG_EXACT_COMMIT_ORIGIN"]),
+        ("backend-release-observation", ["-DALLYFG_EXACT_COMMIT_ORIGIN", "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION"]),
         ("drm-passive-macro-only", ["-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT"]),
     ]
     args = sys.argv[1:]

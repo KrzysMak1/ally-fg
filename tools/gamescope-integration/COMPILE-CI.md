@@ -174,7 +174,7 @@ The existing unqualified invocation and `--profile stage9` both retain
 exact Stage0–9. The separate public-only
 [experimental overlay compile workflow](../../.github/workflows/gamescope-experimental-compile.yml)
 uses the same pinned upstream source/dependencies, separate no-VR builds,
-no install/launch or artifact upload, fail-fast disabled and six independent
+no install/launch or artifact upload, fail-fast disabled and seven independent
 profiles. Its main-push paths are limited to the exact experimental
 patch/header/profile scripts and workflow, or manual dispatch. Each job starts
 with a fresh Stage9 tree. No experimental profile changes the default build.
@@ -198,7 +198,9 @@ with a fresh Stage9 tree. No experimental profile changes the default build.
   and defines ALLYFG_INSPECT_EARLY_SOURCE via Meson cpp_args. It does not
   grant an image lease or change the owner implementation.
 - `--profile exact-commit-origin` is the separate Stage9 alternative to
-  early-source-owner, never combined with it or another overlay. It checks
+  early-source-owner, never combined with it in any profile. The ordinary
+  exact-origin profile stops at its own overlay; it is also the sole
+  prerequisite for the separate backend-release-observation compile. It checks
   both exact Stage9 commit.h/steamcompmgr.cpp preimages, the exact-origin
   patch SHA-256 `b62e7a620a22b6bc38c8cf5f6e09f8c1585925172d56e95e3e501813af8d3e58`,
   both copied headers and exact postimages. Meson's built-in cpp_args
@@ -221,17 +223,32 @@ with a fresh Stage9 tree. No experimental profile changes the default build.
   and actual Ninja dependencies of every layout consumer, and regenerates
   the same three shaders. It is an inactive private Stage4 tile alternative,
   not stock rendering or a production launch option.
+- `--profile backend-release-observation` applies only the exact Stage9 →
+  exact-commit-origin → release-binding observation chain. It checks the
+  exact-origin intermediate plus the release patch SHA-256
+  `0156c47c6fcf4e50988b824b6e713b7f81d6b814328dcb5d8fd4e17362a4d759`
+  and runs the strict pinned lifetime-fragment fixture on the already
+  prepared intermediate source. Meson's built-in `cpp_args` requires both
+  `ALLYFG_EXACT_COMMIT_ORIGIN` and `ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION`
+  exactly once across all Gamescope C++ target commands, checks seven
+  named TUs and actual Ninja dependencies of both `commit.h` and
+  `backend.h` layout consumers, and regenerates the same two Stage9
+  shaders. This is observation-only; even a matching binding remains
+  `ReleaseTimelineIsolationUnproven`. See [the HOLD rationale](RELEASE-BINDING-OBSERVATION-HOLD.md).
+  No actual full compile of this new profile is asserted here.
 
-The reviewed SHA-256 manifest covers the Stage9 integration files and
-profile-specific changes. Re-review those hashes on any source revision.
-Run `python3 test_compile_profiles.py /path/to/stage9` to exercise all six
+The reviewed SHA-256 manifest covers the Stage9 integration files, the
+unchanged pinned backend header/implementation and profile-specific
+changes. Re-review those hashes on any source revision.
+Run `python3 test_compile_profiles.py /path/to/stage9` to exercise all seven
 source overlays and negative compiler database fixtures. Each CI leg runs
-only its own fixture. Where Ninja is available, the exact-origin fixture
+only its own fixture. Where Ninja is available, each layout fixture
 also enumerates a real (intentionally unbuildable) Ninja target graph,
 removes the extra C++ TU only from its compiler database and requires the
 specific layout target-set mismatch before any ELF check. If local Ninja
 is unavailable that graph-specific test explicitly skips; source/argv
-checks remain. These fixtures cannot count as a successful build.
+checks remain. Hosted runs pass `--require-ninja` and must execute it; no
+silent skip is accepted. These fixtures cannot count as a successful build.
 
 Before and after the real Meson build the verifier checks the actual
 steamcompmgr, commit, wlserver, rendervulkan and DRMBackend C++ commands

@@ -38,21 +38,24 @@ commands = json.loads((build / "compile_commands.json").read_text())
 require(isinstance(commands, list), "invalid compiler database")
 units = ["steamcompmgr.cpp", "commit.cpp", "wlserver.cpp", "rendervulkan.cpp",
          "Backends/DRMBackend.cpp"]
-layout_profile = profile in ("exact-commit-origin", "viewport-logical-overlay")
+layout_profile = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation")
 layout_label = "exact commit" if profile == "exact-commit-origin" else profile
-if profile == "viewport-logical-overlay":
+if profile in ("viewport-logical-overlay", "backend-release-observation"):
     units.append("Backends/WaylandBackend.cpp")
+if profile == "backend-release-observation":
+    units.append("backend.cpp")
 wanted = {source / "src" / name: name for name in units}
-switches = {"ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT": "drm-passive-macro-only",
-            "ALLYFG_INSPECT_EARLY_SOURCE": "early-source-owner",
-            "ALLYFG_EXACT_COMMIT_ORIGIN": "exact-commit-origin",
-            "ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT": "viewport-logical-overlay"}
+switches = {"ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT": ("drm-passive-macro-only",),
+            "ALLYFG_INSPECT_EARLY_SOURCE": ("early-source-owner",),
+            "ALLYFG_EXACT_COMMIT_ORIGIN": ("exact-commit-origin", "backend-release-observation"),
+            "ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT": ("viewport-logical-overlay",),
+            "ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION": ("backend-release-observation",)}
 objects = {}
 all_cpp = {}
 for entry in commands:
     directory = Path(entry["directory"]).resolve()
     path = (directory / entry["file"]).resolve()
-    # These profiles change commit_t or FrameInfo_t layout. Inspect every
+    # These profiles change commit_t, FrameInfo_t or backend FB layout. Inspect every
     # real Gamescope C++ target, including transitive header consumers.
     layout_cpp = layout_profile and path.suffix in (".cpp", ".cc", ".cxx", ".C") and (
         path.is_relative_to(source / "src") or path.is_relative_to(build / "src"))
@@ -70,8 +73,8 @@ for entry in commands:
     if obj.parent != build / "src/gamescope.p" and path not in wanted:
         continue
     require(directory == build, f"wrong build directory {name}")
-    for macro, owner in switches.items():
-        require([a for a in argv if macro in a] == (["-D"+macro] if profile == owner else []),
+    for macro, owners in switches.items():
+        require([a for a in argv if macro in a] == (["-D"+macro] if profile in owners else []),
                 f"wrong {macro} for {name}")
     if layout_cpp:
         require(obj not in all_cpp, f"duplicate Gamescope layout object {name}")
@@ -118,28 +121,41 @@ for name, obj in objects.items():
     deps[name] = object_deps(obj, source / "src" / name)
 
 if layout_profile:
-    if profile == "exact-commit-origin":
-        layout_header = source / "src/commit.h"
+    layouts = []
+    if profile in ("exact-commit-origin", "backend-release-observation"):
         required_headers = {source / "src/AllyFG/exact_commit_origin.hpp",
                             source / "src/AllyFG/early_source_owner.hpp"}
-        direct = {source / "src" / name for name in ("commit.cpp", "steamcompmgr.cpp", "wlserver.cpp")}
-    else:
-        layout_header = source / "src/rendervulkan.hpp"
-        required_headers = {source / "src/AllyFG/viewport_logical_placement.hpp",
-                            source / "src/AllyFG/viewport_logical_tile.hpp"}
+        if profile == "backend-release-observation":
+            required_headers.add(source / "src/AllyFG/release_binding_observation.hpp")
+        layouts.append((source / "src/commit.h", required_headers,
+                        {source / "src" / name for name in ("commit.cpp", "steamcompmgr.cpp", "wlserver.cpp")}))
+    if profile == "viewport-logical-overlay":
         # wlserver.cpp includes steamcompmgr.hpp, which includes rendervulkan.hpp.
         # All six actual named source dependencies must include the same layout.
-        direct = set(wanted)
-    consumers = set()
+        layouts.append((source / "src/rendervulkan.hpp",
+                        {source / "src/AllyFG/viewport_logical_placement.hpp",
+                         source / "src/AllyFG/viewport_logical_tile.hpp"}, set(wanted)))
+    if profile == "backend-release-observation":
+        # CBaseBackendFb vtable/member layout AND exact commit origin layout
+        # change. Verify every transitive consumer of each independently.
+        layouts.append((source / "src/backend.h",
+                        {source / "src/AllyFG/release_binding_observation.hpp"}, set(wanted)))
     known = {obj: deps[name] for name, obj in objects.items()}
-    for obj, path in all_cpp.items():
-        files = known[obj] if obj in known else object_deps(obj, path)
-        if layout_header in files:
-            require(required_headers.issubset(files), f"inconsistent {'commit' if profile == 'exact-commit-origin' else profile} layout dependencies {path}")
-            consumers.add(path)
-    require(direct.issubset(consumers), "missing direct commit.h layout consumer" if profile == "exact-commit-origin"
-            else f"missing required {layout_header.name} layout consumer")
-    print(f"Verified {layout_label} layout Ninja dependencies on {len(consumers)} consumers")
+    all_deps = {obj: known[obj] if obj in known else object_deps(obj, path)
+                for obj, path in all_cpp.items()}
+    for layout_header, required_headers, direct in layouts:
+        consumers = set()
+        for obj, path in all_cpp.items():
+            if layout_header in all_deps[obj]:
+                require(required_headers.issubset(all_deps[obj]),
+                        f"inconsistent {'commit' if profile == 'exact-commit-origin' else profile} layout dependencies {path}: {layout_header.name}")
+                consumers.add(path)
+        require(direct.issubset(consumers), "missing direct commit.h layout consumer" if profile == "exact-commit-origin"
+                else f"missing required {layout_header.name} layout consumer")
+        if profile == "backend-release-observation":
+            print(f"Verified {layout_label} {layout_header.name} Ninja dependencies on {len(consumers)} consumers")
+        else:
+            print(f"Verified {layout_label} layout Ninja dependencies on {len(consumers)} consumers")
 
 for name in images[profile]:
     if name.endswith(".hpp") and name.startswith("src/AllyFG/"):

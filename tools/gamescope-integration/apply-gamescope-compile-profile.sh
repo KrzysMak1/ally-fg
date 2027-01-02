@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Source-only experimental profile overlay, AFTER exact Stage0-9.
 set -euo pipefail
-[[ $# == 2 || ( $# == 3 && $1 == viewport-logical-overlay && $3 == --verify-logical-fragments ) ]] || {
+[[ $# == 2 || ( $# == 3 && ( ( $1 == viewport-logical-overlay && $3 == --verify-logical-fragments ) ||
+    ( $1 == backend-release-observation && $3 == --verify-release-fragments ) ) ) ]] || {
     echo 'HOLD: profile and Stage9 source tree required' >&2; exit 2;
 }
 profile=$1
@@ -26,6 +27,11 @@ case "$profile" in
         headers=(early_source_owner.hpp)
         # Reviewed context-free hunk, exact Stage9 preimage required.
         flags=(--unidiff-zero)
+        ;;
+    backend-release-observation)
+        patch=gamescope-release-binding-observation.patch
+        digest=0156c47c6fcf4e50988b824b6e713b7f81d6b814328dcb5d8fd4e17362a4d759
+        headers=(release_binding_observation.hpp)
         ;;
     viewport-logical-overlay)
         patch=gamescope-viewport-logical-placement.patch
@@ -61,6 +67,13 @@ elif [[ $profile == viewport-logical-overlay ]]; then
         python3 -B "$integration/verify_viewport_duplicate_source.py" "$source_tree"
         python3 -B "$integration/verify_viewport_logical_placement_source.py" "$source_tree"
         python3 -B "$integration/verify_viewport_logical_overlay.py" "$source_tree"
+    fi
+elif [[ $profile == backend-release-observation ]]; then
+    # Only the independent exact-origin profile can precede this observer.
+    bash "$integration/apply-gamescope-compile-profile.sh" exact-commit-origin "$source_tree"
+    verify_images exact-commit-origin
+    if [[ $# == 3 ]]; then
+        python3 -B "$integration/verify_release_binding_observation.py" "$source_tree"
     fi
 fi
 git -C "$source_tree" apply "${flags[@]}" --check "$integration/$patch"

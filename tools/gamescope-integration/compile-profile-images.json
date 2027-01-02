@@ -16,6 +16,8 @@
     "src/AllyFG/stock_snapshot.hpp": "64ed84fa5d85a1e69761358d7e08607953b126d45095459398cbd590a53fa37a",
     "src/Backends/DRMBackend.cpp": "fb23edf3ec8ab1faaa96dfd0d8285964d7ca53024a050b8fe3f462674493d845",
     "src/Backends/WaylandBackend.cpp": "d065af0a95699a5c0332ca73a7bb1b7ee97a69ba439b283a0be5282ce39e0460",
+    "src/backend.cpp": "f206b5094488dd02ed31eb05117fd8cb1dc28c95e521aa0cabddafd35a3ae7b1",
+    "src/backend.h": "68703b8a25d6889f0ea2875a6d7854a920837cf5c06132073145c87b4f95910a",
     "src/commit.cpp": "3019998670338046078e9a6b63aae313270b208193941f45bf0f32758ee1f26c",
     "src/commit.h": "3836685e000d4cddab75d65058ab5fed72c7670906e61126a811cd685def9e0d",
     "src/meson.build": "cb8e2af9d7b5ffe172d09cf2c5ed6cdd8a8e754f9f4ebebaee8a3f9bd157f19e",
@@ -83,5 +85,14 @@
     "src/steamcompmgr.cpp": "551aaa510a79d6dd5950c67d7816108ff495ca6e898e4c21f4e3c2c046a2524b",
     "src/wlserver.cpp": "90f69d4090578d9d804e87db6810ba41c2269ad2dcbc1669c4c976ba866710d0",
     "src/wlserver.hpp": "67f8d613357b64545d257c20001369ef7cc84505c9ec0d8cff4f76cb19a22a39"
+  },
+  "backend-release-observation": {
+    "src/AllyFG/early_source_owner.hpp": "395836698e4ae34a27f22e1ea4d1dbfc4309bc52c82e0bb707f25f480b216802",
+    "src/AllyFG/exact_commit_origin.hpp": "a42ff8b14eabe8d4fa81bf8102ba1711544aff3d70e11434318a1d09d4eeb4cf",
+    "src/AllyFG/release_binding_observation.hpp": "5be84913db4e9ee97bc21c588861f23340f3fd214e4a4e027b21eb8aa4ebc891",
+    "src/backend.cpp": "83c8d5bc7f5a4c5a8b701fa9cb35e1365b9b72af91c311a9be45ec665a6ab187",
+    "src/backend.h": "4bf8536b73ae4863fc44f98e8d2bc6baaf5da2596d90cb993cdedfa370bc2c3c",
+    "src/commit.h": "5d7d9f8166a00aa4621232ef9b6089a3329852786a8110b3c5d63d5e92953630",
+    "src/steamcompmgr.cpp": "2873648ee6f073bd746b5a1c84122515a4a0fd15668a28765b574a658e2c18d7"
   }
 }
