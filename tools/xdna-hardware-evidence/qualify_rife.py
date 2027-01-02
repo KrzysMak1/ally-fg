@@ -83,7 +83,8 @@ def pairs(midpoint, count):
     return [dict(a=frames[i % 3], b=frames[(i + 1) % 3]) for i in range(count + 1)]
 
 
-def qualify(midpoint, model, root, bdf, abi, count, *, vaiml_level=None):
+def qualify(midpoint, model, root, bdf, abi, count, *, vaiml_level=None,
+            reference_path=None, reference_sha256=None):
     """Retain one session between both physical counter snapshots."""
     if type(count) is not int or not 1 <= count <= MAX_PAIRS:
         raise Blocked("HOLD: pair count outside 1..32")
@@ -91,7 +92,21 @@ def qualify(midpoint, model, root, bdf, abi, count, *, vaiml_level=None):
     session = None
     profile_ended = False
     try:
-        feeds = pairs(midpoint, count)
+        reference = None
+        if reference_path is not None or reference_sha256 is not None:
+            phase = "offline reference identity"
+            if vaiml_level is None or reference_path is None or reference_sha256 is None:
+                raise ValueError("paired reference options require explicit VAIML level")
+            import reference_evidence as ref
+            # Only actual admitted synthetic input digests are accepted. For
+            # count=1 construct the third fixed reference pair but do not Run it.
+            feeds = pairs(midpoint, max(count,2))
+            reference = ref.load(reference_path,reference_sha256,PINNED_MODEL,feeds[:3])
+            feeds = feeds[:count+1]
+            input_keys = [ref.input_key(feed) for feed in feeds]
+            captured = []
+        else:
+            feeds = pairs(midpoint, count)
         phase = "pinned model and exclusive VitisAI compiler admission"
         if vaiml_level is None:
             session = midpoint.admit(model, root)
@@ -110,8 +125,12 @@ def qualify(midpoint, model, root, bdf, abi, count, *, vaiml_level=None):
         # Admission validates the pinned graph, signed local provenance is
         # not inferred, checks deviceStat all=NPU, and disables CPU fallback.
         phase = "warmup"
+        if reference is not None and ref.input_key(feeds[0]) != input_keys[0]:
+            raise ValueError("warmup input changed")
         flow, mask = session.run(["flow", "mask"], feeds[0])
         midpoint.validate(flow, mask)
+        if reference is not None and ref.input_key(feeds[0]) != input_keys[0]:
+            raise ValueError("warmup input changed")
         verify_config()
         phase = "baseline XDNA context snapshot"
         before = evidence.collect(bdf, os.getpid(), abi)
@@ -123,13 +142,20 @@ def qualify(midpoint, model, root, bdf, abi, count, *, vaiml_level=None):
         phase = "measured NPU midpoint workload"
         timings = []
         start = time.monotonic_ns()
-        for feed in feeds[1:]:
+        for index,feed in enumerate(feeds[1:],1):
             verify_config()
+            if reference is not None and ref.input_key(feed) != input_keys[index]:
+                raise ValueError("measured input changed")
             run_start = time.monotonic_ns()
             flow, mask = session.run(["flow", "mask"], feed)
             run_end = time.monotonic_ns()
             midpoint.validate(flow, mask)
             verify_config()
+            if reference is not None:
+                snapshot = ref.capture(feed,flow,mask)
+                if snapshot.key != input_keys[index]:
+                    raise ValueError("measured input changed")
+                captured.append(snapshot)
             if run_end <= run_start:
                 raise ValueError("invalid inference duration")
             timings.append(run_end - run_start)
@@ -151,6 +177,11 @@ def qualify(midpoint, model, root, bdf, abi, count, *, vaiml_level=None):
         if compiler_evidence(midpoint, root) != admission:
             raise ValueError("compiler evidence changed during workload")
         verify_config()
+        if reference is not None:
+            # Only after all measured XDNA counter, compiler and per-run
+            # provider gates. CPU arithmetic on immutable fields, no model.
+            phase = "offline reference numerical comparison"
+            requested["offline_reference"] = ref.compare(reference,captured)
         return dict(status="correlated_rife_xdna_activity", model_sha256=PINNED_MODEL, **requested,
                     input_kind="deterministic_synthetic_rgb", warmup_runs=1,
                     measured_runs=count, compiler=admission, profile=profiling,
@@ -185,11 +216,17 @@ def main():
                         help="selector advertised by installed xrt-smi examine --help")
     parser.add_argument("--pairs", type=int, default=16)
     parser.add_argument("--vaiml-level", type=int, choices=(1,2,3))
+    parser.add_argument("--fp32-reference", type=Path, help="trusted local RIFREF01 numeric reference")
+    parser.add_argument("--fp32-reference-sha256", help="independently obtained exact reference SHA256")
     parser.add_argument("--output", type=Path, required=True, help="new local summary file")
     args = parser.parse_args()
     try:
         if not 1 <= args.pairs <= MAX_PAIRS:
             raise Blocked("HOLD: pair count outside 1..32")
+        if (args.fp32_reference is not None or args.fp32_reference_sha256 is not None) and (
+                args.vaiml_level is None or args.fp32_reference is None or
+                not re.fullmatch(r"[0-9a-f]{64}",args.fp32_reference_sha256 or "")):
+            raise Blocked("HOLD: paired reference options and explicit VAIML level required")
         if args.output.exists() or args.output.is_symlink():
             raise Blocked("HOLD: new output path required")
         # No vendor import or model read in the absence of the real device.
@@ -199,7 +236,8 @@ def main():
         midpoint = load_midpoint()
         with tempfile.TemporaryDirectory(prefix="ally-rife-xdna-") as work:
             result = qualify(midpoint, args.model, Path(work).resolve(),
-                             args.bdf, args.abi, args.pairs, vaiml_level=args.vaiml_level)
+                             args.bdf, args.abi, args.pairs, vaiml_level=args.vaiml_level,
+                             reference_path=args.fp32_reference, reference_sha256=args.fp32_reference_sha256)
             if args.vaiml_level is not None:
                 from native_rife_admit import profile_result
                 if any(result.get(k)!=v for k,v in profile_result(Path(work),args.vaiml_level).items()):
@@ -208,10 +246,15 @@ def main():
                     raise Blocked("HOLD: compiler evidence changed during teardown")
         if result["context_evidence"]["device"] != device:
             raise Blocked("HOLD: selected XDNA identity changed")
-        fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
-        with os.fdopen(fd, "w") as out:
-            json.dump(result, out, indent=2)
-            out.write("\n")
+        if args.fp32_reference is not None:
+            # Reuse the established complete, private, no-replace publisher.
+            from compare_vaiml_levels import publish
+            publish(args.output,result)
+        else:
+            fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w") as out:
+                json.dump(result, out, indent=2)
+                out.write("\n")
         print("Saved RIFE XDNA correlation summary. Not hardware attestation or live qualification.")
     except Blocked as error:
         print(error, file=sys.stderr)
