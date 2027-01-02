@@ -1,4 +1,5 @@
-// Synthetic CPU Vulkan test only. stdout is one packed tile for poison-pair comparison.
+// Synthetic CPU Vulkan test only. An optional output path keeps packed tile bytes
+// independent of Vulkan layer diagnostics on stdout; the legacy stdout CLI remains.
 #ifdef ALLYFG_TEST_LOGICAL_TILE
 #include "viewport_logical_tile_fixture.hpp"
 #else
@@ -7,6 +8,7 @@
 #include <vulkan/vulkan.h>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -15,7 +17,7 @@ using namespace sample_fixture;
 #define OK(x) assert((x)==VK_SUCCESS)
 #define INIT(t,n,s) t n{};n.sType=s
 struct Buffer{VkBuffer buffer{};VkDeviceMemory memory{};void* map=nullptr;};
-int main(int argc,char** argv){assert(argc==3);bool bgra=true;
+int main(int argc,char** argv){assert(argc==3||argc==4);bool bgra=true;
 #ifdef ALLYFG_TEST_LOGICAL_TILE
  auto f=logical_tile_fixture(); unsigned k=std::atoi(argv[2]);assert(k<N);
 #else
@@ -46,6 +48,16 @@ int main(int argc,char** argv){assert(argc==3);bool bgra=true;
  for(int c=0;c<4;c++)worst=std::max(worst,std::abs(int(result[4*(y*384+x)+c])-int(std::round(ref[c==0?2:c==2?0:c]*255))));
  }
  fprintf(stderr,"case %u error %d\n",k,worst);assert(worst<=1);
- assert(fwrite(result,1,outbytes,stdout)==outbytes);
+ FILE* tile=argc==4?std::fopen(argv[3],"wb"):stdout;
+ bool tile_ok=false;
+ if (!tile) { std::perror("tile output open"); }
+ else {
+  const bool wrote=std::fwrite(result,1,outbytes,tile)==outbytes;
+  const bool flushed=std::fflush(tile)==0;
+  const bool closed=argc==3||std::fclose(tile)==0;
+  tile_ok=wrote&&flushed&&closed;
+  if (!tile_ok) std::fprintf(stderr,"case %u tile output failed (write=%d flush=%d close=%d)\n",k,wrote,flushed,closed);
+ }
  vkDestroyFence(device,fence,nullptr);vkDestroyCommandPool(device,cmdpool,nullptr);vkDestroyDescriptorPool(device,pool,nullptr);vkDestroyPipeline(device,pipeline,nullptr);vkDestroyShaderModule(device,shader,nullptr);vkDestroyPipelineLayout(device,layout,nullptr);vkDestroyDescriptorSetLayout(device,setlayout,nullptr);vkDestroySampler(device,sampler,nullptr);vkDestroyImageView(device,view,nullptr);vkDestroyImage(device,image,nullptr);vkFreeMemory(device,image_memory,nullptr);for(auto b:{in,out,staging}){vkUnmapMemory(device,b.memory);vkDestroyBuffer(device,b.buffer,nullptr);vkFreeMemory(device,b.memory,nullptr);}vkDestroyDevice(device,nullptr);vkDestroyInstance(instance,nullptr);
+ return tile_ok?0:1;
 }

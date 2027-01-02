@@ -237,9 +237,22 @@ jobs:
           for i in {0..15}; do
             tile="$tile_src/$((i%2)).tile"
             log="$tile_src/$i.log"
-            timeout 12 "$tile_src/test-vk" "$tile_src/tile.spv" "$i" > "$tile" 2> "$log" || { cat "$log"; exit 1; }
-            test "$(wc -c < "$tile")" -eq 393216
-            cat "$log"
+            rm -f -- "$tile"
+            # Vulkan layers can write diagnostics to stdout. Never mix them
+            # with binary tile bytes; inspect both streams even on failure.
+            if timeout 12 "$tile_src/test-vk" "$tile_src/tile.spv" "$i" "$tile" > "$log" 2>&1; then
+              cat "$log"
+            else
+              rc=$?
+              cat "$log"
+              echo "Logical tile case $i failed (exit $rc)" >&2
+              exit "$rc"
+            fi
+            bytes=$(wc -c < "$tile") || { echo "Logical tile case $i missing output: $tile" >&2; exit 1; }
+            if [[ "$bytes" -ne 393216 ]]; then
+              echo "Logical tile case $i has $bytes bytes; expected 393216" >&2
+              exit 1
+            fi
             if grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$log"; then
               exit 1
             else
