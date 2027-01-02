@@ -362,7 +362,7 @@ def setup_descriptors(challenge):
         yield auth, rd, wr, writer.close
 
 
-def qualify(xwayland, weston):
+def qualify(xwayland, weston, *, xres_windows=False):
     require(os.getuid() != 0 and os.getuid() == os.geteuid() and os.getgid() == os.getegid(),
             "normal disposable user required")
     xwayland, weston = pinned_executable(xwayland), pinned_executable(weston)
@@ -419,6 +419,11 @@ def qualify(xwayland, weston):
                             compositor.live()
                         require(outcomes == [SetupOutcome.SUCCESS, SetupOutcome.FAILED, SetupOutcome.FAILED],
                                 "stock Xwayland authentication qualification failed")
+                        if xres_windows:
+                            from xres_window_probe import run_probe
+                            run_probe(Child, server, path, auth, work, env)
+                            listener_inventory(server, path, inode)
+                            compositor.live()
     print("PASS: private stock Xwayland Setup and listener snapshots; no game/source authority", flush=True)
 
 
@@ -427,12 +432,13 @@ def main():
     parser.add_argument("--xwayland", required=True)
     parser.add_argument("--weston", required=True)
     parser.add_argument("--disposable-hosted-only", action="store_true", required=True)
+    parser.add_argument("--verify-xres-windows", action="store_true")
     args = parser.parse_args()
     # Fixed single-thread fixture owns its direct children and no other
     # reaper; reset any inherited SIGCHLD disposition/NOCLDWAIT on entry.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     try:
-        qualify(args.xwayland, args.weston)
+        qualify(args.xwayland, args.weston, xres_windows=args.verify_xres_windows)
     except Hold as exc:
         print(f"HOLD: {exc}", file=sys.stderr)
         return 1

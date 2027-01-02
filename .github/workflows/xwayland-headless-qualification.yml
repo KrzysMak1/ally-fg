@@ -8,6 +8,8 @@ on:
       - ".github/workflows/xwayland-headless-qualification.yml"
       - "tools/steam-launch-owner/xserver-private/headless_runtime.py"
       - "tools/steam-launch-owner/xserver-private/test_headless_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/xres_window_probe.py"
+      - "tools/steam-launch-owner/xserver-private/test_xres_window_probe.py"
       - "tools/steam-launch-owner/xserver-private/xtrans_reopen_probe.py"
       - "tools/steam-launch-owner/xserver-private/version_capture.py"
       - "tools/steam-launch-owner/xserver-private/test_version_capture.py"
@@ -138,4 +140,21 @@ jobs:
           timeout 45s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
             python3 -B "$fixture/xserver-private/headless_runtime.py" \
             --disposable-hosted-only \
+            --xwayland "$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland" --weston /usr/bin/weston
+      - name: Verify actual private stock two-window XRes identity (no title authority)
+        run: |
+          set -euo pipefail
+          fixture="$ALLY_XWL_BUILD/fixture"
+          cp tools/steam-launch-owner/xserver-private/{xres_window_probe.py,test_xres_window_probe.py} \
+            "$fixture/xserver-private/"
+          runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            python3 -B - "$fixture/xserver-private" <<'PY_XRES_TEST'
+          import sys, unittest
+          result = unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_xres_window_probe.py'))
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 3 and not result.skipped else 1)
+          PY_XRES_TEST
+          timeout 60s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            python3 -B "$fixture/xserver-private/headless_runtime.py" \
+            --disposable-hosted-only --verify-xres-windows \
             --xwayland "$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland" --weston /usr/bin/weston
