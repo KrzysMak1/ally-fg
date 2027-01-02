@@ -1,0 +1,128 @@
+diff --git a/src/AllyFG/composite_gpu_pair_lease.hpp b/src/AllyFG/composite_gpu_pair_lease.hpp
+index 5354cbe..671fea4 100644
+--- a/src/AllyFG/composite_gpu_pair_lease.hpp
++++ b/src/AllyFG/composite_gpu_pair_lease.hpp
+@@ -1,4 +1,9 @@
+ #pragma once
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_WORKER_PENDING
++#if !defined(ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY) || !defined(ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED) || !defined(ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE)
++#error composite worker-pending lease requires all prior overlays
++#endif
++#endif
+ #include "composite_reduced_pair.hpp"
+ #include <array>
+ #include <atomic>
+@@ -22,6 +27,17 @@ struct CompositeLeaseView {
+     std::span<const uint8_t> a,b; // callback scope ONLY, no native pointer
+ };
+ struct CompositeLeaseRetired { CompositeLeaseToken token;bool accepted=false; };
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_WORKER_PENDING
++// Detached local diagnostic outcomes only. No worker/renderer code attached.
++// Uncertain admission must retain both GPU slots until definite cleanup.
++enum class CompositeWorkerStart:uint8_t {NotStarted,Started,Uncertain};
++enum class CompositeWorkerDisposition:uint8_t {NotClaimed,NotStarted,Pending,RevokedPending};
++enum class CompositeWorkerCleanup:uint8_t {Uncertain,ConfirmedNoFurtherUse};
++struct CompositeWorkerTerminal {
++    CompositeLeaseToken token{};
++    CompositeWorkerCleanup cleanup=CompositeWorkerCleanup::Uncertain;
++};
++#endif
+ inline uint64_t composite_lease_now() noexcept {
+     timespec t{};
+     if(clock_gettime(CLOCK_MONOTONIC,&t)||t.tv_sec<0||t.tv_nsec<0||t.tv_nsec>=1000000000||
+@@ -32,7 +48,12 @@ inline uint64_t composite_lease_now() noexcept {
+ // connected. Owner must keep this object alive until all callers join;
+ // callback must never retain spans or call owner methods. Owner never waits.
+ class CompositeGpuPairLease final {
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_WORKER_PENDING
++    enum class Phase:uint64_t {Idle,Staged,Offered,Borrowed,RevokedBorrowed,Accepted,Rejected,Revoked,
++        AsyncBorrowed,AsyncRevokedBorrowed,WorkerPending,WorkerRevoked,TerminalChecking,TerminalRevoked};
++#else
+     enum class Phase:uint64_t {Idle,Staged,Offered,Borrowed,RevokedBorrowed,Accepted,Rejected,Revoked};
++#endif
+     static constexpr uint64_t mask=15,max_serial=UINT64_MAX>>4;
+     static constexpr uint64_t packed(uint64_t serial,Phase p)noexcept{return (serial<<4)|uint64_t(p);}
+     static constexpr Phase phase(uint64_t state)noexcept{return Phase(state&mask);}
+@@ -96,6 +117,69 @@ public:
+         }
+         return accepted; // tentative; owner rechecks current/deadline before retire
+     }
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_WORKER_PENDING
++    // Separate neutral future-worker path. The admission callback borrows
++    // reduced spans only, and must finish copying them before return.
++    // Started (or ambiguous) means the asynchronous job may still exist:
++    // revocation/expiry during the callback MUST NOT release either GPU slot.
++    // Caller must deliver exactly one definite cleanup acknowledgment after
++    // this invocation returned; no model/receipt/renderer authority here.
++    template<class Clock,class Callback>
++    CompositeWorkerDisposition claim_worker(CompositeLeaseToken expected,Clock clock,Callback callback) noexcept {
++        static_assert(std::is_nothrow_invocable_r_v<uint64_t,Clock>);
++        static_assert(std::is_nothrow_invocable_r_v<CompositeWorkerStart,Callback,CompositeLeaseView>);
++        if(!expected.serial||expected.serial>max_serial)return CompositeWorkerDisposition::NotClaimed;
++        auto s=packed(expected.serial,Phase::Offered);
++        if(!state_.compare_exchange_strong(s,packed(expected.serial,Phase::AsyncBorrowed),std::memory_order_acq_rel))
++            return CompositeWorkerDisposition::NotClaimed;
++        const auto before=clock();
++        CompositeWorkerStart started=CompositeWorkerStart::NotStarted;
++        bool fresh_after=false;
++        if(expected==token_&&fresh(before)){
++            started=callback(CompositeLeaseView{token_,banks_[0],banks_[1]});
++            const auto after=clock();fresh_after=after>=before&&fresh(after);
++        }
++        // Unknown/uncertain result is deliberately not equivalent to no job.
++        const bool outstanding=started!=CompositeWorkerStart::NotStarted;
++        const auto target=outstanding?(started==CompositeWorkerStart::Started&&fresh_after?Phase::WorkerPending:Phase::WorkerRevoked):Phase::Rejected;
++        s=packed(expected.serial,Phase::AsyncBorrowed);
++        if(state_.compare_exchange_strong(s,packed(expected.serial,target),std::memory_order_acq_rel))
++            return target==Phase::WorkerPending?CompositeWorkerDisposition::Pending:
++                target==Phase::WorkerRevoked?CompositeWorkerDisposition::RevokedPending:CompositeWorkerDisposition::NotStarted;
++        // The only legal owner race is revocation of this exact borrow.
++        // Another thread cannot reclaim either phase while callback lives.
++        if(s==packed(expected.serial,Phase::AsyncRevokedBorrowed)){
++            state_.store(packed(expected.serial,outstanding?Phase::WorkerRevoked:Phase::Revoked),std::memory_order_release);
++            return outstanding?CompositeWorkerDisposition::RevokedPending:CompositeWorkerDisposition::NotStarted;
++        }
++        // Unexpected state never claims success or releases a resource.
++        return CompositeWorkerDisposition::NotClaimed;
++    }
++    // A definite terminal cleanup from a future trusted worker owner is
++    // required even for revoked/expired jobs. Exact packed serial CAS pins
++    // token while checking the full identity (including generation/domain).
++    // No acceptance/presentation grant: even clean success retires as discard.
++    bool acknowledge_worker_terminal(CompositeWorkerTerminal ack) noexcept {
++        const auto expected=ack.token;
++        if(ack.cleanup!=CompositeWorkerCleanup::ConfirmedNoFurtherUse||!expected.serial||expected.serial>max_serial)return false;
++        auto s=state_.load(std::memory_order_acquire);
++        for(;;){
++            if(serial(s)!=expected.serial||(phase(s)!=Phase::WorkerPending&&phase(s)!=Phase::WorkerRevoked))return false;
++            const auto checking=phase(s)==Phase::WorkerPending?Phase::TerminalChecking:Phase::TerminalRevoked;
++            if(state_.compare_exchange_strong(s,packed(expected.serial,checking),std::memory_order_acq_rel))break;
++        }
++        const bool matches=expected==token_;
++        s=state_.load(std::memory_order_acquire);
++        for(;;){
++            if(serial(s)!=expected.serial||(phase(s)!=Phase::TerminalChecking&&phase(s)!=Phase::TerminalRevoked))return false;
++            // Wrong token keeps the actual job pending; revocation is never undone.
++            const auto revoked=phase(s)==Phase::TerminalRevoked;
++            const auto target=matches?(revoked?Phase::Revoked:Phase::Rejected):
++                                      (revoked?Phase::WorkerRevoked:Phase::WorkerPending);
++            if(state_.compare_exchange_strong(s,packed(expected.serial,target),std::memory_order_acq_rel))return matches;
++        }
++    }
++#endif
+     // Owner only. Borrowed slots cannot be retired until callback returned.
+     void revoke() noexcept {
+         auto s=state_.load(std::memory_order_acquire);
+@@ -104,6 +188,12 @@ public:
+             switch(phase(s)){
+                 case Phase::Idle:case Phase::Rejected:case Phase::Revoked:case Phase::RevokedBorrowed:return;
+                 case Phase::Borrowed:next=Phase::RevokedBorrowed;break;
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_WORKER_PENDING
++                case Phase::AsyncRevokedBorrowed:case Phase::WorkerRevoked:case Phase::TerminalRevoked:return;
++                case Phase::AsyncBorrowed:next=Phase::AsyncRevokedBorrowed;break;
++                case Phase::WorkerPending:next=Phase::WorkerRevoked;break;
++                case Phase::TerminalChecking:next=Phase::TerminalRevoked;break;
++#endif
+                 default:next=Phase::Revoked;break;
+             }
+             if(state_.compare_exchange_strong(s,packed(serial(s),next),std::memory_order_acq_rel))return;
