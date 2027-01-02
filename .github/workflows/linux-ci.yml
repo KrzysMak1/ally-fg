@@ -264,7 +264,7 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('.'))
           raise SystemExit(0 if result.wasSuccessful() and not result.skipped else 1)
           PY_TEST
-      - name: Verify pinned inactive wlroots private FD preparation
+      - name: Verify pinned inactive wlroots private FD preparation and neutral child lifecycle
         working-directory: tools/steam-launch-owner
         shell: bash
         run: |
@@ -276,13 +276,20 @@ jobs:
             curl --fail --location --proto '=https' --proto-redir '=https' --max-time 60 \
               --output "$WLR_SOURCE_DIR/$file" "https://raw.githubusercontent.com/swaywm/wlroots/$rev/$file"
           done
-          # test_plan verifies the three exact Git blob IDs before applying
-          # or compiling anything. Require actual pathname tests in hosted CI.
+          # Both suites verify the same three exact Git blob IDs via test_plan
+          # before applying or compiling anything. The child fixture executes
+          # only its fixed neutral self-exec, never Xwayland. Require actual
+          # pathname tests and each suite's minimum reviewed coverage.
           ALLYFG_REQUIRE_PATHNAME_TESTS=1 python3 -B - <<'PY_TEST'
           import unittest
-          result = unittest.TextTestRunner(verbosity=2).run(
-              unittest.defaultTestLoader.discover('wlr-private', pattern='test_plan.py'))
-          raise SystemExit(0 if result.wasSuccessful() and result.testsRun and not result.skipped else 1)
+          ok = True
+          for pattern, minimum in (('test_plan.py', 11), ('test_neutral_spawn.py', 8)):
+              result = unittest.TextTestRunner(verbosity=2).run(
+                  unittest.defaultTestLoader.discover('wlr-private', pattern=pattern))
+              passed = result.wasSuccessful() and result.testsRun >= minimum and not result.skipped
+              print(f'{pattern}: {result.testsRun} tests (minimum {minimum}), {len(result.skipped)} skipped')
+              ok = bool(passed) and ok
+          raise SystemExit(0 if ok else 1)
           PY_TEST
 
   npu-abi-tests:
