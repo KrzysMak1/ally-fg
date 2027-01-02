@@ -1,0 +1,319 @@
+diff --git a/src/AllyFG/early_source_owner.hpp b/src/AllyFG/early_source_owner.hpp
+index 85362a1..3ae1c46 100644
+--- a/src/AllyFG/early_source_owner.hpp
++++ b/src/AllyFG/early_source_owner.hpp
+@@ -2,7 +2,12 @@
+ 
+ namespace allyfg::gamescope_integration {
+ // Only synchronous, compositor-thread borrows. No successful lease state.
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++enum class SourceBlock { Stale, Image, Acquire, Release, MissingBackendHandoff,
++    ReleaseBindingMissing, ReleaseBindingChanged, ReleaseTimelineIsolationUnproven };
++#else
+ enum class SourceBlock { Stale, Image, Acquire, Release, MissingBackendHandoff };
++#endif
+ 
+ template<class Base, class Commit, class Texture, class Tracker>
+ [[nodiscard]] SourceBlock inspect_source_owner(const Base& base, const Commit& commit,
+diff --git a/src/AllyFG/exact_commit_origin.hpp b/src/AllyFG/exact_commit_origin.hpp
+index b5fde0b..eb14df8 100644
+--- a/src/AllyFG/exact_commit_origin.hpp
++++ b/src/AllyFG/exact_commit_origin.hpp
+@@ -1,5 +1,8 @@
+ #pragma once
+ #include "early_source_owner.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++#include "release_binding_observation.hpp"
++#endif
+ #include <cstdint>
+ #include <memory>
+ 
+@@ -15,6 +18,9 @@ class ExactCommitOrigin final {
+     std::weak_ptr<const void> acquire_, timeline_owner_, release_;
+     uint64_t serial_=0, value_=0;
+     bool attempted_=false;
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++    ReleaseBindingObservation release_binding_;
++#endif
+ 
+     template<class Ref>
+     static bool same(const std::weak_ptr<const void>& stored, const Ref& now) noexcept {
+@@ -28,7 +34,11 @@ public:
+ 
+     // Only at stock SetReleasePoint with the original strong entry refs.
+     template<class Commit, class Entry, class Fb>
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++    void bind(const Commit& c, const Entry& entry, Fb* fb,const ReleaseBindingObservation& binding) noexcept {
++#else
+     void bind(const Commit& c, const Entry& entry, Fb* fb) noexcept {
++#endif
+         if (attempted_) { commit_=nullptr; return; }
+         attempted_=true;
+         auto* t=c.vulkanTex.get();
+@@ -54,6 +64,9 @@ public:
+         timeline_owner_=a->GetTimeline();
+         value_=a->GetPoint();
+         release_=r;
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        if(binding.matches_handoff(fb,r,fb->AllyObserveReleaseEpoch()))release_binding_=binding;
++#endif
+     }
+ 
+     // Copy the stock public Rc by value only across this synchronous call.
+@@ -72,7 +85,17 @@ public:
+             !same(timeline_owner_,a->GetTimeline()) || timeline_!=a->GetTimeline().get())
+             return SourceBlock::Acquire;
+         if (!same(release_,c.allyFgReleasePoint)) return SourceBlock::Release;
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        const auto stock=inspect_source_owner(base,c,t,tracker);
++        if(stock!=SourceBlock::MissingBackendHandoff)return stock;
++        if(release_binding_.status()!=ReleaseBindingObservation::Status::Installed)return SourceBlock::ReleaseBindingMissing;
++        if(!release_binding_.matches_observed(fb_,c.allyFgReleasePoint,t->GetBackendFb()->AllyObserveReleaseEpoch()))return SourceBlock::ReleaseBindingChanged;
++        // Even an exact unchanged backend handoff cannot prove exclusive
++        // syncobj/point isolation or prevent a later timeline signal. HOLD.
++        return SourceBlock::ReleaseTimelineIsolationUnproven;
++#else
+         return inspect_source_owner(base,c,t,tracker);
++#endif
+     }
+ };
+ }
+diff --git a/src/AllyFG/release_binding_observation.hpp b/src/AllyFG/release_binding_observation.hpp
+new file mode 100644
+index 0000000..77c1ffe
+--- /dev/null
++++ b/src/AllyFG/release_binding_observation.hpp
+@@ -0,0 +1,90 @@
++#pragma once
++#include <atomic>
++#include <cstdint>
++#include <limits>
++#include <memory>
++namespace allyfg::gamescope_integration {
++// Diagnostic mutation stamp only. The actual backend's existing operations
++// are never blocked, postponed or replaced. Overlap/overflow permanently
++// poisons observation rather than claiming that a concurrent mutation ended.
++class ReleaseBindingEpoch final {
++    static constexpr uint64_t poison=std::numeric_limits<uint64_t>::max();
++    static_assert(std::atomic<uint64_t>::is_always_lock_free);
++    std::atomic<uint64_t> state_{0};
++    uint64_t begin() noexcept {
++        auto old=state_.load(std::memory_order_acquire);
++        if((old&1)||old>=poison-1||
++           !state_.compare_exchange_strong(old,old+1,std::memory_order_acq_rel)){
++            state_.store(poison,std::memory_order_release);return 0;
++        }
++        return old+1;
++    }
++    uint64_t finish(uint64_t odd) noexcept {
++        if(!odd)return 0;
++        auto expected=odd;
++        return state_.compare_exchange_strong(expected,odd+1,std::memory_order_acq_rel)?odd+1:0;
++    }
++public:
++    class Mutation final {
++        ReleaseBindingEpoch& epoch_;
++        uint64_t odd_;
++    public:
++        explicit Mutation(ReleaseBindingEpoch& epoch) noexcept:epoch_(epoch),odd_(epoch.begin()){}
++        Mutation(const Mutation&)=delete;
++        Mutation& operator=(const Mutation&)=delete;
++        ~Mutation(){(void)finish();}
++        uint64_t finish() noexcept {const auto odd=odd_;odd_=0;return epoch_.finish(odd);}
++    };
++    uint64_t stable() const noexcept {
++        const auto value=state_.load(std::memory_order_acquire);
++        return (value&1)?0:value;
++    }
++};
++// An immutable, non-owning record from the exact stock dependency handoff.
++// This is NOT a source lease. No weak lock, no strong release/timeline ref,
++// no FD ownership, no timeline query/signal or permission to read pixels.
++class ReleaseBindingObservation final {
++public:
++    enum class Status {Missing, SamePointer, Invalid, Installed};
++private:
++    Status status_=Status::Missing;
++    const void *backend_=nullptr,*point_=nullptr,*timeline_=nullptr;
++    uint64_t stamp_=0,value_=0;
++    uint32_t syncobj_handle_=0;
++    int32_t syncobj_fd_=-1;
++    std::weak_ptr<const void> point_owner_,timeline_owner_;
++    template<class Ref> static bool same(const std::weak_ptr<const void>& stored,const Ref& ref) noexcept {
++        return !stored.expired()&&!stored.owner_before(ref)&&!ref.owner_before(stored);
++    }
++public:
++    Status status()const noexcept{return status_;}
++    uint64_t stamp()const noexcept{return stamp_;}
++    static ReleaseBindingObservation same_pointer() noexcept {ReleaseBindingObservation r;r.status_=Status::SamePointer;return r;}
++    // Only with the ordinary original SetReleasePoint argument still strongly
++    // owned by that call. A repeated pointer is deliberately not a fresh handoff.
++    template<class Ref> static ReleaseBindingObservation installed(const void* backend,const Ref& point,uint64_t stamp) noexcept {
++        ReleaseBindingObservation r;r.status_=Status::Invalid;
++        if(!backend||!point||!stamp||(stamp&1)||!point->GetPoint())return r;
++        const auto& timeline=point->GetTimeline();
++        if(!timeline||!timeline->IsValid()||!timeline->GetSyncobjHandle()||timeline->GetSyncobjFd()<0)return r;
++        r.status_=Status::Installed;r.backend_=backend;r.point_=point.get();r.timeline_=timeline.get();
++        r.stamp_=stamp;r.value_=point->GetPoint();r.syncobj_handle_=timeline->GetSyncobjHandle();r.syncobj_fd_=timeline->GetSyncobjFd();
++        r.point_owner_=point;r.timeline_owner_=timeline;
++        return r;
++    }
++    // Exact original strong argument is available ONLY in same-call handoff.
++    template<class Ref> bool matches_handoff(const void* backend,const Ref& point,uint64_t current)const noexcept {
++        if(status_!=Status::Installed||backend!=backend_||current!=stamp_||!point||point.get()!=point_||!same(point_owner_,point))return false;
++        const auto& timeline=point->GetTimeline();
++        return timeline&&timeline.get()==timeline_&&same(timeline_owner_,timeline)&&timeline->IsValid()&&
++            value_==point->GetPoint()&&syncobj_handle_==timeline->GetSyncobjHandle()&&syncobj_fd_==timeline->GetSyncobjFd();
++    }
++    // Later borrowed observation intentionally never locks the weak ref, reads
++    // the backend's mutable shared_ptr, or dereferences saved pointer values.
++    // A matching epoch proves no observed backend mutation, NOT exclusive
++    // timeline ownership, current signal state, buffer identity or a lease.
++    template<class Weak> bool matches_observed(const void* backend,const Weak& point,uint64_t current)const noexcept {
++        return status_==Status::Installed&&backend==backend_&&current==stamp_&&same(point_owner_,point)&&!timeline_owner_.expired();
++    }
++};
++}
+diff --git a/src/backend.cpp b/src/backend.cpp
+index c7d0b4d..2dbdd97 100644
+--- a/src/backend.cpp
++++ b/src/backend.cpp
+@@ -93,6 +93,11 @@ namespace gamescope
+     {
+         // The last public ref drops the private one it took, which can delete this.
+         PrivateRc<CBaseBackendFb> pThis = this;
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        // Invalidate before any possible last Release, conservatively even
++        // for non-last refs. Guard ends before the private pThis is destroyed.
++        allyfg::gamescope_integration::ReleaseBindingEpoch::Mutation mutation(m_allyReleaseEpoch);
++#endif
+         uint32_t uRefCount = RcObjectOverridable::Release();
+         if ( !uRefCount )
+         {
+@@ -108,6 +113,9 @@ namespace gamescope
+ 
+     void CBaseBackendFb::SetBuffer( wlr_buffer *pClientBuffer )
+     {
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        allyfg::gamescope_integration::ReleaseBindingEpoch::Mutation mutation(m_allyReleaseEpoch);
++#endif
+         if ( m_pClientBuffer == pClientBuffer )
+             return;
+             
+@@ -121,10 +129,25 @@ namespace gamescope
+         m_pReleasePoint = nullptr;
+     }
+ 
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
+     void CBaseBackendFb::SetReleasePoint( std::shared_ptr<CReleaseTimelinePoint> pReleasePoint )
+     {
++        (void) AllySetReleasePointObserved( std::move( pReleasePoint ) );
++    }
++    allyfg::gamescope_integration::ReleaseBindingObservation CBaseBackendFb::AllySetReleasePointObserved( std::shared_ptr<CReleaseTimelinePoint> pReleasePoint )
++#else
++    void CBaseBackendFb::SetReleasePoint( std::shared_ptr<CReleaseTimelinePoint> pReleasePoint )
++#endif
++    {
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        allyfg::gamescope_integration::ReleaseBindingEpoch::Mutation mutation(m_allyReleaseEpoch);
++#endif
+         if ( m_pReleasePoint == pReleasePoint )
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++            return allyfg::gamescope_integration::ReleaseBindingObservation::same_pointer();
++#else
+             return;
++#endif
+ 
+         m_pReleasePoint = pReleasePoint;
+ 
+@@ -133,6 +156,11 @@ namespace gamescope
+             wlserver_emit( [pClientBuffer = m_pClientBuffer] { wlr_buffer_unlock( pClientBuffer ); } );
+             m_pClientBuffer = nullptr;
+         }
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        // Exact argument still held by the ordinary call; do not read the
++        // mutable backend shared_ptr again or retain another strong ref.
++        return allyfg::gamescope_integration::ReleaseBindingObservation::installed(this,pReleasePoint,mutation.finish());
++#endif
+     }
+ 
+     /////////////////////////
+diff --git a/src/backend.h b/src/backend.h
+index ac3529e..34f1a56 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -4,6 +4,12 @@
+ #include "gamescope_shared.h"
+ #include "vulkan_include.h"
+ #include "Timeline.h"
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++#ifndef ALLYFG_EXACT_COMMIT_ORIGIN
++#error "Backend release observation requires exact commit origin profile"
++#endif
++#include "AllyFG/release_binding_observation.hpp"
++#endif
+ #include "convar.h"
+ #include "rc.h"
+ #include "drm_include.h"
+@@ -282,6 +288,15 @@ namespace gamescope
+     public:
+         virtual void SetBuffer( wlr_buffer *pClientBuffer ) = 0;
+         virtual void SetReleasePoint( std::shared_ptr<CReleaseTimelinePoint> pReleasePoint ) = 0;
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        // The default preserves stock handoff but grants no observation.
++        virtual allyfg::gamescope_integration::ReleaseBindingObservation AllySetReleasePointObserved( std::shared_ptr<CReleaseTimelinePoint> pReleasePoint )
++        {
++            SetReleasePoint( std::move( pReleasePoint ) );
++            return {};
++        }
++        virtual uint64_t AllyObserveReleaseEpoch() const { return 0; }
++#endif
+ 
+         virtual IBackendFb *EnsureImported() = 0;
+     };
+@@ -303,12 +318,19 @@ namespace gamescope
+ 
+         void SetBuffer( wlr_buffer *pClientBuffer ) override;
+         void SetReleasePoint( std::shared_ptr<CReleaseTimelinePoint> pReleasePoint ) override;
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        allyfg::gamescope_integration::ReleaseBindingObservation AllySetReleasePointObserved( std::shared_ptr<CReleaseTimelinePoint> pReleasePoint ) override;
++        uint64_t AllyObserveReleaseEpoch() const override { return m_allyReleaseEpoch.stable(); }
++#endif
+ 
+         virtual IBackendFb *EnsureImported() override { return this; };
+ 
+     private:
+         wlr_buffer *m_pClientBuffer = nullptr;
+         std::shared_ptr<CReleaseTimelinePoint> m_pReleasePoint;
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++        allyfg::gamescope_integration::ReleaseBindingEpoch m_allyReleaseEpoch;
++#endif
+     };
+ 
+     class IBackend
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index b0bf76e..6a94482 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -9716,13 +9716,21 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
+ 	{
+ 		if ( reslistentry.pReleasePoint )
+ 		{
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++			const auto binding = pBackendFb->AllySetReleasePointObserved( reslistentry.pReleasePoint );
++#else
+ 			pBackendFb->SetReleasePoint( reslistentry.pReleasePoint );
++#endif
+ 			if ( newCommit->appID == allyfg::gamescope_integration::capture_target_app_id() )
+ 			{
+ 				newCommit->allyFgReleasePoint = reslistentry.pReleasePoint;
+ 				newCommit->vulkanTex->allyFgSourceCommit = newCommit->commitID;
+ #ifdef ALLYFG_EXACT_COMMIT_ORIGIN
++#ifdef ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION
++				newCommit->allyOrigin.bind( *newCommit.get(), reslistentry, pBackendFb, binding );
++#else
+ 				newCommit->allyOrigin.bind( *newCommit.get(), reslistentry, pBackendFb );
++#endif
+ #endif
+ 			}
+ 		}
