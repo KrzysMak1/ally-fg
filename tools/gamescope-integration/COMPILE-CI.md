@@ -402,3 +402,18 @@ See [COMPOSITE-GPU-COPY-HOLD.md](COMPOSITE-GPU-COPY-HOLD.md) for the narrow
 display-domain source seam. Hosted full compile/link and runtime remain HOLD
 until independently observed; local source and synthetic argv/graph fixtures
 do not qualify either.
+
+The composite-copy profile additionally requires the actual software Vulkan
+primitive fixture before its final overlay is applied. The existing disposable
+Arch job installs only for this profile the official
+[vulkan-swrast](https://archlinux.org/packages/extra/x86_64/vulkan-swrast/)
+and [vulkan-validation-layers](https://archlinux.org/packages/extra/x86_64/vulkan-validation-layers/)
+packages, verifies the package-owned lavapipe manifest, and explicitly runs
+the pinned sampled-preimage fixture with both loader variables and validation
+pinned. No second checkout. The strict result requires 12 exact readbacks
+(33,708,176 bytes), no positive validation errors, and a specific
+SYNC-HAZARD-READ-AFTER-WRITE diagnostic in the separately compiled tiny
+negative case. Missing dependencies or diagnostics fail the job. Local
+compile-only use without the explicit hosted fixture switch still runs the
+existing source/mock fixture. Neither mode runs the Gamescope executable,
+accesses a physical GPU/ROG, executes a model, or presents any frame.

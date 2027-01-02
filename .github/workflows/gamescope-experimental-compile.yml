@@ -23,6 +23,8 @@ on:
       - 'tools/gamescope-integration/composite_private_gpu_copy.hpp'
       - 'tools/gamescope-integration/composite_gpu_copy_fixture.inc'
       - 'tools/gamescope-integration/verify_composite_gpu_copy_source.py'
+      - 'tools/gamescope-integration/composite_gpu_copy_vulkan_fixture.inc'
+      - 'tools/gamescope-integration/verify_composite_copy_vulkan.py'
       - 'tools/gamescope-integration/gamescope-viewport-sample.patch'
       - 'tools/gamescope-integration/gamescope-viewport-logical-placement.patch'
       - 'tools/gamescope-integration/viewport_logical_placement.hpp'
@@ -78,6 +80,11 @@ jobs:
             libavif libheif aom rav1e libdecor libxdamage luajit catch2 \
             wayland pkgconf libxcursor libxext libxfixes libxxf86vm libxi \
             pixman systemd-libs seatd lcms2 xcb-util-wm libdisplay-info hwdata
+          # Only the copy profile executes a neutral CPU Vulkan fixture.
+          # Official Arch packages, no actual Gamescope or display execution.
+          if [[ "${{ matrix.profile }}" == composite-gpu-copy ]]; then
+            pacman -S --needed --noconfirm vulkan-swrast vulkan-validation-layers
+          fi
           # Only the disposable container's downloaded package cache.
           pacman -Scc --noconfirm
           cat /etc/os-release
@@ -92,4 +99,15 @@ jobs:
       - name: Compile real pinned independent overlay (no VR, no installation)
         env:
           ALLY_COMPILE_PROFILE: ${{ matrix.profile }}
-        run: bash tools/gamescope-integration/build-pinned-gamescope.sh --profile "$ALLY_COMPILE_PROFILE"
+        run: |
+          set -euo pipefail
+          if [[ "$ALLY_COMPILE_PROFILE" == composite-gpu-copy ]]; then
+            icd=/usr/share/vulkan/icd.d/lvp_icd.json
+            test -f "$icd"
+            pacman -Ql vulkan-swrast | grep -Fx "vulkan-swrast $icd"
+            export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+            export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+            export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+            export ALLY_VERIFY_COMPOSITE_COPY_VULKAN=1
+          fi
+          bash tools/gamescope-integration/build-pinned-gamescope.sh --profile "$ALLY_COMPILE_PROFILE"

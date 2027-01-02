@@ -160,7 +160,11 @@ if [[ $profile != stage9 ]]; then
         # sampled preimage, before the final logical alternative. No second checkout.
         bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-logical-fragments
     elif [[ $profile == composite-gpu-copy ]]; then
-        bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-composite-copy-fragments
+        if [[ ${ALLY_VERIFY_COMPOSITE_COPY_VULKAN:-0} == 1 ]]; then
+            bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-composite-copy-vulkan
+        else
+            bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-composite-copy-fragments
+        fi
     elif [[ $profile == backend-release-observation ]]; then
         # Strict exact pinned lifetime fixture on the existing exact-origin
         # preimage, before the final overlay; no second checkout or device.

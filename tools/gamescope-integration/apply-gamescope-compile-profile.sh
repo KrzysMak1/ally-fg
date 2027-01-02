@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ $# == 2 || ( $# == 3 && ( ( $1 == viewport-logical-overlay && $3 == --verify-logical-fragments ) ||
     ( $1 == backend-release-observation && $3 == --verify-release-fragments ) ||
-    ( $1 == composite-gpu-copy && $3 == --verify-composite-copy-fragments ) ) ) ]] || {
+    ( $1 == composite-gpu-copy && ( $3 == --verify-composite-copy-fragments || $3 == --verify-composite-copy-vulkan ) ) ) ) ]] || {
     echo 'HOLD: profile and Stage9 source tree required' >&2; exit 2;
 }
 profile=$1
@@ -79,6 +79,9 @@ elif [[ $profile == composite-gpu-copy ]]; then
     verify_images viewport-sample
     if [[ $# == 3 ]]; then
         python3 -B "$integration/verify_composite_gpu_copy_source.py" "$source_tree" "$source_tree"
+        if [[ $3 == --verify-composite-copy-vulkan ]]; then
+            python3 -B "$integration/verify_composite_copy_vulkan.py" "$source_tree" "$source_tree"
+        fi
     fi
 elif [[ $profile == backend-release-observation ]]; then
     # Only the independent exact-origin profile can precede this observer.
