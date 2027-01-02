@@ -82,3 +82,36 @@ frame pacing or Steam per-game activation. The neutral mock does not
 establish actual backend queue ownership, actual external-image synchronization,
 driver allocation latency, or private image validity after a future consumer
 submission. Do not select this source alternative for a release.
+
+### Additional actual software Vulkan primitive evidence
+
+`verify_composite_copy_vulkan.py /path/to/viewport-sample-source
+/path/to/pristine-gamescope` compiles the exact pinned stock
+`copyBufferToImage`, `copyImage`, `copyImageRegions`, and texture
+state/barrier methods against actual Vulkan commands and pinned intrusive
+Rc, with synthetic internal BGRA8 images allocated under the 16 MiB
+per-image cap. This tests the same copy primitive, not the new
+external/flippable-output qualification gate. Set both VK_DRIVER_FILES
+and VK_ICD_FILENAMES to the **same trusted local lavapipe ICD manifest**,
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation and
+VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+the fixture requires and explicitly enables Khronos validation and selects
+only a CPU Vulkan physical device. ALLY_VULKAN_HEADERS and
+ALLY_VULKAN_LOADER may identify trusted extracted headers and loader if
+needed. The diagnostic is Linux-only and runs no trained model.
+
+Actual local llvmpipe LLVM19.1.7: 12 exact BGRA8 readbacks, 33,708,176 bytes
+across 4×2, 257×129 and 1920×1080, alternating two private image slots at
+each extent. Each actual submit/fence retains command refs until actual
+vkResetCommandBuffer, exact input/output bytes and refcounts verified.
+Positive synchronization validation output contains no errors; a separately
+compiled synthetic negative fixture with the copy barrier omitted produces
+an actual validation diagnostic. Negative test uses a tiny software-only
+image and disables core dumps.
+
+The synthetic output producer uses a transfer upload, not the real
+Gamescope base BLIT shader, and the images are private/nonexternal. Resource
+allocation here is the test wrapper, not stock BInit; its exact private cap
+and error fragments remain checked by the separate source/mock fixture.
+No external queue/buffer ownership, actual compositor execution, present or
+hardware NPU proof is implied.
