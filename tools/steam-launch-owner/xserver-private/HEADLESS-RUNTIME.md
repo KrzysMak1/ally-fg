@@ -68,3 +68,33 @@ FD allocation failure cleanup, and fixed numeric child exit diagnostics. This is
 the current cloud has no installed Xwayland/Weston/Xvfb and private pathname
 socket bind was denied. Real hosted compilation and authentication outcomes
 remain HOLD until the manual workflow actually runs.
+
+## Hosted dispatch diagnosis after Setup HOLD
+
+The first actual stock build/run that reached readiness successfully
+reported CORRECT, WRONG and NONE as HOLD. An exact displayfd receipt
+alone is insufficient: pinned `dix/main.c` sends NotifyParentProcess
+immediately before InputThreadInit and Dispatch, and `ListenOnOpenFD`
+may return early if the Xtrans reopen fails. Pinned rootful InitOutput
+calls listen_on_fds without a WM/initfd; successful ListenOnOpenFD calls
+SetNotifyFd for the accepted transport. The stock Linux ospoll backend
+uses epoll. A read-only diagnostic now reports the bounded Setup phase
+(header/body read deadline, EOF, credential/ancillary rejection, framing,
+or complete) without response bytes or cookie data. For HOLD, while the
+test connection is still open, it also samples whether the retained
+server's listener FD is registered for epoll-read (exact current numeric
+FD plus the kernel fdinfo row's inode and superblock device, not numeric slot
+alone), whether the caller's
+borrowed listening socket is readable (possible backlog), and count of
+the server-owned connected AF_UNIX stream FDs whose kernel pathname
+matches this exact private listener. These are point-in-time diagnostics,
+not proof of a particular accepted socket, auth rejection, or event-loop
+liveness. A missing epoll entry points toward the Xtrans reopen/registration
+gate; readable backlog without a server-side connection points toward
+accept/dispatch; a server-side connection but no header points toward
+client dispatch/Setup processing. No observation changes the required
+SUCCESS/FAILED/FAILED outcome, and no HOLD is reclassified as FAILED.
+Four added neutral tests check real SCM_CREDENTIALS and header timeout,
+actual neutral child epoll fdinfo/backlog-readable sampling, strict complete
+identity parsing and the real stale-slot regression (epoll retains A while
+its numeric FD is reused for B). No pathname listener is opened.

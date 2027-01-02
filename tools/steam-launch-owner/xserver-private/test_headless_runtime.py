@@ -1,6 +1,9 @@
 """Neutral bootstrap only; no compositor or actual user display."""
 import errno
 import os
+import socket
+import struct
+import sys
 import select
 from pathlib import Path
 import signal
@@ -115,6 +118,93 @@ class BootstrapTests(unittest.TestCase):
             exe.write_bytes(b"neutral")
             with self.assertRaises(runtime.Hold):
                 runtime.pinned_executable(exe)
+
+    def test_setup_read_diagnostic_real_credentials_and_timeout(self):
+        challenge = runtime.SyntheticChallenge()
+        kind = runtime.Credential.NONE
+        expected = (os.getpid(), os.getuid(), os.getgid())
+        for wrong_peer in (False, True):
+            client, peer = socket.socketpair()
+            with client, peer:
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+                # Queue a neutral complete SetupFailed response; the
+                # client request goes the other way and remains unread.
+                peer.sendall(struct.pack("<BBHHH", 0, 1, 11, 0, 1) + b"x\0\0\0")
+                identity = (expected[0]+1, *expected[1:]) if wrong_peer else expected
+                result, reason = runtime.diagnose_exchange(client, challenge, kind, identity, 1000)
+                self.assertEqual((result, reason),
+                                 (runtime.SetupOutcome.HOLD, "header-credential-or-ancillary")
+                                 if wrong_peer else (runtime.SetupOutcome.FAILED, "complete"))
+        client, peer = socket.socketpair()
+        with client, peer:
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+            self.assertEqual(runtime.diagnose_exchange(client, challenge, kind, expected, 50),
+                             (runtime.SetupOutcome.HOLD, "header-read-deadline"))
+
+    def test_actual_child_epoll_registration_and_readiness_diagnostic(self):
+        parent, peer = socket.socketpair()
+        with parent, peer, tempfile.TemporaryDirectory() as work:
+            rd, wr = os.pipe2(os.O_CLOEXEC)
+            try:
+                code = ("import os,select,sys,time;"
+                        "ep=select.epoll();ep.register(int(sys.argv[1]),select.EPOLLIN);"
+                        "os.write(int(sys.argv[2]),b'R');time.sleep(10)")
+                with runtime.Child([sys.executable, "-B", "-c", code,
+                                    str(parent.fileno()), str(wr)],
+                                   {"PATH": "/usr/bin"}, work, (parent.fileno(), wr)) as child:
+                    os.close(wr); wr = -1
+                    self.assertTrue(runtime.select.select([rd], [], [], 2)[0])
+                    self.assertEqual(os.read(rd, 1), b"R")
+                    inode = os.fstat(parent.fileno()).st_ino
+                    fixed_path = Path(work) / "not-a-pathname-listener"
+                    self.assertEqual(runtime.dispatch_snapshot(child, fixed_path, inode, parent),
+                                     "epoll-read=yes backlog-readable=no private-connected=0")
+                    peer.sendall(b"x")
+                    self.assertEqual(runtime.dispatch_snapshot(child, fixed_path, inode, parent),
+                                     "epoll-read=yes backlog-readable=yes private-connected=0")
+                    self.assertEqual(parent.recv(1), b"x")
+            finally:
+                os.close(rd)
+                if wr >= 0:
+                    os.close(wr)
+
+    def test_epoll_row_requires_complete_identity(self):
+        row = b"tfd: 5 events: 19 data: bbbb pos:0 ino:175 sdev:8"
+        self.assertTrue(runtime.epoll_row_matches(row, {5}, 0x175, 8))
+        for bad in (row.replace(b"ino:175", b"ino:176"), row.replace(b"sdev:8", b"sdev:9"),
+                    row.replace(b" sdev:8", b""), row.replace(b" ino:175", b""),
+                    row.replace(b"events: 19", b"events: 18"), row + b" ino:175"):
+            self.assertFalse(runtime.epoll_row_matches(bad, {5}, 0x175, 8))
+        self.assertFalse(runtime.epoll_row_matches(row, {6}, 0x175, 8))
+
+    def test_epoll_old_open_file_slot_reuse_not_registration(self):
+        old, old_peer = socket.socketpair()
+        new, new_peer = socket.socketpair()
+        with old, old_peer, new, new_peer, tempfile.TemporaryDirectory() as work:
+            rd, wr = os.pipe2(os.O_CLOEXEC)
+            try:
+                code = ("import os,select,sys,time;"
+                        "a,b,w=map(int,sys.argv[1:]);"
+                        "ep=select.epoll();ep.register(a,select.EPOLLIN);"
+                        "alias=os.dup(a);os.close(a);os.dup2(b,a);"
+                        "os.write(w,b'R');time.sleep(10)")
+                with runtime.Child([sys.executable, "-B", "-c", code,
+                                    str(old.fileno()), str(new.fileno()), str(wr)],
+                                   {"PATH": "/usr/bin"}, work,
+                                   (old.fileno(), new.fileno(), wr)) as child:
+                    os.close(wr); wr = -1
+                    self.assertTrue(runtime.select.select([rd], [], [], 2)[0])
+                    self.assertEqual(os.read(rd, 1), b"R")
+                    inode = os.fstat(new.fileno()).st_ino
+                    fixed_path = Path(work) / "not-a-pathname-listener"
+                    # The child's registered numeric slot now names B, but
+                    # epoll's retained open file is still A via alias.
+                    self.assertEqual(runtime.dispatch_snapshot(child, fixed_path, inode, new),
+                                     "epoll-read=no backlog-readable=no private-connected=0")
+            finally:
+                os.close(rd)
+                if wr >= 0:
+                    os.close(wr)
 
 
 if __name__ == "__main__":

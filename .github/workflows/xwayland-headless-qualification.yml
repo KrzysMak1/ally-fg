@@ -128,7 +128,7 @@ jobs:
           import sys, unittest
           result = unittest.TextTestRunner(verbosity=2).run(
               unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_headless_runtime.py'))
-          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 7 and not result.skipped else 1)
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 11 and not result.skipped else 1)
           PY_TEST
           echo "STEP: private stock Xwayland runtime"
           timeout 45s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \

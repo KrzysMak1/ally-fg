@@ -8,6 +8,7 @@ import select
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,8 @@ import time
 
 # Reuse actual bounded X11 codec only, not its same-process neutral entry.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wlr-private"))
-from setup_wire import SyntheticChallenge, Credential, SetupOutcome
+from setup_wire import (SyntheticChallenge, Credential, SetupOutcome, _wait, _send,
+                        _checked_credentials, _pad, _success, ANCILLARY, MAX_BODY)
 
 DISPLAY_NUMBER = 42
 MAX_PROC = 1024 * 1024
@@ -196,19 +198,151 @@ def check_tcp(raw, fds):
         require(not (int(cols[9]) in fds and cols[3] == b"0A"), "unexpected TCP listener")
 
 
-def test_setup(child, path, challenge, kind):
+def receive_setup_part(sock, size, deadline, expected):
+    """Same bounded credential gate, but retain a fixed reason category."""
+    if not 0 <= size <= MAX_BODY:
+        return None, "invalid-size"
+    data = bytearray(size)
+    view = memoryview(data)
+    while view:
+        if not _wait(sock, select.POLLIN, deadline):
+            return None, "read-deadline"
+        try:
+            n, ancillary, flags, _ = sock.recvmsg_into(
+                [view], ANCILLARY, socket.MSG_DONTWAIT | socket.MSG_CMSG_CLOEXEC)
+        except BlockingIOError:
+            continue
+        except OSError:
+            return None, "read-syscall"
+        # Always collect/close unexpected transferred FDs through the
+        # reviewed existing credential/ancillary validator, including EOF.
+        valid = _checked_credentials(ancillary, flags, expected)
+        if n <= 0:
+            return None, "read-eof"
+        if not valid:
+            return None, "credential-or-ancillary"
+        view = view[n:]
+    if time.monotonic_ns() >= deadline:
+        return None, "read-deadline"
+    return bytes(data), "complete"
+
+
+def diagnose_exchange(sock, challenge, kind, expected, timeout_ms=2000):
+    """Identical wire validation; no payload/content returned or printed."""
+    deadline = time.monotonic_ns() + timeout_ms * 1_000_000
+    try:
+        if not _send(sock, challenge._request(kind, "<"), deadline):
+            return SetupOutcome.HOLD, "request-write-deadline"
+    except OSError:
+        return SetupOutcome.HOLD, "request-write-syscall"
+    head, reason = receive_setup_part(sock, 8, deadline, expected)
+    if head is None:
+        return SetupOutcome.HOLD, "header-" + reason
+    status, reason_length, major, minor, words = struct.unpack("<BBHHH", head)
+    if status not in (0, 1) or (major, minor) != (11, 0):
+        return SetupOutcome.HOLD, "header-status-or-version"
+    size = words * 4
+    if (status == 0 and size != _pad(reason_length)) or (status == 1 and size < 32):
+        return SetupOutcome.HOLD, "header-length"
+    body, reason = receive_setup_part(sock, size, deadline, expected)
+    if body is None:
+        return SetupOutcome.HOLD, "body-" + reason
+    if status == 1 and not _success(body, "<"):
+        return SetupOutcome.HOLD, "body-structure"
+    if time.monotonic_ns() >= deadline:
+        return SetupOutcome.HOLD, "completion-deadline"
+    return (SetupOutcome.FAILED if status == 0 else SetupOutcome.SUCCESS), "complete"
+
+
+def epoll_row_matches(line, listener_fds, inode, sdev):
+    # Numeric tfd alone is not identity: epoll retains the old OFD after
+    # that slot closes/reuses while any other alias remains. Match the
+    # retained kernel file's actual inode AND superblock device as well.
+    match = re.fullmatch(
+        rb"tfd:\s*(\d+)\s+events:\s*([0-9a-fA-F]+)\s+"
+        rb"data:\s*[0-9a-fA-F]+\s+pos:\s*-?\d+\s+"
+        rb"ino:\s*([0-9a-fA-F]+)\s+sdev:\s*([0-9a-fA-F]+)\s*", line)
+    return bool(match and int(match[1]) in listener_fds and
+                int(match[2], 16) & select.POLLIN and
+                int(match[3], 16) == inode and int(match[4], 16) == sdev)
+
+
+def dispatch_snapshot(child, path, inode, listener):
+    """Read-only point-in-time diagnostics, not acceptance/source proof."""
+    child.live()
+    listener_stat = os.fstat(listener.fileno())
+    require(stat.S_ISSOCK(listener_stat.st_mode) and listener_stat.st_ino == inode,
+            "diagnostic listener identity changed")
+    # Linux fdinfo show_fdinfo prints the kernel dev_t i_sb->s_dev
+    # (major << MINORBITS | minor, MINORBITS=20), not encoded userspace
+    # st_dev. Socket pseudo-filesystem uses major=0; reconstruct exactly.
+    major, minor = os.major(listener_stat.st_dev), os.minor(listener_stat.st_dev)
+    require(0 <= major < 1 << 12 and 0 <= minor < 1 << 20,
+            "diagnostic device identity not representable")
+    listener_sdev = (major << 20) | minor
+    fds = {}
+    epolls = []
+    with os.scandir(f"/proc/{child.proc.pid}/fd") as entries:
+        for count, entry in enumerate(entries, 1):
+            require(count <= 1024, "child descriptor inventory too large")
+            try:
+                target = os.readlink(entry.path)
+            except FileNotFoundError:
+                continue  # diagnostic only, never weakens strict inventory
+            matched = re.fullmatch(r"socket:\[([0-9]+)\]", target)
+            if matched:
+                fds[int(entry.name)] = int(matched[1])
+            elif target == "anon_inode:[eventpoll]":
+                epolls.append(int(entry.name))
+    listener_fds = {fd for fd, value in fds.items() if value == inode}
+    registered = False
+    require(len(epolls) <= 16, "diagnostic epoll inventory too large")
+    for fd in epolls:
+        try:
+            raw = bounded(f"/proc/{child.proc.pid}/fdinfo/{fd}", 128 * 1024)
+        except FileNotFoundError:
+            continue
+        for line in raw.splitlines():
+            if epoll_row_matches(line, listener_fds, inode, listener_sdev):
+                registered = True
+    private_connected = 0
+    socket_inodes = set(fds.values())
+    for line in bounded(f"/proc/{child.proc.pid}/net/unix").splitlines()[1:]:
+        cols = line.split(maxsplit=7)
+        if (len(cols) == 8 and int(cols[6]) in socket_inodes and
+                int(cols[6]) != inode and cols[4:6] == [b"0001", b"03"] and
+                os.fsdecode(cols[7]) == str(path)):
+            private_connected += 1
+    poll = select.poll()
+    poll.register(listener.fileno(), select.POLLIN)
+    queued = any(events & select.POLLIN for _, events in poll.poll(0))
+    child.live()
+    # Do not log paths, FD numbers, socket inode, pid or raw table rows.
+    return ("epoll-read=" + ("yes" if registered else "no" if epolls else "unavailable") +
+            " backlog-readable=" + ("yes" if queued else "no") +
+            " private-connected=" + str(private_connected))
+
+
+def test_setup(child, path, challenge, kind, inode, listener):
     child.live()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(2)
         sock.connect(str(path))
+        sock.setblocking(False)
         # Already connected: do not auto-bind a local address. The listener
         # was created by this owner, so SO_PEERCRED would name the creator,
         # not Xwayland. Attribute every response chunk to the real child.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
         require(sock.getsockname() == "" and sock.getpeername() == str(path),
                 "unexpected X11 test connection address")
-        result = challenge._exchange_checked(sock, kind, "<", 2000,
-                                             (child.proc.pid, os.getuid(), os.getgid()))
+        result, reason = diagnose_exchange(
+            sock, challenge, kind, (child.proc.pid, os.getuid(), os.getgid()))
+        print(f"{kind.name}: {result.name} ({reason})", flush=True)
+        if result is SetupOutcome.HOLD:
+            try:
+                print("DISPATCH: " + dispatch_snapshot(child, path, inode, listener), flush=True)
+            except (Hold, OSError, ValueError):
+                print("DISPATCH: unavailable", flush=True)
     child.live()
     return result
 
@@ -266,13 +400,16 @@ def qualify(xwayland, weston):
                         print("READY: stock Xwayland exact display receipt", flush=True)
                         listener_inventory(server, path, inode)
                         print("READY: private stock listener inventory", flush=True)
+                        try:
+                            print("DISPATCH baseline: " + dispatch_snapshot(server, path, inode, listener), flush=True)
+                        except (Hold, OSError, ValueError):
+                            print("DISPATCH baseline: unavailable", flush=True)
                         # Complete all three actual exchanges. A wrong/missing
                         # cookie SUCCESS is a real negative-test failure, not
                         # silently converted to refusal. No cookie/reply logs.
                         outcomes = []
                         for kind in (Credential.CORRECT, Credential.WRONG, Credential.NONE):
-                            result = test_setup(server, path, challenge, kind)
-                            print(f"{kind.name}: {result.name}", flush=True)
+                            result = test_setup(server, path, challenge, kind, inode, listener)
                             outcomes.append(result)
                             listener_inventory(server, path, inode)
                             compositor.live()
