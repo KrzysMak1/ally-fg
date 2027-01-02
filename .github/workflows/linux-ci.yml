@@ -264,7 +264,7 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('.'))
           raise SystemExit(0 if result.wasSuccessful() and not result.skipped else 1)
           PY_TEST
-      - name: Verify pinned inactive wlroots private FD preparation and neutral child lifecycle
+      - name: Verify pinned inactive wlroots private FD, neutral child and synthetic Setup wire
         working-directory: tools/steam-launch-owner
         shell: bash
         run: |
@@ -276,14 +276,16 @@ jobs:
             curl --fail --location --proto '=https' --proto-redir '=https' --max-time 60 \
               --output "$WLR_SOURCE_DIR/$file" "https://raw.githubusercontent.com/swaywm/wlroots/$rev/$file"
           done
-          # Both suites verify the same three exact Git blob IDs via test_plan
-          # before applying or compiling anything. The child fixture executes
-          # only its fixed neutral self-exec, never Xwayland. Require actual
-          # pathname tests and each suite's minimum reviewed coverage.
+          # All suites use the same three exact Git blob IDs via test_plan
+          # before applying or compiling pinned code. The child fixture is a
+          # neutral self-exec; Setup uses only synthetic credentials and
+          # neutral socketpairs, never Xwayland or an actual display.
+          # Require actual pathname tests and each suite's reviewed minimum.
           ALLYFG_REQUIRE_PATHNAME_TESTS=1 python3 -B - <<'PY_TEST'
           import unittest
           ok = True
-          for pattern, minimum in (('test_plan.py', 11), ('test_neutral_spawn.py', 8)):
+          for pattern, minimum in (('test_plan.py', 11), ('test_neutral_spawn.py', 8),
+                                   ('test_setup_wire.py', 11)):
               result = unittest.TextTestRunner(verbosity=2).run(
                   unittest.defaultTestLoader.discover('wlr-private', pattern=pattern))
               passed = result.wasSuccessful() and result.testsRun >= minimum and not result.skipped
