@@ -219,3 +219,42 @@ perceptual quality, visible frame generation, or NPU-only attestation.
 and `thresholds_applied=false`. The development cloud cannot perform this
 physical experiment; tests use synthetic fields and neutral mocked session
 and evidence only.
+
+### Pack existing reference fields without inference
+
+The optional developer packer accepts exactly three caller-provided raw
+little-endian FP32 flow and mask files. It does not import the vendor runtime,
+execute an ONNX model, generate reference fields or install anything. First
+print the exact input-pair identities from the same qualification generator:
+
+```sh
+python3 -B tools/xdna-hardware-evidence/pack_rife_reference.py inputs
+```
+
+This works with NumPy alone, no XDNA device. Use the resulting input digests,
+the pinned model digest, and the trusted external flow/mask file digests to
+assemble a new reference file. For example (replace all digest placeholders
+with their independently obtained exact lower-case SHA-256 values):
+
+```sh
+python3 -B tools/xdna-hardware-evidence/pack_rife_reference.py pack \
+  --model-sha256 dc99be65bf93c0b93d00007257f4f41d56b1db6138ecec7af236b5cb6b97af24 \
+  --pair A_SHA B_SHA /private/ab.flow AB_FLOW_SHA /private/ab.mask AB_MASK_SHA \
+  --pair B_SHA C_SHA /private/bc.flow BC_FLOW_SHA /private/bc.mask BC_MASK_SHA \
+  --pair C_SHA A_SHA /private/ca.flow CA_FLOW_SHA /private/ca.mask CA_MASK_SHA \
+  --output /private/new-reference.bin
+```
+
+Each `--pair` takes the two input digests, flow path and flow digest, mask
+path and mask digest, in that exact order. The three pairs are mandatory
+and ordered `(a,b), (b,c), (c,a)`. Each input field must be an ordinary
+non-symlink file of the exact fixed byte length in the RIFREF01 contract
+above, with exact supplied SHA-256, canonical FP32 little-endian bytes and
+finite in-range fields. Use an existing caller-controlled private output
+directory. The packer publishes a complete mode-0600 file via atomic
+no-replace hardlink, after flushing/fsyncing the temporary file, and prints
+its exact SHA-256 as `reference_sha256`. The result can be passed to the
+single explicit physical qualifier's `--fp32-reference` and
+`--fp32-reference-sha256` arguments. It cannot verify reference provenance,
+quality, hardware activity or precision. Never substitute generated zeros
+or neutral test data for independently trusted actual reference outputs.

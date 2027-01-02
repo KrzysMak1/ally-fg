@@ -78,16 +78,18 @@ class Reference:
     records: tuple[Record,...]
 
 
-def read_exact(path):
+def read_exact(path, extent=FILE_BYTES):
+    if type(extent) is not int or extent not in (FILE_BYTES,FLOW_BYTES,MASK_BYTES):
+        raise ValueError('unsupported reference extent')
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, 'rb') as f:
         before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode) or before.st_size != FILE_BYTES:
+        if not stat.S_ISREG(before.st_mode) or before.st_size != extent:
             raise ValueError('invalid reference file extent/type')
-        raw = f.read(FILE_BYTES+1)
+        raw = f.read(extent+1)
         after = os.fstat(fd)
         identity = lambda st: (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
-        if len(raw) != FILE_BYTES or identity(before) != identity(after):
+        if len(raw) != extent or identity(before) != identity(after):
             raise ValueError('reference file changed')
         return raw
 
