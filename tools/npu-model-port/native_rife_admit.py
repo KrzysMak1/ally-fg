@@ -18,16 +18,23 @@ MAX_CACHE_ENTRIES = 4096
 MAX_CACHE_DEPTH = 8
 
 
-def bounded_read(path, limit, *, dir_fd=None):
+def bounded_read(path, limit, *, dir_fd=None, private_single=False, identity_out=None):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
                  dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
             raise ValueError("Invalid bounded file")
+        if private_single and (info.st_uid!=os.getuid() or info.st_nlink!=1 or info.st_mode&0o22):
+            raise ValueError("Unexpected private evidence ownership/link")
         data = stream.read(info.st_size+1)
         if len(data) != info.st_size:
             raise ValueError("File size changed")
+        if private_single:
+            identity=lambda st:(st.st_dev,st.st_ino,st.st_uid,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            if identity(os.fstat(fd))!=identity(info) or identity(os.stat(path,dir_fd=dir_fd,follow_symlinks=False))!=identity(info):
+                raise ValueError("Private evidence file changed")
+            if identity_out is not None:identity_out.append(identity(info))
         return data
 
 
@@ -38,41 +45,52 @@ def pinned_model(path):
     return data
 
 
-def read_cache_report(root):
+def read_cache_report(root, *, held_fd=None, identity_out=None):
     # Iterate incrementally, before materializing any complete directory.
     # Directory-relative opens never follow symlinks, including after stat.
     seen=0
     report=None
     flags=os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
-    def scan(fd, depth):
+    def scan(fd, depth, components=()):
         nonlocal seen, report
         with os.scandir(fd) as entries:
             for entry in entries:
                 seen+=1
                 if seen>MAX_CACHE_ENTRIES:
                     raise ValueError("Cache traversal bound")
-                mode=entry.stat(follow_symlinks=False).st_mode
+                info=entry.stat(follow_symlinks=False)
+                mode=info.st_mode
                 if stat.S_ISDIR(mode):
                     if entry.name==REPORT or depth>=MAX_CACHE_DEPTH:
                         raise ValueError("Cache directory bound or invalid report")
                     sub=os.open(entry.name,flags,dir_fd=fd)
                     try:
-                        scan(sub,depth+1)
+                        if held_fd is not None:
+                            actual=os.fstat(sub)
+                            if ((actual.st_dev,actual.st_ino)!=(info.st_dev,info.st_ino) or
+                                    actual.st_uid!=os.getuid() or actual.st_mode&0o22):
+                                raise ValueError("Private cache directory changed")
+                        component=(entry.name,info.st_dev,info.st_ino) if held_fd is not None else entry.name
+                        scan(sub,depth+1,components+(component,))
                     finally:
                         os.close(sub)
                 elif stat.S_ISREG(mode):
                     if entry.name==REPORT:
                         if report is not None:
                             raise ValueError("Multiple compiler reports")
-                        report=bounded_read(entry.name,16 << 20,dir_fd=fd)
+                        observed=[] if identity_out is not None else None
+                        report=(bounded_read(entry.name,16 << 20,dir_fd=fd) if held_fd is None else
+                                bounded_read(entry.name,16 << 20,dir_fd=fd,private_single=True,identity_out=observed))
+                        if identity_out is not None:identity_out.append((components+(entry.name,),tuple(observed)))
                 else:
                     # Do not open or traverse symbolic links, FIFOs, sockets,
                     # device nodes or any unexpected cache object.
                     raise ValueError("Unexpected cache object")
 
-    fd=os.open(root,flags)
+    fd=os.open(root,flags) if held_fd is None else os.open(".",flags,dir_fd=held_fd)
     try:
+        if held_fd is not None and not stat.S_ISDIR(os.fstat(fd).st_mode):raise ValueError("Invalid held cache directory")
         scan(fd,0)
     finally:
         os.close(fd)
@@ -81,8 +99,8 @@ def read_cache_report(root):
     return report
 
 
-def report_summary(root):
-    raw=read_cache_report(root)
+def report_summary(root, *, held_fd=None, identity_out=None):
+    raw=read_cache_report(root) if held_fd is None else read_cache_report(root,held_fd=held_fd,identity_out=identity_out)
     def unique(items):
         obj=dict(items)
         if len(obj)!=len(items):
@@ -206,11 +224,12 @@ def profile_guard(child,root,level):
     return verify
 
 
-def profile_result(root,level):
+def profile_result(root,level,*,held_fd=None,identity_out=None):
     if level is None:
         return {}
     expected=vaiml_bytes(level)
-    if bounded_read(root/"rife_vaiml.json",1024)!=expected:
+    actual=bounded_read(root/"rife_vaiml.json",1024) if held_fd is None else bounded_read("rife_vaiml.json",1024,dir_fd=held_fd,private_single=True,identity_out=identity_out)
+    if actual!=expected:
         raise ValueError("VAIML configuration changed during teardown")
     return dict(requested_vaiml_level=level,config_sha256=hashlib.sha256(expected).hexdigest(),
                 compiler_options_effective_verified=False)
