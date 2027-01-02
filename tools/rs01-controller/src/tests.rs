@@ -671,7 +671,13 @@ fn continuation_token(prior: CompositeLeaseToken, overlap: bool) -> CompositeLea
         sequence: a.sequence + 1,
         stamp: CompositeStamp {
             commit: a.stamp.commit + 1,
-            ready_ns: t - 1_000_000,
+            // For an overlapping synthetic fixture, C was acquired 1ms
+            // after the exact retained B, not after the first wire roundtrip.
+            ready_ns: if overlap {
+                a.stamp.ready_ns + 1_000_000
+            } else {
+                t - 1_000_000
+            },
             ..a.stamp
         },
     };
@@ -688,6 +694,40 @@ fn lease_from_token(token: CompositeLeaseToken) -> Arc<ReducedLease> {
     let digest = Sha256::digest(&frame).into();
     Arc::new(ReducedLease::new(1, token, frame.clone().into(), frame.into(), [digest; 2]).unwrap())
 }
+#[derive(Clone, Copy)]
+enum OverlapFixture {
+    Exact,
+    SlotAlias,
+    ChangedDigest,
+}
+fn overlapping_leases(kind: OverlapFixture) -> (Arc<ReducedLease>, Arc<ReducedLease>) {
+    // These are synthetic already-acquired inputs, not new real captures on
+    // each response. Prepare both immutable tensors and independent digests
+    // before stamping either pair and before the first private wire transfer.
+    let first_a = vec![0; FRAME_BYTES].into_boxed_slice();
+    let first_b = first_a.clone();
+    let mut next_a = first_b.clone();
+    let next_b = first_b.clone();
+    if matches!(kind, OverlapFixture::ChangedDigest) {
+        next_a[..4].copy_from_slice(&0.5f32.to_le_bytes());
+    }
+    let zero: Hash = Sha256::digest(&first_a).into();
+    let alternate: Hash = Sha256::digest(&next_a).into();
+    let first_token = reduced_token();
+    let mut next_token = continuation_token(first_token, true);
+    if matches!(kind, OverlapFixture::SlotAlias) {
+        next_token.a.ticket += 1;
+        next_token.b.ticket += 1;
+    }
+    let first = Arc::new(ReducedLease::new(1, first_token, first_a, first_b, [zero; 2]).unwrap());
+    let next =
+        Arc::new(ReducedLease::new(1, next_token, next_a, next_b, [alternate, zero]).unwrap());
+    assert_eq!(next.key().first, first.key().second);
+    assert_eq!(next.key().a_pts, first.key().b_pts);
+    assert_eq!(next.key().deadline, next.key().a_pts + 250_000_000);
+    (first, next)
+}
+
 #[test]
 fn actual_reduced_session_refuses_cross_domain_continuation() {
     let (mut c, _native, _supervisor) = reduced_controller("normal", None);
@@ -722,16 +762,13 @@ fn actual_reduced_session_refuses_cross_domain_continuation() {
 fn actual_reduced_session_refuses_overlapping_anchor_alias() {
     let (mut c, _native, _supervisor) = reduced_controller("normal", None);
     c.admit_independent(|| true, || Ok([0xaa; 32])).unwrap();
-    let first = reduced_lease();
-    c.exchange(first.clone(), |_| true, |_| Ok([0xbb; 32]))
-        .unwrap();
-    let mut next = continuation_token(first.token(), true);
+    let (first, next) = overlapping_leases(OverlapFixture::SlotAlias);
     // Same exact prior commit/time and geometry, but a different slot lease.
-    next.a.ticket += 1;
-    next.b.ticket += 1;
+    assert_ne!(next.token().a, first.token().b);
+    c.exchange(first, |_| true, |_| Ok([0xbb; 32])).unwrap();
     let called = std::cell::Cell::new(false);
     let result = c.exchange(
-        lease_from_token(next),
+        next,
         |_| true,
         |_| {
             called.set(true);
@@ -752,10 +789,10 @@ fn actual_reduced_session_refuses_overlapping_anchor_alias() {
 fn actual_reduced_session_exact_overlapping_anchor_is_accepted() {
     let (mut c, mut native, mut supervisor) = reduced_controller("normal", None);
     c.admit_independent(|| true, || Ok([0xaa; 32])).unwrap();
-    let first = reduced_lease();
-    c.exchange(first.clone(), |_| true, |_| Ok([0xbb; 32]))
-        .unwrap();
-    let next = lease_from_token(continuation_token(first.token(), true));
+    let (first, next) = overlapping_leases(OverlapFixture::Exact);
+    assert_eq!(next.token().a, first.token().b);
+    assert_eq!(next.reduced_digests()[0], first.reduced_digests()[1]);
+    c.exchange(first, |_| true, |_| Ok([0xbb; 32])).unwrap();
     c.exchange(next, |_| true, |_| Ok([0xbb; 32])).unwrap();
     c.finish(now().unwrap() + 1_000_000_000, || true).unwrap();
     native.success();
@@ -766,17 +803,13 @@ fn actual_reduced_session_exact_overlapping_anchor_is_accepted() {
 fn actual_reduced_session_refuses_overlapping_reduced_digest_change() {
     let (mut c, _native, _supervisor) = reduced_controller("normal", None);
     c.admit_independent(|| true, || Ok([0xaa; 32])).unwrap();
-    let first = reduced_lease();
-    c.exchange(first.clone(), |_| true, |_| Ok([0xbb; 32]))
-        .unwrap();
-    let next = continuation_token(first.token(), true);
-    // Same exact B slot/commit/time, but an independently hashed different
-    // normalized reduced tensor. Reject before the native test peer can see it.
-    let mut a = vec![0; FRAME_BYTES];
-    a[..4].copy_from_slice(&0.5f32.to_le_bytes());
-    let b = vec![0; FRAME_BYTES];
-    let hashes = [Sha256::digest(&a).into(), Sha256::digest(&b).into()];
-    let lease = Arc::new(ReducedLease::new(1, next, a.into(), b.into(), hashes).unwrap());
+    let (first, lease) = overlapping_leases(OverlapFixture::ChangedDigest);
+    // Both otherwise valid leases already passed the real constructor before
+    // transport. Same exact B slot/commit/time; different normalized tensor.
+    // The exact pre-send StalePair predicate, not a time/shape/hash error.
+    assert_eq!(lease.token().a, first.token().b);
+    assert_ne!(lease.reduced_digests()[0], first.reduced_digests()[1]);
+    c.exchange(first, |_| true, |_| Ok([0xbb; 32])).unwrap();
     assert!(matches!(
         c.exchange(lease, |_| true, |_| panic!("stale digest profile callback")),
         Err(Error::Receiver(ally_rs01_receiver::Error::StalePair))
