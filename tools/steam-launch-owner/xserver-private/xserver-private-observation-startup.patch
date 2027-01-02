@@ -1,0 +1,188 @@
+--- a/dix/main.c
++++ b/dix/main.c
+@@ -118,6 +118,10 @@
+ #endif
+ 
+ extern void Dispatch(void);
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++extern void ally_private_observation_validate_arguments(int argc, char **argv);
++extern void ally_private_observation_validate_parsed(void);
++#endif
+ 
+ CallbackListPtr RootWindowFinalizeCallback = NULL;
+ 
+@@ -135,12 +139,23 @@
+ 
+     CheckUserAuthorization();
+ 
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    /* Before parsing or CreateWellKnownSockets: no global fallback. */
++    ally_private_observation_validate_arguments(argc, argv);
++#endif
+     ProcessCommandLine(argc, argv);
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    ally_private_observation_validate_parsed();
++#endif
+ 
+     alwaysCheckForInput[0] = 0;
+     alwaysCheckForInput[1] = 1;
+     while (1) {
+         serverGeneration++;
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++        if (serverGeneration != 1)
++            FatalError("Private observation diagnostic cannot reset\n");
++#endif
+         ScreenSaverTime = defaultScreenSaverTime;
+         ScreenSaverInterval = defaultScreenSaverInterval;
+         ScreenSaverBlanking = defaultScreenSaverBlanking;
+--- a/hw/xwayland/xwayland.c
++++ b/hw/xwayland/xwayland.c
+@@ -126,6 +126,38 @@
+ static int wm_fd = -1;
+ static int listen_fds[5] = { -1, -1, -1, -1, -1 };
+ static int listen_fd_count = 0;
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++static Bool ally_private_observation_option = FALSE;
++
++/* Diagnostic binary accepts only one explicit fixed-role rootful launch.
++ * -version is permitted solely for the existing early exit. */
++void
++ally_private_observation_validate_arguments(int argc, char **argv)
++{
++    static const char *const exact[] = {
++        ":42", "-listenfd", "201", "-displayfd", "204", "-auth",
++        "/proc/self/fd/203", "-nolisten", "tcp", "-noreset", "-shm",
++        "-geometry", "640x480", "-ally-private-observation-only"
++    };
++    if (argc == 2 && !strcmp(argv[1], "-version"))
++        return;
++    if (argc != (int) ARRAY_SIZE(exact) + 1)
++        FatalError("Private observation diagnostic exact argv required\n");
++    for (unsigned int i = 0; i < ARRAY_SIZE(exact); ++i) {
++        if (strcmp(argv[i + 1], exact[i]))
++            FatalError("Private observation diagnostic exact argv required\n");
++    }
++}
++
++void
++ally_private_observation_validate_parsed(void)
++{
++    if (!ally_private_observation_option || !NoListenAll ||
++        listen_fd_count != 1 || listen_fds[0] != 201 ||
++        wm_fd >= 0 || init_fd >= 0)
++        FatalError("Private observation diagnostic fixed listener required\n");
++}
++#endif
+ 
+ static void
+ xwl_show_version(void)
+@@ -179,6 +211,12 @@
+ int
+ ddxProcessArgument(int argc, char *argv[], int i)
+ {
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    if (strcmp(argv[i], "-ally-private-observation-only") == 0) {
++        ally_private_observation_option = TRUE;
++        return 1;
++    }
++#endif
+     if (strcmp(argv[i], "-rootless") == 0) {
+         return 1;
+     }
+--- a/os/connection.c
++++ b/os/connection.c
+@@ -117,6 +117,7 @@
+ #include "probes.h"
+ #ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
+ #include "ally_private_accept.h"
++#include "observation_bootstrap.h"
+ #endif
+ 
+ struct ospoll   *server_poll;
+@@ -1016,7 +1017,13 @@
+ {
+     char port[PATH_MAX];
+     XtransConnInfo ciptr;
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    const char *display_env = NULL;
++    if (getenv("DISPLAY") != NULL)
++        FatalError("Private observation diagnostic DISPLAY must be absent\n");
++#else
+     const char *display_env = getenv("DISPLAY");
++#endif
+ 
+     /* First check if display_env matches a <absolute path to unix socket>[.<screen number>] scheme (eg: launchd) */
+     if (display_env && display_env[0] == '/') {
+@@ -1049,11 +1056,25 @@
+     /* Make our XtransConnInfo
+      * TRANS_SOCKET_LOCAL_INDEX = 5 from Xtrans.c
+      */
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    if (fd != AXB_LISTENER || noxauth || ListenTransCount != 0 ||
++        !NoListenAll || display_env)
++        FatalError("Private observation diagnostic exact reopen required\n");
++#endif
+     ciptr = _XSERVTransReopenCOTSServer(5, fd, port);
+     if (ciptr == NULL) {
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++        FatalError("Private observation diagnostic Xtrans reopen refused\n");
++#endif
+         ErrorF("Got NULL while trying to Reopen listen port.\n");
+         return;
+     }
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    /* Xtrans successfully reopened the actual inherited listener. No
++     * stock registration or callback before exact fixed-role bootstrap. */
++    if (_XSERVTransGetConnectionNumber(ciptr) != fd || !axb_child_init(fd))
++        FatalError("Private observation diagnostic bootstrap refused\n");
++#endif
+ 
+     if (noxauth)
+         ciptr->flags = ciptr->flags | TRANS_NOXAUTH;
+@@ -1069,7 +1090,12 @@
+     ListenTransConns[ListenTransCount] = ciptr;
+     ListenTransFds[ListenTransCount] = fd;
+ 
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++    if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL))
++        FatalError("Private observation diagnostic listener registration failed\n");
++#else
+     SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL);
++#endif
+ 
+     /* Increment the count */
+     ListenTransCount++;
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -88,3 +88,7 @@
+         description: 'Build development documentation')
+ option('docs-pdf', type: 'combo', choices: ['true', 'false', 'auto'], value: 'auto',
+         description: 'Whether to build PDF version of documentation. Setting is ignored if documentation is not built.')
++
++# Explicit experimental refusal-only binary; stock configuration remains OFF.
++option('ally_private_observation', type: 'boolean', value: false,
++       description: 'Build private AXB1/AXO1 refusal-only diagnostic (not a game server)')
+--- a/meson.build
++++ b/meson.build
+@@ -10,6 +10,9 @@
+ 
+ add_project_arguments('-DHAVE_DIX_CONFIG_H', language: ['c', 'objc'])
+ cc = meson.get_compiler('c')
++if get_option('ally_private_observation')
++    add_project_arguments('-DALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY', language: 'c')
++endif
+ 
+ add_project_arguments('-fno-strict-aliasing', language : 'c')
+ add_project_arguments('-fvisibility=hidden', language : 'c')
+--- a/os/meson.build
++++ b/os/meson.build
+@@ -18,6 +18,9 @@
+     'xprintf.c',
+     'log.c',
+ ]
++if get_option('ally_private_observation')
++    srcs_os += ['observation_provider.c', 'observation_bootstrap.c']
++endif
+ 
+ # Wrapper code for missing C library functions. Note that conf_data contains either '1' or false.
+ srcs_libc = []
