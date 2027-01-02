@@ -86,7 +86,10 @@ child; a pidfd establishes process lifetime, not Steam app identity or
 ownership of any client surface. An inherited socket holder cannot extend
 the candidate past the original peer pidfd lifetime. No arbitrary proc
 scan or executable/environment inspection is performed. No proof of a
-full descendant tree or physical compositor is claimed.
+full descendant tree or physical compositor is claimed. A separate inactive
+[original client lineage diagnostic](ORIGINAL-CLIENT-LINEAGE.md) can
+corroborate a socket-specific original peer's bounded live `/proc` parent
+chain; it supplies no current-holder, exclusive-title or source authority.
 
 ## Integration still required
 

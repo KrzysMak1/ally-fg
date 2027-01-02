@@ -201,6 +201,8 @@ class LaunchOwner:
         self.master = False
         self.closed = False
         self.lease = None
+        self._lease_birth = None  # exact accepted (PID,start_ticks), diagnostic only
+        self._lease_pidfds = None  # original wrapper PID + retained pidfd stat observations
         self.listener = None
         self.directory = None
         self.socket_identity = None
@@ -227,6 +229,8 @@ class LaunchOwner:
         if self.lease is not None:
             _launch, conn, childfd, peerfd = self.lease
             self.lease = None
+            self._lease_birth = None
+            self._lease_pidfds = None
             conn.close(); os.close(childfd); os.close(peerfd)
 
     def close(self):
@@ -321,11 +325,17 @@ class LaunchOwner:
             if birth in self.seen_children: return None
             if (self.epoch >= MAX_U64 - 1 or self.revision == MAX_U64 or
                     len(self.seen_children) >= MAX_LAUNCHES): self._drop(); return None
+            # Keep the original retained pidfd stat observations for optional
+            # read-only lineage diagnostics. No new candidate authority.
+            child_stat,peer_stat=os.fstat(childfd),os.fstat(peerfd)
+            pidfds=(peer,(child_stat.st_dev,child_stat.st_ino),(peer_stat.st_dev,peer_stat.st_ino))
             self._drop()
             self.seen_children.add(birth)
             self.epoch += 1
             launch = Launch(self.session, self.epoch, app, pid)
             self.lease = (launch, conn, childfd, peerfd)
+            self._lease_birth = birth
+            self._lease_pidfds = pidfds
             conn = None; received.clear(); peerfd = None
             return self.current_launch()
         except (OSError, ValueError, struct.error):
