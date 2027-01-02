@@ -64,7 +64,10 @@ X client, finish Xserver readiness, start frame generation or give authority
 to the presentation scheduler. Integrating a real trusted cross-process
 owner, establishing actual private endpoint/accepted-listener provenance,
 proving the current title transport and exact selected compositor source,
-and physical device acceptance remain separate HOLD gates.
+and physical device acceptance remain separate HOLD gates. An inactive
+[AXO1 receiver diagnostic](ACCEPTED-OBSERVATION.md) can temporarily borrow
+one actual received stream descriptor from an explicitly trusted sender and
+invoke this seam; it provides no authority and is not connected to Xserver.
 
 The normal-user Linux tests create actual neutral subprocesses, original
 socketpairs inside the direct child and grandchild, and transfer only the
