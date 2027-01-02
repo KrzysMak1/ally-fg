@@ -1,5 +1,6 @@
 //! Private neutral SC01/SA01 controller, separate from process/hardware authority.
 #![cfg(target_os = "linux")]
+pub use ally_rs01_receiver::{CompositeLeaseToken, CompositeSlot, CompositeStamp, ReducedLease};
 use ally_rs01_receiver::{EvidenceDigests, Hash, PairKey, Receiver, RetainedPair};
 use ally_vulkan_native::{FrameExtent, RifeInputs};
 use sha2::{Digest, Sha256};
@@ -52,6 +53,49 @@ enum Phase {
     Poisoned,
 }
 
+#[derive(Clone)]
+enum Retention {
+    Native(Arc<RetainedPair>),
+    Reduced(Arc<ReducedLease>),
+}
+impl Retention {
+    fn key(&self) -> PairKey {
+        match self {
+            Self::Native(p) => p.key(),
+            Self::Reduced(p) => p.key(),
+        }
+    }
+    fn reduced(&self) -> bool {
+        matches!(self, Self::Reduced(_))
+    }
+    fn stage(
+        &self,
+        receiver: &mut Receiver,
+        check: &impl Fn() -> bool,
+    ) -> ally_rs01_receiver::Result<()> {
+        match self {
+            Self::Native(p) => receiver.stage(p.clone(), |_| check()),
+            Self::Reduced(p) => receiver.stage_reduced(p.clone(), |_| check()),
+        }
+    }
+    fn receipt(
+        &self,
+        receiver: &mut Receiver,
+        check: &impl Fn() -> bool,
+    ) -> ally_rs01_receiver::Result<EvidenceDigests> {
+        match self {
+            Self::Native(p) => {
+                receiver.accept_receipt(p, |_| check())?;
+                receiver.diagnostic_receipt_evidence(p, |_| check())
+            }
+            Self::Reduced(p) => {
+                receiver.accept_reduced_receipt(p, |_| check())?;
+                receiver.reduced_receipt_evidence(p, |_| check())
+            }
+        }
+    }
+}
+
 /// Three private controller channels plus exact result/receipt reader.
 /// No process ownership is accepted or created here. The external direct
 /// process owner must already own the exact two groups, invalidate current
@@ -67,7 +111,8 @@ pub struct Controller {
     phase: Phase,
     count: u32,
     last: Option<PairKey>,
-    pending: Option<Arc<RetainedPair>>,
+    pending: Option<Retention>,
+    reduced_mode: bool,
     chain: Sha256,
 }
 
@@ -103,6 +148,7 @@ impl Controller {
             generation,
             expected_report,
             admission_deadline,
+            false,
         )
     }
 
@@ -128,6 +174,7 @@ impl Controller {
             generation,
             ZERO,
             admission_deadline,
+            false,
         )
     }
     fn new_inner(
@@ -140,8 +187,9 @@ impl Controller {
         generation: u64,
         expected_report: Hash,
         admission_deadline: u64,
+        reduced_mode: bool,
     ) -> Result<Self> {
-        if generation == 0 {
+        if generation == 0 || reduced_mode && expected_report != ZERO {
             return Err(Error::Invalid);
         }
         live(admission_deadline, MAX_ADMISSION_NS, &|| true)?;
@@ -178,7 +226,9 @@ impl Controller {
         for (fd, info) in [&request, &cancel, &status].into_iter().zip(&infos) {
             configure(fd.as_raw_fd(), info)?;
         }
-        let receiver = if expected_report == ZERO {
+        let receiver = if reduced_mode {
+            Receiver::new_reduced_awaiting_report(result, receipt, &native, generation)?
+        } else if expected_report == ZERO {
             Receiver::new_awaiting_report(result, receipt, &native, generation)?
         } else {
             Receiver::new(result, receipt, &native, generation, expected_report)?
@@ -195,6 +245,7 @@ impl Controller {
             count: 0,
             last: None,
             pending: None,
+            reduced_mode,
             chain: Sha256::new(),
         })
     }
@@ -273,27 +324,45 @@ impl Controller {
         reduced_b: &[u8],
         current: impl Fn(&RetainedPair) -> bool + Sync,
     ) -> Result<EvidenceDigests> {
+        self.exchange_inner(
+            Retention::Native(retained.clone()),
+            reduced_a,
+            reduced_b,
+            || current(&retained),
+        )
+    }
+    fn exchange_inner(
+        &mut self,
+        retained: Retention,
+        reduced_a: &[u8],
+        reduced_b: &[u8],
+        current: impl Fn() -> bool + Sync,
+    ) -> Result<EvidenceDigests> {
         self.run(|this| {
-            if this.phase != Phase::Idle {
+            if this.phase != Phase::Idle || this.reduced_mode != retained.reduced() {
                 return Err(Error::Busy);
             }
             let key = retained.key();
             validate_key(key, this.generation, this.last)?;
+            // Check before the scoped writer can send any request bytes.
+            // The receiver independently repeats this before reading RS01.
+            if let Retention::Reduced(lease) = &retained {
+                this.receiver.preflight_reduced(lease)?;
+            }
             if this.count >= ally_rs01_receiver::MAX_PAIRS {
                 return Err(Error::Invalid);
             }
-            let check = || current(&retained);
-            live(key.deadline, MAX_PAIR_NS, &check)?;
+            let check = &current;
+            live(key.deadline, MAX_PAIR_NS, check)?;
             for frame in [reduced_a, reduced_b] {
-                validate_frame(frame, key.deadline, &check)?;
+                validate_frame(frame, key.deadline, check)?;
             }
             this.pending = Some(retained.clone());
             this.phase = Phase::Receiving;
             let fd = this.request.as_ref().ok_or(Error::Poisoned)?.as_raw_fd();
             let request_header = header(b"SC01", 1, INPUT_BYTES as u32, key);
             let failed = AtomicBool::new(false);
-            let pair_current =
-                |pair: &RetainedPair| !failed.load(Ordering::Acquire) && current(pair);
+            let pair_current = || !failed.load(Ordering::Acquire) && current();
             std::thread::scope(|scope| {
                 let writer = scope.spawn(|| {
                     // Panic/error marks the reader's current predicate false
@@ -307,15 +376,15 @@ impl Controller {
                         }
                     }
                     let mut guard = Failure(&failed, false);
-                    let ok = || pair_current(&retained);
+                    let ok = &pair_current;
                     for bytes in [&request_header[..], reduced_a, reduced_b] {
-                        write_exact(fd, bytes, key.deadline, &ok)?;
+                        write_exact(fd, bytes, key.deadline, ok)?;
                     }
                     guard.1 = true;
                     Ok::<_, Error>(())
                 });
                 let staged = catch_unwind(AssertUnwindSafe(|| {
-                    this.receiver.stage(retained.clone(), &pair_current)
+                    retained.stage(&mut this.receiver, &pair_current)
                 }));
                 if !matches!(&staged, Ok(Ok(()))) {
                     failed.store(true, Ordering::Release);
@@ -332,12 +401,9 @@ impl Controller {
                 staged?;
                 Ok::<_, Error>(())
             })?;
-            this.receiver.accept_receipt(&retained, &pair_current)?;
-            let evidence = this
-                .receiver
-                .diagnostic_receipt_evidence(&retained, &pair_current)?;
+            let evidence = retained.receipt(&mut this.receiver, &pair_current)?;
             let raw = read_status(this.status_fd()?, key.deadline, MAX_PAIR_NS, &|| {
-                pair_current(&retained)
+                pair_current()
             })?;
             match_status(
                 &raw,
@@ -349,7 +415,7 @@ impl Controller {
             if evidence.report != this.report {
                 return Err(Error::Mismatch);
             }
-            live(key.deadline, MAX_PAIR_NS, &|| pair_current(&retained))?;
+            live(key.deadline, MAX_PAIR_NS, &|| pair_current())?;
             this.chain.update(raw);
             this.phase = Phase::Ready;
             Ok(evidence)
@@ -366,10 +432,7 @@ impl Controller {
     ) -> Result<R> {
         self.run(|this| {
             if this.phase != Phase::Ready
-                || !this
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| Arc::ptr_eq(p, retained))
+                || !matches!(&this.pending, Some(Retention::Native(p)) if Arc::ptr_eq(p,retained))
             {
                 return Err(Error::Mismatch);
             }
@@ -477,6 +540,111 @@ impl Controller {
                 resume_unwind(panic)
             }
         }
+    }
+}
+
+/// Metadata from exact checked reduced-only transport. It is not a GPU
+/// source proof, native pixel hash, real NPU attestation or display receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReducedDiagnosticReceipt {
+    pub token: CompositeLeaseToken,
+    pub key: PairKey,
+    pub reduced_digests: [Hash; 2],
+    pub evidence: EvidenceDigests,
+}
+/// Explicit diagnostic-only mode with separate type and no native/renderer
+/// API. Caller retains both GPU textures outside Rust through this entire
+/// blocking control-thread exchange; the current callback must be fast,
+/// bounded, Sync, independently owned and reject-only. No stock activation.
+pub struct ReducedDiagnosticController {
+    inner: Controller,
+}
+impl ReducedDiagnosticController {
+    pub fn new_awaiting_report(
+        request: OwnedFd,
+        cancel: OwnedFd,
+        status: OwnedFd,
+        result: OwnedFd,
+        receipt: OwnedFd,
+        native: [BorrowedFd<'_>; 2],
+        generation: u64,
+        admission_deadline: u64,
+    ) -> Result<Self> {
+        Ok(Self {
+            inner: Controller::new_inner(
+                request,
+                cancel,
+                status,
+                result,
+                receipt,
+                native,
+                generation,
+                ZERO,
+                admission_deadline,
+                true,
+            )?,
+        })
+    }
+    pub fn admit_independent(
+        &mut self,
+        current: impl Fn() -> bool,
+        independent: impl FnOnce() -> Result<Hash>,
+    ) -> Result<()> {
+        self.inner.admit_independent(current, independent)
+    }
+    /// Independent trusted private cache owner checks the exact pair profile
+    /// without receiving a status/hash/path from the transport.
+    pub fn exchange(
+        &mut self,
+        lease: Arc<ReducedLease>,
+        current: impl Fn(&ReducedLease) -> bool + Sync,
+        independent_profile: impl FnOnce(&ReducedLease) -> Result<Hash>,
+    ) -> Result<ReducedDiagnosticReceipt> {
+        let [a, b] = lease.reduced();
+        let evidence =
+            self.inner
+                .exchange_inner(Retention::Reduced(lease.clone()), a, b, || current(&lease))?;
+        self.inner.run(|this| {
+            if this.phase != Phase::Ready
+                || !matches!(&this.pending,Some(Retention::Reduced(p)) if Arc::ptr_eq(p,&lease))
+            {
+                return Err(Error::Mismatch);
+            }
+            let key = lease.key();
+            live(key.deadline, MAX_PAIR_NS, &|| current(&lease))?;
+            let profile = independent_profile(&lease)?;
+            live(key.deadline, MAX_PAIR_NS, &|| current(&lease))?;
+            if profile == ZERO || profile != evidence.profile {
+                return Err(Error::Mismatch);
+            }
+            let discarded = this.receiver.discard_reduced(&lease, &current)?;
+            if discarded != evidence {
+                return Err(Error::Mismatch);
+            }
+            live(key.deadline, MAX_PAIR_NS, &|| current(&lease))?;
+            this.last = Some(key);
+            this.count += 1;
+            this.pending = None;
+            this.phase = Phase::Idle;
+            Ok(ReducedDiagnosticReceipt {
+                token: lease.token(),
+                key,
+                reduced_digests: lease.reduced_digests(),
+                evidence,
+            })
+        })
+    }
+    pub fn finish(&mut self, deadline: u64, current: impl Fn() -> bool) -> Result<()> {
+        self.inner.finish(deadline, current)
+    }
+    pub fn cancel(&mut self) {
+        self.inner.cancel();
+    }
+    pub fn is_finished(&self) -> bool {
+        self.inner.is_finished()
+    }
+    pub fn is_poisoned(&self) -> bool {
+        self.inner.is_poisoned()
     }
 }
 

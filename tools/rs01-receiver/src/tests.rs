@@ -612,3 +612,114 @@ fn unbound_receiver_never_reads_and_binding_is_one_shot() {
     assert!(receiver.bind_report([0xaa; 32]).is_err());
     assert!(receiver.is_poisoned());
 }
+
+fn reduced_pair() -> Arc<ReducedLease> {
+    let t = monotonic_ns().unwrap();
+    let a = CompositeStamp {
+        app: 42,
+        width: 641,
+        height: 361,
+        refresh: 60000,
+        window: 3,
+        commit: 7,
+        ready_ns: t - 5_000_000,
+        focus: 11,
+        connector_id: 1,
+    };
+    let b = CompositeStamp {
+        commit: 8,
+        ready_ns: t - 1_000_000,
+        ..a
+    };
+    let token = CompositeLeaseToken {
+        generation: 1,
+        serial: 1,
+        deadline: a.ready_ns + LEASE_FRESHNESS_NS,
+        a: CompositeSlot {
+            index: 0,
+            ticket: 1,
+            sequence: 4,
+            stamp: a,
+        },
+        b: CompositeSlot {
+            index: 1,
+            ticket: 2,
+            sequence: 5,
+            stamp: b,
+        },
+    };
+    let frame = vec![0; REDUCED_FRAME_BYTES];
+    let digest = Sha256::digest(&frame).into();
+    Arc::new(ReducedLease::new(1, token, frame.clone().into(), frame.into(), [digest; 2]).unwrap())
+}
+#[test]
+fn reduced_mode_rejects_native_renderer_and_cross_mode_staging() {
+    let (rx, _tx) = pipe();
+    let (rr, _rt) = pipe();
+    let mut r = Receiver::new(rx, rr, &[], 1, [0xaa; 32]).unwrap();
+    assert!(r.stage_reduced(reduced_pair(), |_| true).is_err());
+    assert!(r.is_poisoned());
+    let (rx, _tx) = pipe();
+    let (rr, _rt) = pipe();
+    let mut r = Receiver::new_reduced_awaiting_report(rx, rr, &[], 1).unwrap();
+    r.bind_report([0xaa; 32]).unwrap();
+    let a = retained(key(1000));
+    assert!(r
+        .with_diagnostic_renderer_input(&a, current(&a), |_, _| panic!(
+            "reduced exposes native renderer"
+        ))
+        .is_err());
+    assert!(r.is_poisoned());
+}
+#[test]
+fn reduced_receiver_actual_receipt_discard_requires_same_arc() {
+    for impostor in [false, true] {
+        let pair = reduced_pair();
+        let k = pair.key();
+        let bytes = payload();
+        let digests = evidence(&bytes);
+        let (rx, tx) = pipe();
+        let (rr, rt) = pipe();
+        let child = thread::spawn(move || {
+            let mut f = std::fs::File::from(tx);
+            f.write_all(&header(k, digests)).unwrap();
+            f.write_all(&bytes).unwrap();
+            send_receipt(rt, &receipt_header(k, digests));
+        });
+        let mut r = Receiver::new_reduced_awaiting_report(rx, rr, &[], 1).unwrap();
+        r.bind_report(digests.report).unwrap();
+        r.stage_reduced(pair.clone(), |p| std::ptr::eq(p, pair.as_ref()))
+            .unwrap();
+        child.join().unwrap();
+        r.accept_reduced_receipt(&pair, |p| std::ptr::eq(p, pair.as_ref()))
+            .unwrap();
+        assert_eq!(
+            r.reduced_receipt_evidence(&pair, |p| std::ptr::eq(p, pair.as_ref()))
+                .unwrap(),
+            digests
+        );
+        if impostor {
+            let [a, b] = pair.reduced();
+            let wrong = Arc::new(
+                ReducedLease::new(
+                    1,
+                    pair.token(),
+                    a.to_vec().into(),
+                    b.to_vec().into(),
+                    pair.reduced_digests(),
+                )
+                .unwrap(),
+            );
+            assert!(r.discard_reduced(&wrong, |_| true).is_err());
+            assert!(r.is_poisoned());
+        } else {
+            assert_eq!(
+                r.discard_reduced(&pair, |p| std::ptr::eq(p, pair.as_ref()))
+                    .unwrap(),
+                digests
+            );
+            r.diagnostic_finish_eof(monotonic_ns().unwrap() + 100_000_000, || true)
+                .unwrap();
+        }
+    }
+}

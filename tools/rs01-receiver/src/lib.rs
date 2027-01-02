@@ -10,6 +10,12 @@ use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
+mod reduced;
+pub use reduced::{
+    CompositeLeaseToken, CompositeSlot, CompositeStamp, ReducedLease, LEASE_FRESHNESS_NS,
+    REDUCED_FRAME_BYTES,
+};
+
 pub const HEADER_BYTES: usize = 212;
 pub const PAYLOAD_BYTES: usize = RIFE_FLOW_BYTES + RIFE_MASK_BYTES;
 pub const MAX_PAIRS: u32 = 32;
@@ -134,8 +140,31 @@ impl EvidenceDigests {
 
 // A receipt is internal, produced only by reading/validating the separate
 // RA01 channel. No public receipt constructor or arbitrary byte-injection API.
+#[derive(Clone)]
+enum Retention {
+    Native(Arc<RetainedPair>),
+    Reduced(Arc<ReducedLease>),
+}
+impl Retention {
+    fn key(&self) -> PairKey {
+        match self {
+            Self::Native(p) => p.key(),
+            Self::Reduced(p) => p.key(),
+        }
+    }
+    fn reduced(&self) -> bool {
+        matches!(self, Self::Reduced(_))
+    }
+    fn same(&self, b: &Self) -> bool {
+        match (self, b) {
+            (Self::Native(a), Self::Native(b)) => Arc::ptr_eq(a, b),
+            (Self::Reduced(a), Self::Reduced(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
 struct Staged {
-    retained: Arc<RetainedPair>,
+    retained: Retention,
     header: [u8; HEADER_BYTES],
     evidence: EvidenceDigests,
     payload: Box<[u8]>,
@@ -161,6 +190,8 @@ pub struct Receiver {
     count: u32,
     last: Option<PairKey>,
     last_now: u64,
+    reduced_mode: bool,
+    last_reduced: Option<reduced::ReducedAnchor>,
 }
 
 impl Receiver {
@@ -188,6 +219,7 @@ impl Receiver {
             forbidden_native,
             generation,
             expected_report,
+            false,
         )
     }
 
@@ -199,7 +231,17 @@ impl Receiver {
         forbidden_native: &[BorrowedFd<'_>],
         generation: u64,
     ) -> Result<Self> {
-        Self::new_inner(fd, receipt_fd, forbidden_native, generation, [0; 32])
+        Self::new_inner(fd, receipt_fd, forbidden_native, generation, [0; 32], false)
+    }
+    /// Distinct opt-in reduced-only metadata diagnostic. No native renderer
+    /// access is possible; independently admitted report is still mandatory.
+    pub fn new_reduced_awaiting_report(
+        fd: OwnedFd,
+        receipt_fd: OwnedFd,
+        forbidden_native: &[BorrowedFd<'_>],
+        generation: u64,
+    ) -> Result<Self> {
+        Self::new_inner(fd, receipt_fd, forbidden_native, generation, [0; 32], true)
     }
     fn new_inner(
         fd: OwnedFd,
@@ -207,6 +249,7 @@ impl Receiver {
         forbidden_native: &[BorrowedFd<'_>],
         generation: u64,
         expected_report: Hash,
+        reduced_mode: bool,
     ) -> Result<Self> {
         if generation == 0 {
             return Err(Error::InvalidPair);
@@ -238,6 +281,8 @@ impl Receiver {
             count: 0,
             last: None,
             last_now: 0,
+            reduced_mode,
+            last_reduced: None,
         })
     }
     /// One-time independent report binding, before reading any field bytes.
@@ -264,12 +309,8 @@ impl Receiver {
         self.fd = None;
         self.receipt_fd = None;
     }
-    fn check_live(
-        &mut self,
-        pair: &RetainedPair,
-        current: &impl Fn(&RetainedPair) -> bool,
-    ) -> Result<u64> {
-        if !current(pair) {
+    fn check_live(&mut self, key: PairKey, current: &impl Fn() -> bool) -> Result<u64> {
+        if !current() {
             return Err(Error::Canceled);
         }
         let now = monotonic_ns()?;
@@ -277,7 +318,7 @@ impl Receiver {
             return Err(Error::Canceled);
         }
         self.last_now = now;
-        pair.key.validate(now)?;
+        key.validate(now)?;
         Ok(now)
     }
     fn ordering(&self, key: PairKey) -> Result<()> {
@@ -298,6 +339,22 @@ impl Receiver {
         Ok(())
     }
 
+    /// Before sending any request bytes, check the exact independently
+    /// supplied lease against this reduced-only session's prior consumed B.
+    /// A controller must poison/cancel on failure, not change domains within
+    /// an admitted generation. The receiver repeats this check before read.
+    pub fn preflight_reduced(&self, retained: &ReducedLease) -> Result<()> {
+        if !self.reduced_mode || self.report == [0; 32] || !matches!(self.phase, Phase::Idle) {
+            return Err(Error::InvalidPair);
+        }
+        self.ordering(retained.key())?;
+        match &self.last_reduced {
+            None if self.count == 0 => Ok(()),
+            Some(anchor) if self.count != 0 && anchor.accepts(retained) => Ok(()),
+            _ => Err(Error::StalePair),
+        }
+    }
+
     /// Drain the private pipe while the writer is running, but retain only
     /// UNACCEPTED owned bytes internally. The writer emits its separate
     /// receipt after the full write; waiting for that receipt before
@@ -307,7 +364,19 @@ impl Receiver {
         retained: Arc<RetainedPair>,
         current: impl Fn(&RetainedPair) -> bool,
     ) -> Result<()> {
-        if self.report == [0; 32] {
+        let check = || current(&retained);
+        self.stage_source(Retention::Native(retained.clone()), &check)
+    }
+    pub fn stage_reduced(
+        &mut self,
+        retained: Arc<ReducedLease>,
+        current: impl Fn(&ReducedLease) -> bool,
+    ) -> Result<()> {
+        let check = || current(&retained);
+        self.stage_source(Retention::Reduced(retained.clone()), &check)
+    }
+    fn stage_source(&mut self, retained: Retention, current: &impl Fn() -> bool) -> Result<()> {
+        if self.report == [0; 32] || retained.reduced() != self.reduced_mode {
             self.poison();
             return Err(Error::InvalidPair);
         }
@@ -316,7 +385,7 @@ impl Receiver {
             Phase::Idle => (),
             _ => return Err(Error::Busy),
         }
-        let outcome = catch_unwind(AssertUnwindSafe(|| self.stage_inner(retained, &current)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.stage_inner(retained, current)));
         match outcome {
             Ok(Ok(staged)) => {
                 self.phase = Phase::Staged(staged);
@@ -332,30 +401,30 @@ impl Receiver {
             }
         }
     }
-    fn stage_inner(
-        &mut self,
-        retained: Arc<RetainedPair>,
-        current: &impl Fn(&RetainedPair) -> bool,
-    ) -> Result<Staged> {
-        self.check_live(&retained, current)?;
-        self.ordering(retained.key)?;
+    fn stage_inner(&mut self, retained: Retention, current: &impl Fn() -> bool) -> Result<Staged> {
+        let key = retained.key();
+        self.check_live(key, current)?;
+        self.ordering(key)?;
+        if let Retention::Reduced(lease) = &retained {
+            self.preflight_reduced(lease)?;
+        }
         let fd = self.fd.as_ref().ok_or(Error::Poisoned)?.as_raw_fd();
         let mut header = [0; HEADER_BYTES];
-        self.read_exact(fd, &retained, current, &mut header)?;
-        let evidence = parse_header(&header, retained.key, self.report)?;
+        self.read_exact(fd, key, current, &mut header)?;
+        let evidence = parse_header(&header, key, self.report)?;
         // Fixed allocation only after the actual header is admitted.
         let mut payload = Vec::new();
         payload
             .try_reserve_exact(PAYLOAD_BYTES)
             .map_err(|_| Error::Allocation)?;
         payload.resize(PAYLOAD_BYTES, 0);
-        self.read_exact(fd, &retained, current, &mut payload)?;
-        self.check_live(&retained, current)?;
+        self.read_exact(fd, key, current, &mut payload)?;
+        self.check_live(key, current)?;
         if Hash::from(Sha256::digest(&payload)) != evidence.fields {
             return Err(Error::EvidenceMismatch);
         }
         validate_fields(&payload)?;
-        self.check_live(&retained, current)?;
+        self.check_live(key, current)?;
         Ok(Staged {
             retained,
             header,
@@ -366,13 +435,13 @@ impl Receiver {
     fn read_exact(
         &mut self,
         fd: i32,
-        pair: &RetainedPair,
-        current: &impl Fn(&RetainedPair) -> bool,
+        key: PairKey,
+        current: &impl Fn() -> bool,
         mut bytes: &mut [u8],
     ) -> Result<()> {
         while !bytes.is_empty() {
-            let now = self.check_live(pair, current)?;
-            let wait = (pair.key.deadline - now).min(50_000_000);
+            let now = self.check_live(key, current)?;
+            let wait = (key.deadline - now).min(50_000_000);
             let ms = wait.div_ceil(1_000_000) as i32;
             let mut item = libc::pollfd {
                 fd,
@@ -390,7 +459,7 @@ impl Receiver {
             if n == 0 {
                 continue;
             }
-            self.check_live(pair, current)?;
+            self.check_live(key, current)?;
             if item.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
                 return Err(Error::Incomplete);
             }
@@ -413,7 +482,7 @@ impl Receiver {
             }
             bytes = &mut bytes[n as usize..];
         }
-        self.check_live(pair, current)?;
+        self.check_live(key, current)?;
         Ok(())
     }
 
@@ -426,6 +495,21 @@ impl Receiver {
         retained: &Arc<RetainedPair>,
         current: impl Fn(&RetainedPair) -> bool,
     ) -> Result<()> {
+        self.accept_source(&Retention::Native(retained.clone()), &|| current(retained))
+    }
+    pub fn accept_reduced_receipt(
+        &mut self,
+        retained: &Arc<ReducedLease>,
+        current: impl Fn(&ReducedLease) -> bool,
+    ) -> Result<()> {
+        self.accept_source(&Retention::Reduced(retained.clone()), &|| current(retained))
+    }
+    fn accept_source(&mut self, retained: &Retention, current: &impl Fn() -> bool) -> Result<()> {
+        if retained.reduced() != self.reduced_mode {
+            self.poison();
+            return Err(Error::InvalidPair);
+        }
+        let key = retained.key();
         let staged = match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Staged(staged) => staged,
             Phase::Poisoned => {
@@ -442,13 +526,13 @@ impl Receiver {
             }
         };
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            if !Arc::ptr_eq(retained, &staged.retained) {
+            if !retained.same(&staged.retained) {
                 return Err(Error::StalePair);
             }
-            self.check_live(retained, &current)?;
+            self.check_live(key, current)?;
             let fd = self.receipt_fd.as_ref().ok_or(Error::Poisoned)?.as_raw_fd();
             let mut receipt = [0; HEADER_BYTES];
-            self.read_exact(fd, retained, &current, &mut receipt)?;
+            self.read_exact(fd, key, current, &mut receipt)?;
             // RA01 contains no payload. Its identity and all four digests
             // exactly repeat RS01, but come from the separate trusted pipe.
             if &receipt[..4] != b"RA01"
@@ -460,16 +544,16 @@ impl Receiver {
             }
             receipt[..4].copy_from_slice(b"RS01");
             receipt[8..12].copy_from_slice(&(PAYLOAD_BYTES as u32).to_le_bytes());
-            let receipt_evidence = parse_header(&receipt, retained.key, self.report)?;
+            let receipt_evidence = parse_header(&receipt, key, self.report)?;
             if receipt_evidence != staged.evidence {
                 return Err(Error::EvidenceMismatch);
             }
-            self.check_live(retained, &current)?;
+            self.check_live(key, current)?;
             Ok(())
         }));
         match outcome {
             Ok(Ok(())) => {
-                self.last = Some(retained.key);
+                self.last = Some(key);
                 self.count += 1;
                 self.phase = Phase::Ready(staged);
                 Ok(())
@@ -493,8 +577,26 @@ impl Receiver {
         retained: &Arc<RetainedPair>,
         current: impl Fn(&RetainedPair) -> bool,
     ) -> Result<EvidenceDigests> {
+        self.source_evidence(&Retention::Native(retained.clone()), &|| current(retained))
+    }
+    pub fn reduced_receipt_evidence(
+        &mut self,
+        retained: &Arc<ReducedLease>,
+        current: impl Fn(&ReducedLease) -> bool,
+    ) -> Result<EvidenceDigests> {
+        self.source_evidence(&Retention::Reduced(retained.clone()), &|| current(retained))
+    }
+    fn source_evidence(
+        &mut self,
+        retained: &Retention,
+        current: &impl Fn() -> bool,
+    ) -> Result<EvidenceDigests> {
+        if retained.reduced() != self.reduced_mode {
+            self.poison();
+            return Err(Error::InvalidPair);
+        }
         let evidence = match &self.phase {
-            Phase::Ready(ready) if Arc::ptr_eq(retained, &ready.retained) => ready.evidence,
+            Phase::Ready(ready) if retained.same(&ready.retained) => ready.evidence,
             Phase::Ready(_) => {
                 self.poison();
                 return Err(Error::StalePair);
@@ -503,8 +605,49 @@ impl Receiver {
             Phase::Poisoned => return Err(Error::Poisoned),
             _ => return Err(Error::NoRecord),
         };
-        match catch_unwind(AssertUnwindSafe(|| self.check_live(retained, &current))) {
+        match catch_unwind(AssertUnwindSafe(|| {
+            self.check_live(retained.key(), current)
+        })) {
             Ok(Ok(_)) => Ok(evidence),
+            Ok(Err(e)) => {
+                self.poison();
+                Err(e)
+            }
+            Err(panic) => {
+                self.poison();
+                resume_unwind(panic)
+            }
+        }
+    }
+
+    pub fn discard_reduced(
+        &mut self,
+        retained: &Arc<ReducedLease>,
+        current: impl Fn(&ReducedLease) -> bool,
+    ) -> Result<EvidenceDigests> {
+        if !self.reduced_mode {
+            self.poison();
+            return Err(Error::InvalidPair);
+        }
+        let key = retained.key();
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let ready = match std::mem::replace(&mut self.phase, Phase::Idle) {
+                Phase::Ready(ready)
+                    if Retention::Reduced(retained.clone()).same(&ready.retained) =>
+                {
+                    ready
+                }
+                _ => return Err(Error::NoRecord),
+            };
+            self.check_live(key, &|| current(retained))?;
+            let evidence = ready.evidence;
+            drop(ready); // no native/field access; discard exact accepted payload
+            self.check_live(key, &|| current(retained))?;
+            self.last_reduced = Some(reduced::ReducedAnchor::from_lease(retained));
+            Ok(evidence)
+        }));
+        match outcome {
+            Ok(Ok(evidence)) => Ok(evidence),
             Ok(Err(e)) => {
                 self.poison();
                 Err(e)
@@ -630,14 +773,21 @@ impl Receiver {
         current: impl Fn(&RetainedPair) -> bool,
         use_fields: impl for<'a> FnOnce(RifeInputs<'a>, FrameExtent) -> R,
     ) -> Result<R> {
+        if self.reduced_mode {
+            self.poison();
+            return Err(Error::InvalidPair);
+        }
+        let identity = Retention::Native(retained.clone());
+        let check = || current(retained);
+        let key = retained.key();
         let ready = match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Ready(ready) => ready,
             Phase::Staged(staged) => {
-                if !Arc::ptr_eq(retained, &staged.retained) {
+                if !identity.same(&staged.retained) {
                     self.poison();
                     return Err(Error::StalePair);
                 }
-                let live = catch_unwind(AssertUnwindSafe(|| self.check_live(retained, &current)));
+                let live = catch_unwind(AssertUnwindSafe(|| self.check_live(key, &check)));
                 match live {
                     Ok(Ok(_)) => (),
                     Ok(Err(e)) => {
@@ -663,10 +813,10 @@ impl Receiver {
             }
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
-            if !Arc::ptr_eq(retained, &ready.retained) {
+            if !identity.same(&ready.retained) {
                 return Err(Error::StalePair);
             }
-            self.check_live(retained, &current)?;
+            self.check_live(key, &check)?;
             let extent = retained.key.geometry()?;
             let input = RifeInputs {
                 frame_a: &retained.a,
@@ -675,9 +825,9 @@ impl Receiver {
                 mask: &ready.payload[RIFE_FLOW_BYTES..],
             };
             input.validate(extent).map_err(|_| Error::InvalidFields)?;
-            self.check_live(retained, &current)?;
+            self.check_live(key, &check)?;
             let result = use_fields(input, extent);
-            self.check_live(retained, &current)?;
+            self.check_live(key, &check)?;
             Ok(result)
         }));
         match result {
