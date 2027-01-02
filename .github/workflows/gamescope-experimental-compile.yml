@@ -18,6 +18,10 @@ on:
       - 'tools/gamescope-integration/release_binding_observation.hpp'
       - 'tools/gamescope-integration/release_binding_fixture.inc'
       - 'tools/gamescope-integration/verify_release_binding_observation.py'
+      - 'tools/gamescope-integration/gamescope-composite-reduced.patch'
+      - 'tools/gamescope-integration/composite_private_gpu_copy_reduced.hpp'
+      - 'tools/gamescope-integration/composite_reduced_*'
+      - 'tools/gamescope-integration/verify_composite_reduced_*'
       - 'tools/gamescope-integration/gamescope-composite-gpu-copy.patch'
       - 'tools/gamescope-integration/composite_gpu_copy_stamp.hpp'
       - 'tools/gamescope-integration/composite_private_gpu_copy.hpp'
@@ -62,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [viewport-metadata-only, drm-passive-macro-only, early-source-owner, viewport-sample, exact-commit-origin, viewport-logical-overlay, backend-release-observation, composite-gpu-copy]
+        profile: [viewport-metadata-only, drm-passive-macro-only, early-source-owner, viewport-sample, exact-commit-origin, viewport-logical-overlay, backend-release-observation, composite-gpu-copy, composite-reduced]
     defaults:
       run:
         shell: bash
@@ -82,7 +86,7 @@ jobs:
             pixman systemd-libs seatd lcms2 xcb-util-wm libdisplay-info hwdata
           # Only the copy profile executes a neutral CPU Vulkan fixture.
           # Official Arch packages, no actual Gamescope or display execution.
-          if [[ "${{ matrix.profile }}" == composite-gpu-copy ]]; then
+          if [[ "${{ matrix.profile }}" == composite-gpu-copy || "${{ matrix.profile }}" == composite-reduced ]]; then
             pacman -S --needed --noconfirm vulkan-swrast vulkan-validation-layers
           fi
           # Only the disposable container's downloaded package cache.
@@ -101,7 +105,7 @@ jobs:
           ALLY_COMPILE_PROFILE: ${{ matrix.profile }}
         run: |
           set -euo pipefail
-          if [[ "$ALLY_COMPILE_PROFILE" == composite-gpu-copy ]]; then
+          if [[ "$ALLY_COMPILE_PROFILE" == composite-gpu-copy || "$ALLY_COMPILE_PROFILE" == composite-reduced ]]; then
             icd=/usr/share/vulkan/icd.d/lvp_icd.json
             test -f "$icd"
             pacman -Ql vulkan-swrast | grep -Fx "vulkan-swrast $icd"

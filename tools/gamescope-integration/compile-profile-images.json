@@ -112,5 +112,25 @@
     "src/wlserver.hpp": "67f8d613357b64545d257c20001369ef7cc84505c9ec0d8cff4f76cb19a22a39",
     "src/AllyFG/composite_gpu_copy_stamp.hpp": "988f3bc41eb66ff9c835c77604d527e4d7933f6b944ba0a680a89ded3f3aac1b",
     "src/AllyFG/composite_private_gpu_copy.hpp": "6a1f6ba9c53fd3ec8cb2debc914bb17141e262073bd787ab7b0b2c52ede63e9d"
+  },
+  "composite-reduced": {
+    "src/AllyFG/stock_downscale.hpp": "9247e43986e34b8a3e1b649dd04d95b041cbeb348c6a6d603e42be740f42f645",
+    "src/AllyFG/viewport_commit_metadata.hpp": "9803f284c5c064facd6aeb19d061628346d2f66d4fe804e49a7f35a376dcad5a",
+    "src/AllyFG/viewport_geometry.hpp": "7c2927ff9d6a2c3cce9a0068187320c9f95931625d004f4c87b5f4000a943f21",
+    "src/AllyFG/viewport_gpu_coordinates.hpp": "59e9c5845d1b9c959243360c2373c9c9272ee37e3f2ea3363b844305dd4a693e",
+    "src/AllyFG/viewport_sample_bounds.hpp": "470288b406de46eafe139006709d7b29883389d5ed3b35503bd63a345f9bc604",
+    "src/commit.cpp": "35c7b01b9b4a138df0623cb217e782ba04623eea967bd84a18fbbc9ea0ce5787",
+    "src/commit.h": "96a8592449b539f7b8d231b607a4b3800823deb18a8b19f093aed3a54ea0eb0d",
+    "src/meson.build": "49eb448892d9b3fbbe098df7f1edabf51f91fdb98af93f7e62ae805b49bc5901",
+    "src/rendervulkan.cpp": "3838b3bb37291a1b9d501380f266d5f0b5af45c6a082165365e049a31c5a46ad",
+    "src/rendervulkan.hpp": "6bdb6fa57713aa787a293774fbdf76e22f99c34ca853bfdf05f632f56b59bc5b",
+    "src/shaders/cs_allyfg_viewport_sample.comp": "bae52b1e67508aa97bb3b12703272641262826df73269abeebe4f6b5e0ec4bb8",
+    "src/steamcompmgr.cpp": "46e04ecd4cafd0cb6644f43028f89d8d9a890f47f0ffd16ebbb5fc22df1d3128",
+    "src/wlserver.cpp": "90f69d4090578d9d804e87db6810ba41c2269ad2dcbc1669c4c976ba866710d0",
+    "src/wlserver.hpp": "67f8d613357b64545d257c20001369ef7cc84505c9ec0d8cff4f76cb19a22a39",
+    "src/AllyFG/composite_gpu_copy_stamp.hpp": "988f3bc41eb66ff9c835c77604d527e4d7933f6b944ba0a680a89ded3f3aac1b",
+    "src/AllyFG/composite_private_gpu_copy.hpp": "aa536d0e22d80d82a2dd65c2963d991559fa213358812d3fa9cb8588e76bc8d8",
+    "src/AllyFG/composite_reduced_compute.hpp": "282411c147a4506417f31aa9eb33e9b6d35230f44af1a5b8826082850db85770",
+    "src/AllyFG/composite_reduced_pair.hpp": "9788ba4c75855fb7a5296aa8ce19c37c83b8b041b96ebae3708e436633dbd920"
   }
 }

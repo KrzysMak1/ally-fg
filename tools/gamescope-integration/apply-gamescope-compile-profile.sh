@@ -3,7 +3,8 @@
 set -euo pipefail
 [[ $# == 2 || ( $# == 3 && ( ( $1 == viewport-logical-overlay && $3 == --verify-logical-fragments ) ||
     ( $1 == backend-release-observation && $3 == --verify-release-fragments ) ||
-    ( $1 == composite-gpu-copy && ( $3 == --verify-composite-copy-fragments || $3 == --verify-composite-copy-vulkan ) ) ) ) ]] || {
+    ( $1 == composite-gpu-copy && ( $3 == --verify-composite-copy-fragments || $3 == --verify-composite-copy-vulkan || $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan ) ) ||
+    ( $1 == composite-reduced && ( $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan ) ) ) ) ]] || {
     echo 'HOLD: profile and Stage9 source tree required' >&2; exit 2;
 }
 profile=$1
@@ -33,6 +34,11 @@ case "$profile" in
         patch=gamescope-release-binding-observation.patch
         digest=488cae88dcb6724c9c0fd26a339e4d857042223fb31a9dda4fac2f7320de833f
         headers=(release_binding_observation.hpp)
+        ;;
+    composite-reduced)
+        patch=gamescope-composite-reduced.patch
+        digest=d898787e1569040c2d8bb85e5ad6a149170ed23133eb06364326ebd66d4c351e
+        headers=(composite_reduced_compute.hpp composite_reduced_pair.hpp)
         ;;
     composite-gpu-copy)
         patch=gamescope-composite-gpu-copy.patch
@@ -74,13 +80,24 @@ elif [[ $profile == viewport-logical-overlay ]]; then
         python3 -B "$integration/verify_viewport_logical_placement_source.py" "$source_tree"
         python3 -B "$integration/verify_viewport_logical_overlay.py" "$source_tree"
     fi
+elif [[ $profile == composite-reduced ]]; then
+    # The sample preimage is still available during the prior copy overlay's
+    # strict fixture; no second checkout. Verify the exact copy result next.
+    bash "$integration/apply-gamescope-compile-profile.sh" composite-gpu-copy "$source_tree" "${@:3}"
+    verify_images composite-gpu-copy
 elif [[ $profile == composite-gpu-copy ]]; then
     bash "$integration/apply-gamescope-compile-profile.sh" viewport-sample "$source_tree"
     verify_images viewport-sample
     if [[ $# == 3 ]]; then
         python3 -B "$integration/verify_composite_gpu_copy_source.py" "$source_tree" "$source_tree"
-        if [[ $3 == --verify-composite-copy-vulkan ]]; then
+        if [[ $3 == --verify-composite-copy-vulkan || $3 == --verify-composite-reduced-vulkan ]]; then
             python3 -B "$integration/verify_composite_copy_vulkan.py" "$source_tree" "$source_tree"
+        fi
+        if [[ $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan ]]; then
+            python3 -B "$integration/verify_composite_reduced_source.py" "$source_tree" "$source_tree"
+        fi
+        if [[ $3 == --verify-composite-reduced-vulkan ]]; then
+            python3 -B "$integration/verify_composite_reduced_vulkan.py" "$source_tree" "$source_tree"
         fi
     fi
 elif [[ $profile == backend-release-observation ]]; then
@@ -101,4 +118,7 @@ fi
 for header in "${headers[@]}"; do
     cmp "$integration/$header" "$source_tree/src/AllyFG/$header"
 done
+if [[ $profile == composite-reduced ]]; then
+    cmp "$integration/composite_private_gpu_copy_reduced.hpp" "$source_tree/src/AllyFG/composite_private_gpu_copy.hpp"
+fi
 verify_images "$profile"

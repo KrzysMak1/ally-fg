@@ -417,3 +417,28 @@ negative case. Missing dependencies or diagnostics fail the job. Local
 compile-only use without the explicit hosted fixture switch still runs the
 existing source/mock fixture. Neither mode runs the Gamescope executable,
 accesses a physical GPU/ROG, executes a model, or presents any frame.
+
+### Ninth independent composite-reduced profile
+
+The separate reduced diagnostic stacks only Stage9 → viewport metadata →
+sample → composite-gpu-copy → composite-reduced and verifies exactly 37
+final source images, plus all predecessor manifests. Both
+ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY and
+ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED are checked on every actual Gamescope
+C++ compile command and the complete Ninja target graph; valid dependencies
+must include the original copy layout stamp across its consumers and both
+new reduced headers in steamcompmgr.cpp and rendervulkan.cpp. The same three
+generated shader headers are independently regenerated and validated.
+No new layout or macro is selected in earlier profiles.
+
+The disposable Arch job for this alternative uses the same strictly pinned
+software Vulkan dependencies as composite-gpu-copy. On the existing sampled
+preimage (no second checkout) it runs the original source/mock and actual
+copy fixture, including the specific missing-barrier negative, then the
+new reduced pair owner fixture and actual copied-image→RGB shader fixture
+before the two final overlays are applied. Failure in any test is fatal.
+Local compile-only use still requires both source/mock checks. Full hosted
+compile/link and compositor/runtime remain HOLD until independently observed.
+The tests involve internal synthetic images and GPU preprocessing only,
+not a trained model, per-game authority, physical device, or presentation.
+See [COMPOSITE-REDUCED-HOLD.md](COMPOSITE-REDUCED-HOLD.md).
