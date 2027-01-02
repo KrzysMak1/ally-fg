@@ -15,6 +15,13 @@ on:
       - 'tools/gamescope-integration/gamescope-exact-commit-origin.patch'
       - 'tools/gamescope-integration/exact_commit_origin.hpp'
       - 'tools/gamescope-integration/gamescope-viewport-sample.patch'
+      - 'tools/gamescope-integration/gamescope-viewport-logical-placement.patch'
+      - 'tools/gamescope-integration/viewport_logical_placement.hpp'
+      - 'tools/gamescope-integration/viewport_logical_tile.hpp'
+      - 'tools/gamescope-integration/verify_viewport_logical_overlay.py'
+      - 'tools/gamescope-integration/verify_viewport_sample_handoff.py'
+      - 'tools/gamescope-integration/test_stock_snapshot_api.py'
+      - 'tools/gamescope-integration/test_stock_downscale_mock.cpp'
       - 'tools/gamescope-integration/verify_viewport_duplicate_source.py'
       - 'tools/gamescope-integration/verify_viewport_logical_placement_source.py'
       - 'tools/gamescope-integration/viewport_geometry.hpp'
@@ -44,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [viewport-metadata-only, drm-passive-macro-only, early-source-owner, viewport-sample, exact-commit-origin]
+        profile: [viewport-metadata-only, drm-passive-macro-only, early-source-owner, viewport-sample, exact-commit-origin, viewport-logical-overlay]
     defaults:
       run:
         shell: bash

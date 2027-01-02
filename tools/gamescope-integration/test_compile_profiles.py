@@ -17,7 +17,7 @@ def check(cmd, success, reason=None):
         raise RuntimeError(f"Unexpected status {cmd}: {result.stdout} {result.stderr}")
 
 
-def exercise_profile(source, profile, extra):
+def exercise_profile(source, profile, extra, require_ninja=False):
     with tempfile.TemporaryDirectory() as path:
         root = Path(path).resolve()
         subprocess.run(["git", "init", "-q", root], check=True)
@@ -25,6 +25,11 @@ def exercise_profile(source, profile, extra):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, root / name)
         apply = ["bash", APPLY, profile, root]
+        layout = profile in ("exact-commit-origin", "viewport-logical-overlay")
+        if profile == "viewport-logical-overlay":
+            # The final patch cannot apply directly to Stage9; it must stack
+            # on the independently verified metadata + sample images.
+            check(["git", "-C", root, "apply", "--check", HERE / "gamescope-viewport-logical-placement.patch"], False)
         steam = root / "src/steamcompmgr.cpp"
         original = steam.read_bytes()
         steam.write_bytes(original + b"\n")
@@ -37,9 +42,11 @@ def exercise_profile(source, profile, extra):
         commands = []
         units = ["steamcompmgr.cpp", "wlserver.cpp", "commit.cpp", "rendervulkan.cpp",
                  "Backends/DRMBackend.cpp"]
-        if profile == "exact-commit-origin":
-            # Additional real-target-shaped argv fixture beyond the five
-            # named units. It is not a compiled or source-qualified object.
+        if profile == "viewport-logical-overlay":
+            units.append("Backends/WaylandBackend.cpp")
+        if layout:
+            # Additional target-shaped argv fixture beyond the named units.
+            # It is not a compiled or source-qualified object.
             units.append("Timeline.cpp")
         for unit in units:
             file = "../src/" + unit
@@ -48,31 +55,32 @@ def exercise_profile(source, profile, extra):
                                  arguments=["g++", *extra, "-o", obj, "-c", file]))
         verify = [sys.executable, VERIFY, profile, root, build]
         database = build / "compile_commands.json"
-        if profile == "exact-commit-origin":
+        if layout:
             # Real Ninja target enumeration, but intentionally unbuildable
             # test graph. No synthetic objects or deps can certify a build.
             (build / "build.ninja").write_text("rule cpp_COMPILER\n  command = false\n" +
                 "".join(f"build {entry['arguments'][entry['arguments'].index('-o')+1]}: cpp_COMPILER\n"
                         for entry in commands))
-        # For the exact profile the last entry is the additional argv-
-        # shaped fixture; omit a required named TU in the pre-build test.
-        missing = commands[1:] if profile == "exact-commit-origin" else commands[:-1]
+        # Layout profiles have an additional argv-shaped fixture last;
+        # omit a required named TU in the pre-build test.
+        missing = commands[1:] if layout else commands[:-1]
         for entries in [missing, commands + commands[:1]]:
             database.write_text(json.dumps(entries))
             check(verify, False)
         for bad in ["-UALLYFG_INSPECT_EARLY_SOURCE", "-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT",
                     "-DALLYFG_INSPECT_EARLY_SOURCE=0", "-UALLYFG_EXACT_COMMIT_ORIGIN",
-                    "-DALLYFG_EXACT_COMMIT_ORIGIN=0", "@args"]:
+                    "-DALLYFG_EXACT_COMMIT_ORIGIN=0", "-UALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT",
+                    "-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT=0", "@args"]:
             commands[0]["arguments"].append(bad)
             database.write_text(json.dumps(commands))
             check(verify, False)
             commands[0]["arguments"].pop()
-        if profile == "exact-commit-origin":
+        if layout:
             flag = commands[-1]["arguments"].pop(1)
             database.write_text(json.dumps(commands))
             check(verify, False)
             commands[-1]["arguments"].insert(1, flag)
-            commands[-1]["arguments"].append("-UALLYFG_EXACT_COMMIT_ORIGIN")
+            commands[-1]["arguments"].append("-U" + flag.removeprefix("-D"))
             database.write_text(json.dumps(commands))
             check(verify, False)
             commands[-1]["arguments"].pop()
@@ -83,7 +91,7 @@ def exercise_profile(source, profile, extra):
             commands[0]["arguments"].insert(1, flag)
         database.write_text(json.dumps(commands))
         check(verify, True)
-        if profile == "exact-commit-origin":
+        if layout:
             if shutil.which("ninja"):
                 # The actual Ninja graph still lists the extra Timeline.cpp
                 # object while its compile DB row is removed. Require the
@@ -93,9 +101,23 @@ def exercise_profile(source, profile, extra):
                       "HOLD: Gamescope layout Ninja/compiler argv target mismatch")
                 database.write_text(json.dumps(commands))
                 print("PASS actual Ninja omitted-extra layout target refusal only")
+            elif require_ninja:
+                raise SystemExit("HOLD: required actual Ninja layout target refusal unavailable")
             else:
                 print("SKIP actual Ninja layout target refusal (ninja unavailable; source/argv only)")
         check(verify + ["--built"], False)
+        logical_header = root / "src/AllyFG/viewport_logical_tile.hpp"
+        if profile == "viewport-logical-overlay":
+            raw = logical_header.read_bytes()
+            logical_header.write_bytes(raw + b"\n")
+            check(verify, False, "viewport-logical-overlay image mismatch")
+            logical_header.write_bytes(raw)
+            check(verify, True)
+        elif profile == "viewport-sample":
+            logical_header.write_bytes(b"not a normal sampled-profile source")
+            check(verify, False, "unexpected overlay")
+            logical_header.unlink()
+            check(verify, True)
         steam.write_bytes(original)
         if profile == "drm-passive-macro-only":
             (root / "src/Backends/DRMBackend.cpp").write_text("")
@@ -107,12 +129,19 @@ if __name__ == "__main__":
     profiles = [
         ("viewport-metadata-only", []),
         ("viewport-sample", []),
+        ("viewport-logical-overlay", ["-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT"]),
         ("early-source-owner", ["-DALLYFG_INSPECT_EARLY_SOURCE"]),
         ("exact-commit-origin", ["-DALLYFG_EXACT_COMMIT_ORIGIN"]),
         ("drm-passive-macro-only", ["-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT"]),
     ]
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in dict(profiles)):
-        raise SystemExit("HOLD: expected Stage9 source and optional known profile")
+    args = sys.argv[1:]
+    require_ninja = bool(args and args[-1] == "--require-ninja")
+    if require_ninja:
+        args.pop()
+        if not shutil.which("ninja"):
+            raise SystemExit("HOLD: required actual Ninja layout target refusal unavailable")
+    if len(args) not in (1, 2) or (len(args) == 2 and args[1] not in dict(profiles)):
+        raise SystemExit("HOLD: expected Stage9 source, optional known profile and --require-ninja")
     for name, flags in profiles:
-        if len(sys.argv) == 2 or name == sys.argv[2]:
-            exercise_profile(Path(sys.argv[1]), name, flags)
+        if len(args) == 1 or name == args[1]:
+            exercise_profile(Path(args[0]), name, flags, require_ninja)

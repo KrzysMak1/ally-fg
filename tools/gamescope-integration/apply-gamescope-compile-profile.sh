@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Source-only experimental profile overlay, AFTER exact Stage0-9.
 set -euo pipefail
-[[ $# == 2 ]] || { echo 'HOLD: profile and Stage9 source tree required' >&2; exit 2; }
+[[ $# == 2 || ( $# == 3 && $1 == viewport-logical-overlay && $3 == --verify-logical-fragments ) ]] || {
+    echo 'HOLD: profile and Stage9 source tree required' >&2; exit 2;
+}
 profile=$1
 source_tree=$2
 integration="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -25,6 +27,11 @@ case "$profile" in
         # Reviewed context-free hunk, exact Stage9 preimage required.
         flags=(--unidiff-zero)
         ;;
+    viewport-logical-overlay)
+        patch=gamescope-viewport-logical-placement.patch
+        digest=081909df8c68a659a4f30c20a797803660d3ed125621fd52f17dc33d47f52751
+        headers=(viewport_logical_placement.hpp viewport_logical_tile.hpp)
+        ;;
     viewport-sample)
         patch=gamescope-viewport-sample.patch
         digest=58d0b8ba428cd303485fd4f940900f4926b90f9339c41eb460561a24f592e972
@@ -46,6 +53,15 @@ printf '%s  %s\n' "$digest" "$integration/$patch" | sha256sum --check --strict
 verify_images stage9
 if [[ $profile == viewport-sample ]]; then
     bash "$integration/apply-gamescope-compile-profile.sh" viewport-metadata-only "$source_tree"
+elif [[ $profile == viewport-logical-overlay ]]; then
+    # The only legal logical preimage is the exact normal sample profile.
+    bash "$integration/apply-gamescope-compile-profile.sh" viewport-sample "$source_tree"
+    verify_images viewport-sample
+    if [[ $# == 3 ]]; then
+        python3 -B "$integration/verify_viewport_duplicate_source.py" "$source_tree"
+        python3 -B "$integration/verify_viewport_logical_placement_source.py" "$source_tree"
+        python3 -B "$integration/verify_viewport_logical_overlay.py" "$source_tree"
+    fi
 fi
 git -C "$source_tree" apply "${flags[@]}" --check "$integration/$patch"
 git -C "$source_tree" apply "${flags[@]}" "$integration/$patch"

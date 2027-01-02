@@ -210,6 +210,44 @@ jobs:
             done
           done
 
+      - name: Test inactive Stage4 logical placement private tiles with software Vulkan
+        shell: bash
+        run: |
+          set -euo pipefail
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          integration="$PWD/tools/gamescope-integration"
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic "$integration/test_viewport_logical_tile.cpp" -o "$RUNNER_TEMP/viewport-logical-tile-cpu"
+          timeout 12 "$RUNNER_TEMP/viewport-logical-tile-cpu"
+          # Extract only the existing new Stage4 shader leaf from its pinned
+          # sample patch. No additional Gamescope checkout or runtime involved.
+          tile_src=$(mktemp -d "$RUNNER_TEMP/viewport-logical-tile.XXXXXX")
+          git -C "$tile_src" init -q
+          shader_rel=src/shaders/cs_allyfg_viewport_sample.comp
+          git -C "$tile_src" apply --include="$shader_rel" --check "$integration/gamescope-viewport-sample.patch"
+          git -C "$tile_src" apply --include="$shader_rel" "$integration/gamescope-viewport-sample.patch"
+          shader="$tile_src/$shader_rel"
+          printf '%s  %s\n' bae52b1e67508aa97bb3b12703272641262826df73269abeebe4f6b5e0ec4bb8 "$shader" | sha256sum --check --strict
+          glslangValidator -V --target-env vulkan1.1 "$shader" -o "$tile_src/tile.spv"
+          spirv-val --target-env vulkan1.1 "$tile_src/tile.spv"
+          g++ -DALLYFG_TEST_LOGICAL_TILE -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic "$integration/test_viewport_handoff_vulkan.cpp" -lvulkan -o "$tile_src/test-vk"
+          for i in {0..15}; do
+            tile="$tile_src/$((i%2)).tile"
+            log="$tile_src/$i.log"
+            timeout 12 "$tile_src/test-vk" "$tile_src/tile.spv" "$i" > "$tile" 2> "$log" || { cat "$log"; exit 1; }
+            test "$(wc -c < "$tile")" -eq 393216
+            cat "$log"
+            if grep -E 'VUID-|SYNC-HAZARD|Validation Error' "$log"; then
+              exit 1
+            else
+              test "$?" -eq 1
+            fi
+            if (( i % 2 )); then cmp "$tile_src/0.tile" "$tile_src/1.tile"; fi
+          done
+
       - name: Test native AFGP worker client
         run: cargo test --locked --manifest-path tools/afgp-client/Cargo.toml
       - name: Test bounded private RS01 and RA01 receiver (neutral pipes only)

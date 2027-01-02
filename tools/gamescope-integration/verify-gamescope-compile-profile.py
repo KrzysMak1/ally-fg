@@ -38,21 +38,25 @@ commands = json.loads((build / "compile_commands.json").read_text())
 require(isinstance(commands, list), "invalid compiler database")
 units = ["steamcompmgr.cpp", "commit.cpp", "wlserver.cpp", "rendervulkan.cpp",
          "Backends/DRMBackend.cpp"]
+layout_profile = profile in ("exact-commit-origin", "viewport-logical-overlay")
+layout_label = "exact commit" if profile == "exact-commit-origin" else profile
+if profile == "viewport-logical-overlay":
+    units.append("Backends/WaylandBackend.cpp")
 wanted = {source / "src" / name: name for name in units}
 switches = {"ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT": "drm-passive-macro-only",
             "ALLYFG_INSPECT_EARLY_SOURCE": "early-source-owner",
-            "ALLYFG_EXACT_COMMIT_ORIGIN": "exact-commit-origin"}
+            "ALLYFG_EXACT_COMMIT_ORIGIN": "exact-commit-origin",
+            "ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT": "viewport-logical-overlay"}
 objects = {}
 all_cpp = {}
 for entry in commands:
     directory = Path(entry["directory"]).resolve()
     path = (directory / entry["file"]).resolve()
-    # This profile changes the layout of commit_t. In addition to the five
-    # established units, inspect every real Gamescope C++ target command,
-    # including transitive consumers of commit.h (not subproject targets).
-    origin_cpp = profile == "exact-commit-origin" and path.suffix in (".cpp", ".cc", ".cxx", ".C") and (
+    # These profiles change commit_t or FrameInfo_t layout. Inspect every
+    # real Gamescope C++ target, including transitive header consumers.
+    layout_cpp = layout_profile and path.suffix in (".cpp", ".cc", ".cxx", ".C") and (
         path.is_relative_to(source / "src") or path.is_relative_to(build / "src"))
-    if path not in wanted and not origin_cpp:
+    if path not in wanted and not layout_cpp:
         continue
     name = wanted.get(path, str(path))
     argv = entry.get("arguments")
@@ -69,7 +73,7 @@ for entry in commands:
     for macro, owner in switches.items():
         require([a for a in argv if macro in a] == (["-D"+macro] if profile == owner else []),
                 f"wrong {macro} for {name}")
-    if origin_cpp:
+    if layout_cpp:
         require(obj not in all_cpp, f"duplicate Gamescope layout object {name}")
         all_cpp[obj] = path
     if path not in wanted:
@@ -79,7 +83,7 @@ for entry in commands:
     objects[name] = obj
     print(f"Verified {name} -> {obj.name} ({profile})")
 require(set(objects) == set(units), "missing Gamescope translation unit")
-if profile == "exact-commit-origin":
+if layout_profile:
     require(set(objects.values()).issubset(all_cpp), "missing layout compiler argv")
     if options:
         # Cross-check the actual Ninja target graph, so silently omitting a
@@ -95,7 +99,7 @@ if profile == "exact-commit-origin":
                 require(rule == "cpp_COMPILER" and obj not in layout_objects, f"invalid layout target {target}")
                 layout_objects.add(obj)
         require(layout_objects == set(all_cpp), "Gamescope layout Ninja/compiler argv target mismatch")
-    print(f"Verified exact commit layout macro on {len(all_cpp)} Gamescope C++ commands")
+    print(f"Verified {layout_label} layout macro on {len(all_cpp)} Gamescope C++ commands")
 if not options:
     sys.exit(0)
 
@@ -113,27 +117,36 @@ def object_deps(obj, path):
 for name, obj in objects.items():
     deps[name] = object_deps(obj, source / "src" / name)
 
-if profile == "exact-commit-origin":
-    commit_header = source / "src/commit.h"
-    origin_headers = {source / "src/AllyFG/exact_commit_origin.hpp",
-                      source / "src/AllyFG/early_source_owner.hpp"}
-    direct = {source / "src" / name for name in ("commit.cpp", "steamcompmgr.cpp", "wlserver.cpp")}
+if layout_profile:
+    if profile == "exact-commit-origin":
+        layout_header = source / "src/commit.h"
+        required_headers = {source / "src/AllyFG/exact_commit_origin.hpp",
+                            source / "src/AllyFG/early_source_owner.hpp"}
+        direct = {source / "src" / name for name in ("commit.cpp", "steamcompmgr.cpp", "wlserver.cpp")}
+    else:
+        layout_header = source / "src/rendervulkan.hpp"
+        required_headers = {source / "src/AllyFG/viewport_logical_placement.hpp",
+                            source / "src/AllyFG/viewport_logical_tile.hpp"}
+        # wlserver.cpp includes steamcompmgr.hpp, which includes rendervulkan.hpp.
+        # All six actual named source dependencies must include the same layout.
+        direct = set(wanted)
     consumers = set()
     known = {obj: deps[name] for name, obj in objects.items()}
     for obj, path in all_cpp.items():
         files = known[obj] if obj in known else object_deps(obj, path)
-        if commit_header in files:
-            require(origin_headers.issubset(files), f"inconsistent commit layout dependencies {path}")
+        if layout_header in files:
+            require(required_headers.issubset(files), f"inconsistent {'commit' if profile == 'exact-commit-origin' else profile} layout dependencies {path}")
             consumers.add(path)
-    require(direct.issubset(consumers), "missing direct commit.h layout consumer")
-    print(f"Verified exact commit layout Ninja dependencies on {len(consumers)} consumers")
+    require(direct.issubset(consumers), "missing direct commit.h layout consumer" if profile == "exact-commit-origin"
+            else f"missing required {layout_header.name} layout consumer")
+    print(f"Verified {layout_label} layout Ninja dependencies on {len(consumers)} consumers")
 
 for name in images[profile]:
     if name.endswith(".hpp") and name.startswith("src/AllyFG/"):
         require(any(source / name in files for files in deps.values()), f"unused header {name}")
 
 shaders = {"cs_allyfg_diagnostic_downscale", "cs_allyfg_rife_input"}
-if profile == "viewport-sample":
+if profile in ("viewport-sample", "viewport-logical-overlay"):
     shaders.add("cs_allyfg_viewport_sample")
 headers = list(build.rglob("cs_allyfg_*.h"))
 require(sorted(p.stem for p in headers) == sorted(shaders), "unexpected generated shader set")

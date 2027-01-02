@@ -9,12 +9,14 @@ if (( $# != 0 )); then
     profile=$2
 fi
 case "$profile" in
-    stage9|exact-commit-origin|early-source-owner|viewport-sample|viewport-metadata-only|drm-passive-macro-only) ;;
+    stage9|exact-commit-origin|early-source-owner|viewport-sample|viewport-logical-overlay|viewport-metadata-only|drm-passive-macro-only) ;;
     *) echo 'HOLD: unsupported Gamescope compile profile' >&2; exit 2 ;;
 esac
 profile_meson_args=()
 if [[ $profile == exact-commit-origin ]]; then
     profile_meson_args+=('-Dcpp_args=-DALLYFG_EXACT_COMMIT_ORIGIN')
+elif [[ $profile == viewport-logical-overlay ]]; then
+    profile_meson_args+=('-Dcpp_args=-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT')
 elif [[ $profile == early-source-owner ]]; then
     profile_meson_args+=('-Dcpp_args=-DALLYFG_INSPECT_EARLY_SOURCE')
 elif [[ $profile == drm-passive-macro-only ]]; then
@@ -145,10 +147,16 @@ done
 cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
 cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
 cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"
-# Independent profiles never combine overlays and leave Stage9 default unchanged.
+# Independent profiles apply only their declared chain; Stage9 default is unchanged.
 if [[ $profile != stage9 ]]; then
-    python3 "$integration/test_compile_profiles.py" "$source_tree" "$profile"
-    bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree"
+    python3 "$integration/test_compile_profiles.py" "$source_tree" "$profile" --require-ninja
+    if [[ $profile == viewport-logical-overlay ]]; then
+        # Run the existing strict source-fragment fixture on the already-applied
+        # sampled preimage, before the final logical alternative. No second checkout.
+        bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-logical-fragments
+    else
+        bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree"
+    fi
     # Audit the exact already-applied sampled profile in place. This only
     # qualifies the duplicate/feedback/lease and logical placement prerequisites, never
     # changes commit admission or starts the compositor.

@@ -65,5 +65,23 @@
     "src/AllyFG/exact_commit_origin.hpp": "e2907d359328e8b886a19cebe6f2032b6e2a47922ef472cb0fbe9d058f71c796",
     "src/commit.h": "5d7d9f8166a00aa4621232ef9b6089a3329852786a8110b3c5d63d5e92953630",
     "src/steamcompmgr.cpp": "6e0fd5539eb4c29e9eb2eac8349b17a0754378539fe72cd75b179ce3c134b64c"
+  },
+  "viewport-logical-overlay": {
+    "src/AllyFG/stock_downscale.hpp": "1d605802a3309b02989e5e53842a898654a94d504427b9e24227d026364aeff1",
+    "src/AllyFG/viewport_commit_metadata.hpp": "9803f284c5c064facd6aeb19d061628346d2f66d4fe804e49a7f35a376dcad5a",
+    "src/AllyFG/viewport_geometry.hpp": "7c2927ff9d6a2c3cce9a0068187320c9f95931625d004f4c87b5f4000a943f21",
+    "src/AllyFG/viewport_gpu_coordinates.hpp": "59e9c5845d1b9c959243360c2373c9c9272ee37e3f2ea3363b844305dd4a693e",
+    "src/AllyFG/viewport_logical_placement.hpp": "51abe3c63f418b092d3ed9d9f7a89b0f189705760e61c0d0f8be86d2f1e99059",
+    "src/AllyFG/viewport_logical_tile.hpp": "a39751f55e8911a24f1037f1233a5fd7422399c895c65df0091d130d2abc38cc",
+    "src/AllyFG/viewport_sample_bounds.hpp": "470288b406de46eafe139006709d7b29883389d5ed3b35503bd63a345f9bc604",
+    "src/commit.cpp": "35c7b01b9b4a138df0623cb217e782ba04623eea967bd84a18fbbc9ea0ce5787",
+    "src/commit.h": "96a8592449b539f7b8d231b607a4b3800823deb18a8b19f093aed3a54ea0eb0d",
+    "src/meson.build": "49eb448892d9b3fbbe098df7f1edabf51f91fdb98af93f7e62ae805b49bc5901",
+    "src/rendervulkan.cpp": "13cfe5199cbdd4df754da069578255afab85e700c2a5794256b16a1c46306567",
+    "src/rendervulkan.hpp": "64f37ee58da8d8b862a165d3ef161a0b7fffc609ea90ef34ead55d18b443a6dd",
+    "src/shaders/cs_allyfg_viewport_sample.comp": "bae52b1e67508aa97bb3b12703272641262826df73269abeebe4f6b5e0ec4bb8",
+    "src/steamcompmgr.cpp": "551aaa510a79d6dd5950c67d7816108ff495ca6e898e4c21f4e3c2c046a2524b",
+    "src/wlserver.cpp": "90f69d4090578d9d804e87db6810ba41c2269ad2dcbc1669c4c976ba866710d0",
+    "src/wlserver.hpp": "67f8d613357b64545d257c20001369ef7cc84505c9ec0d8cff4f76cb19a22a39"
   }
 }
