@@ -114,3 +114,14 @@ pathname AF_UNIX creation with EPERM. A neutral socketpair test or source
 patch application does not qualify actual Xtrans/full server build, real
 accepted transport, authorization or title isolation. No user DISPLAY,
 credentials, Steam, real Xserver launch, NPU or hardware access.
+
+Actual hosted Linux `steam-qam` at ally-fg
+`9aec9ccfcb03d0b2b6892f4868cfd22acc6e9455` passed **7/7** accepted-client
+fixture tests with zero skips in [run 53224356226/job 164822282858](https://github.com/KrzysMak1/ally-fg/actions/runs/53224356226/job/164822282858).
+The workflow verified the official Xwayland 26.1.0 release archive SHA-256
+`3ae08c201dd7fcdb6bb4f34a9dda502431b3b4159fa5f7ddc5dd78af43445850`,
+then ran the exact source/neutral Xtrans fixture, including actual pathname
+accepted-transport refusal and accepted/peer FD replacement quarantine.
+This preserves the trusted-callback limitation: matching inode is not
+unique OFD identity, and no title admission, authorization, actual server
+build/execution or source authority is established. Those remain HOLD.
