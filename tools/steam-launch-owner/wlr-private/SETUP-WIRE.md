@@ -81,6 +81,18 @@ framing cross-check requires the three already pinned wlroots source
 blobs (existing test_plan builder); without that local source it
 explicitly skips, not a pass. No CI changes are made here.
 
+Actual hosted Linux `steam-qam` at ally-fg
+`d370d3a19765d4c08fbd3f74327926834131d901` passed all **30/30** strict
+fixtures (plan 11/11, neutral child 8/8, Setup wire 11/11, zero skips)
+in [run 53222823619/job 164817338983](https://github.com/KrzysMak1/ally-fg/actions/runs/53222823619/job/164817338983).
+The Setup suite exercised the real neutral socketpairs and pinned C
+formatter, both byte orders and malformed outcomes, fork-inherited peer
+and mixed parent-header/child-body credential refusal, unexpected/truncated
+SCM_RIGHTS cleanup/refusal, timeout distinguished from denial, and
+unexpected success not rewritten. This is neutral protocol evidence only;
+no real Xserver, authorization policy, actual game/client connection or
+title/source authority has been established.
+
 ## Remaining real hosted integration gate
 
 A normal disposable non-root runner must first pin exact installed
