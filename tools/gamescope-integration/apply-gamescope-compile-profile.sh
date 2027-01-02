@@ -3,9 +3,10 @@
 set -euo pipefail
 [[ $# == 2 || ( $# == 3 && ( ( $1 == viewport-logical-overlay && $3 == --verify-logical-fragments ) ||
     ( $1 == backend-release-observation && $3 == --verify-release-fragments ) ||
-    ( $1 == composite-gpu-copy && ( $3 == --verify-composite-copy-fragments || $3 == --verify-composite-copy-vulkan || $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan ) ) ||
-    ( $1 == composite-reduced && ( $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan ) ) ||
-    ( $1 == composite-gpu-pair-lease && ( $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan ) ) ) ) ]] || {
+    ( $1 == composite-gpu-copy && ( $3 == --verify-composite-copy-fragments || $3 == --verify-composite-copy-vulkan || $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-fragments || $3 == --verify-composite-worker-vulkan ) ) ||
+    ( $1 == composite-reduced && ( $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-fragments || $3 == --verify-composite-worker-vulkan ) ) ||
+    ( $1 == composite-gpu-pair-lease && ( $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-fragments || $3 == --verify-composite-worker-vulkan ) ) ||
+    ( $1 == composite-worker-pending && ( $3 == --verify-composite-worker-fragments || $3 == --verify-composite-worker-vulkan ) ) ) ) ]] || {
     echo 'HOLD: profile and Stage9 source tree required' >&2; exit 2;
 }
 profile=$1
@@ -35,6 +36,11 @@ case "$profile" in
         patch=gamescope-release-binding-observation.patch
         digest=488cae88dcb6724c9c0fd26a339e4d857042223fb31a9dda4fac2f7320de833f
         headers=(release_binding_observation.hpp)
+        ;;
+    composite-worker-pending)
+        patch=gamescope-composite-worker-pending.patch
+        digest=57d18f47c29a9ddac0d1e732623b61ee01ad426ca92b0cb95617afabf41f394b
+        headers=()
         ;;
     composite-gpu-pair-lease)
         patch=gamescope-composite-gpu-pair-lease.patch
@@ -86,6 +92,9 @@ elif [[ $profile == viewport-logical-overlay ]]; then
         python3 -B "$integration/verify_viewport_logical_placement_source.py" "$source_tree"
         python3 -B "$integration/verify_viewport_logical_overlay.py" "$source_tree"
     fi
+elif [[ $profile == composite-worker-pending ]]; then
+    bash "$integration/apply-gamescope-compile-profile.sh" composite-gpu-pair-lease "$source_tree" "${@:3}"
+    verify_images composite-gpu-pair-lease
 elif [[ $profile == composite-gpu-pair-lease ]]; then
     # Forward strict fixtures to the exact sampled preimage once, then
     # require the complete reduced overlay before applying the lease.
@@ -101,16 +110,16 @@ elif [[ $profile == composite-gpu-copy ]]; then
     verify_images viewport-sample
     if [[ $# == 3 ]]; then
         python3 -B "$integration/verify_composite_gpu_copy_source.py" "$source_tree" "$source_tree"
-        if [[ $3 == --verify-composite-copy-vulkan || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-vulkan ]]; then
+        if [[ $3 == --verify-composite-copy-vulkan || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-vulkan ]]; then
             python3 -B "$integration/verify_composite_copy_vulkan.py" "$source_tree" "$source_tree"
         fi
-        if [[ $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan ]]; then
+        if [[ $3 == --verify-composite-reduced-fragments || $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-vulkan || $3 == --verify-composite-worker-fragments ]]; then
             python3 -B "$integration/verify_composite_reduced_source.py" "$source_tree" "$source_tree"
         fi
-        if [[ $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-vulkan ]]; then
+        if [[ $3 == --verify-composite-reduced-vulkan || $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-vulkan ]]; then
             python3 -B "$integration/verify_composite_reduced_vulkan.py" "$source_tree" "$source_tree"
         fi
-        if [[ $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan ]]; then
+        if [[ $3 == --verify-composite-lease-fragments || $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-vulkan || $3 == --verify-composite-worker-fragments ]]; then
             python3 -B "$integration/verify_composite_gpu_pair_lease_source.py" "$source_tree" "$source_tree"
             (
                 lease_test_dir=$(mktemp -d)
@@ -120,8 +129,17 @@ elif [[ $profile == composite-gpu-copy ]]; then
                 timeout 15 "$lease_test_dir/test"
             )
         fi
-        if [[ $3 == --verify-composite-lease-vulkan ]]; then
+        if [[ $3 == --verify-composite-lease-vulkan || $3 == --verify-composite-worker-vulkan ]]; then
             python3 -B "$integration/verify_composite_gpu_pair_lease_vulkan.py" "$source_tree" "$source_tree"
+        fi
+        if [[ $3 == --verify-composite-worker-fragments || $3 == --verify-composite-worker-vulkan ]]; then
+            python3 -B "$integration/verify_composite_worker_pending_source.py" "$source_tree" "$source_tree"
+            (
+                worker_test_dir=$(mktemp -d)
+                trap 'rm -rf -- "$worker_test_dir"' EXIT
+                g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic -pthread "$integration/test_composite_worker_pending.cpp" -o "$worker_test_dir/test"
+                timeout 15 "$worker_test_dir/test"
+            )
         fi
     fi
 elif [[ $profile == backend-release-observation ]]; then
@@ -146,5 +164,7 @@ if [[ $profile == composite-reduced ]]; then
     cmp "$integration/composite_private_gpu_copy_reduced.hpp" "$source_tree/src/AllyFG/composite_private_gpu_copy.hpp"
 elif [[ $profile == composite-gpu-pair-lease ]]; then
     cmp "$integration/composite_private_gpu_copy_lease.hpp" "$source_tree/src/AllyFG/composite_private_gpu_copy.hpp"
+elif [[ $profile == composite-worker-pending ]]; then
+    cmp "$integration/composite_gpu_pair_lease_worker_pending.hpp" "$source_tree/src/AllyFG/composite_gpu_pair_lease.hpp"
 fi
 verify_images "$profile"

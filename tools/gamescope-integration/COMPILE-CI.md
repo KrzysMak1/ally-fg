@@ -468,3 +468,26 @@ no actual NPU model. Local compile-only use still requires all three
 source/owner fixtures and the standalone lease test; hosted compile/link
 and runtime remain HOLD until independently observed. See
 [COMPOSITE-GPU-PAIR-LEASE-HOLD.md](COMPOSITE-GPU-PAIR-LEASE-HOLD.md).
+
+### Eleventh independent worker-pending lease profile
+
+The separate asynchronous-worker lifetime diagnostic stacks only Stage9 →
+viewport metadata → sample → composite-gpu-copy → composite-reduced →
+composite-gpu-pair-lease → composite-worker-pending. The final overlay
+changes one existing header, so the exact manifest remains 38 source images
+with a different lease header hash. All four requested macros are checked
+on every actual Gamescope C++ command and full Ninja graph; earlier profiles
+reject the new macro. Existing owner/layout dependencies require the actual
+updated lease header in steamcompmgr.cpp and rendervulkan.cpp, and all three
+original shader headers are independently regenerated and validated.
+
+The existing disposable Arch software Vulkan dependencies and mandatory
+copy, reduced and lease tests are preserved for this alternative on the same
+sampled preimage. It additionally requires the exact source-owner
+worker-pending fixture and standalone concurrent terminal-cleanup test,
+including cancellation before job-start acknowledgment and no early reclaim
+after callback return. No additional GPU execution is claimed for the new
+lifetime state; full hosted compile/link and actual runtime remain HOLD
+until independently observed. No additional checkout, real worker
+attachment, renderer or NPU/model. See
+[COMPOSITE-WORKER-PENDING-HOLD.md](COMPOSITE-WORKER-PENDING-HOLD.md).
