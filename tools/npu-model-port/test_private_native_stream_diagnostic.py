@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import time
 import unittest
@@ -17,6 +18,48 @@ class TestStreamDiagnostic(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.fixture=ManifestFixture(Path(self.temp.name))
+        # Only the synthetic fixture can create these fixed diagnostic files.
+        # Attach bounded type metadata on failed admission without redirecting
+        # private stdio or altering production receive/timeout behavior.
+        admit=d._Client.admit
+        def neutral_admit(client,root,until):
+            try:return admit(client,root,until)
+            except Exception as exc:
+                for role in ("native","supervisor"):
+                    try:
+                        fd=os.open(root/("neutral-error-"+role),os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW|os.O_CLOEXEC)
+                        try:code=os.read(fd,97).decode("ascii")
+                        finally:os.close(fd)
+                        phase,sep,kind=code.partition(":")
+                        if (sep and phase in ("entry","descriptor-audit","native-admission","native-pairs",
+                                "numpy-preload","supervisor-control") and 0<len(kind)<=64 and kind.isidentifier()):
+                            exc.add_note("Neutral "+role+" exception: "+code)
+                    except (OSError,UnicodeError):pass
+                raise
+        self.enterContext(patch.object(d._Client,"admit",new=neutral_admit))
+
+    def test_native_neutral_wire_needs_no_site_packages(self):
+        fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+        cache=Path(self.temp.name)/"stdlib-cache";cache.mkdir(mode=0o700)
+        model=b"neutral-stream-model"
+        # Native endpoint is stdlib-only. Exact interpreter, no site/PYTHONPATH,
+        # explicit synthetic bytes and bounded startup/terminal wire.
+        child=subprocess.run([sys.executable,"-S","-B",fixture,"native",str(cache)],
+            input=len(model).to_bytes(8,"little")+model+b"GO\n",capture_output=True,
+            env=self.fixture.snapshot.env(),cwd="/",timeout=5)
+        self.assertEqual(child.returncode,0,child.stderr[:1024].decode("ascii","replace"))
+        self.assertEqual(child.stderr,b"")
+        self.assertEqual(child.stdout,b"READY\nADMITTED\nDONE\n")
+        self.assertEqual(d.admission.report_summary(cache)["counts"]["NPU"],1)
+
+    def test_native_neutral_startup_diagnostic_does_not_change_stdout(self):
+        fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+        cache=Path(self.temp.name)/"bad-cache";cache.mkdir(mode=0o700)
+        child=subprocess.run([sys.executable,"-S","-B",fixture,"native",str(cache)],
+            input=b"\0"*8,capture_output=True,env=self.fixture.snapshot.env(),cwd="/",timeout=5)
+        self.assertNotEqual(child.returncode,0)
+        self.assertEqual(child.stdout,b"READY\n")
+        self.assertEqual((cache/"neutral-error-native").read_bytes(),b"native-admission:AssertionError")
 
     def test_production_no_authority_before_any_model_or_go(self):
         with patch.object(d.launch,"_prepare") as prep,patch.object(d.admission,"pinned_model") as model, \

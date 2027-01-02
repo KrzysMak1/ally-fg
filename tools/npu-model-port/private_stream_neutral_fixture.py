@@ -6,8 +6,8 @@ from pathlib import Path
 import struct
 import sys
 from unittest.mock import patch
-import numpy  # initialize fixture dependency before any timed pair
 
+PHASE="entry"
 MODEL=b"neutral-stream-model"
 HEADER=struct.Struct("<4sIQQQQQ")
 INPUT_BYTES=6*256*384*4
@@ -36,6 +36,8 @@ def write(data):
 
 
 def native(root,level=None,mutate=False,reference=False):
+    global PHASE
+    PHASE="descriptor-audit"
     # The outer owner alone holds process authority, and native sees only
     # its private stdio. Check exact inherited descriptor set.
     for entry in os.listdir("/proc/self/fd"):
@@ -44,6 +46,7 @@ def native(root,level=None,mutate=False,reference=False):
         try:os.fstat(fd)
         except OSError:continue
         raise AssertionError("Unexpected native descriptor")
+    PHASE="native-admission"
     if level is not None:
         import native_rife_admit as admission
         (root/"rife_vaiml.json").write_bytes(admission.vaiml_bytes(level))
@@ -54,6 +57,7 @@ def native(root,level=None,mutate=False,reference=False):
     (root/"vitisai_ep_report.json").write_text(json.dumps(REPORT))
     write(b"ADMITTED\n")
     assert exact(3)==b"GO\n"
+    PHASE="native-pairs"
     fields=b"".join(struct.pack("<f",x)*(256*384) for x in (1.,-2.,3.,-4.,.25))
     while True:
         first=os.read(0,1)
@@ -83,6 +87,8 @@ def native(root,level=None,mutate=False,reference=False):
 
 
 def supervisor(root,generation,deadline,fds,level=None):
+    global PHASE
+    PHASE="descriptor-audit"
     for entry in os.listdir("/proc/self/fd"):
         fd=int(entry)
         if fd<3 or fd in fds:continue
@@ -90,6 +96,11 @@ def supervisor(root,generation,deadline,fds,level=None):
         except OSError:continue
         raise AssertionError("Unexpected supervisor descriptor")
     for fd in (0,1,2):assert os.readlink(f"/proc/self/fd/{fd}")=="/dev/null"
+    # Only the supervisor decodes numeric fields. Preload its dependency
+    # after checking actual inherited descriptors, before timed pair admission.
+    PHASE="numpy-preload"
+    import numpy
+    PHASE="supervisor-control"
     import supervisor_control as sc
     # The only model substitution is explicit neutral synthetic bytes.
     # Actual private SC/RS/RA/SA/controller and compiler/profile validators.
@@ -106,7 +117,7 @@ def optional_level(args):
     return None
 
 
-if __name__=="__main__":
+def main():
     role,root=sys.argv[1:3]
     if role=="native":
         args=sys.argv[3:]
@@ -118,3 +129,21 @@ if __name__=="__main__":
         args=sys.argv[5:];level=optional_level(args)
         supervisor(Path(root),generation,deadline,list(map(int,args)),level)
     else:raise ValueError("Neutral wire role")
+
+
+if __name__=="__main__":
+    try:
+        main()
+    except Exception as exc:
+        # Private neutral fixture only: bounded phase and exception type, never input,
+        # model bytes, paths, tracebacks or extra protocol/stdout content.
+        if len(sys.argv)>=3 and sys.argv[1] in ("native","supervisor"):
+            kind=type(exc).__name__
+            if not (kind.isascii() and kind.isidentifier() and len(kind)<=64):kind="Exception"
+            try:
+                path=Path(sys.argv[2])/("neutral-error-"+sys.argv[1])
+                fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+                try:os.write(fd,(PHASE+":"+kind).encode("ascii"))
+                finally:os.close(fd)
+            except OSError:pass
+        raise
