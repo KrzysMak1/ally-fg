@@ -59,5 +59,11 @@
     "src/AllyFG/drm_passive_relay.hpp": "a9b4dee539d870041c28d575c7020e843e6bf6649b2013cb8220d2a7a3975bb7",
     "src/AllyFG/drm_request_correlation.hpp": "f26d7c04f281973403ae150fb6f8d74a73ce8743de3d76df345309702d1b0e51",
     "src/Backends/DRMBackend.cpp": "a8452c325324bf1be381dc272f74bae2a2b342537bd5900bb9f1f4237a9749ba"
+  },
+  "exact-commit-origin": {
+    "src/AllyFG/early_source_owner.hpp": "2cd7a2423b961745e3bdd0aacf27151d425db215151603e6745a9eefd87fdf3c",
+    "src/AllyFG/exact_commit_origin.hpp": "e2907d359328e8b886a19cebe6f2032b6e2a47922ef472cb0fbe9d058f71c796",
+    "src/commit.h": "5d7d9f8166a00aa4621232ef9b6089a3329852786a8110b3c5d63d5e92953630",
+    "src/steamcompmgr.cpp": "6e0fd5539eb4c29e9eb2eac8349b17a0754378539fe72cd75b179ce3c134b64c"
   }
 }

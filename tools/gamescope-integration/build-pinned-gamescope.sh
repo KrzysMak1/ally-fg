@@ -9,11 +9,13 @@ if (( $# != 0 )); then
     profile=$2
 fi
 case "$profile" in
-    stage9|early-source-owner|viewport-sample|viewport-metadata-only|drm-passive-macro-only) ;;
+    stage9|exact-commit-origin|early-source-owner|viewport-sample|viewport-metadata-only|drm-passive-macro-only) ;;
     *) echo 'HOLD: unsupported Gamescope compile profile' >&2; exit 2 ;;
 esac
 profile_meson_args=()
-if [[ $profile == early-source-owner ]]; then
+if [[ $profile == exact-commit-origin ]]; then
+    profile_meson_args+=('-Dcpp_args=-DALLYFG_EXACT_COMMIT_ORIGIN')
+elif [[ $profile == early-source-owner ]]; then
     profile_meson_args+=('-Dcpp_args=-DALLYFG_INSPECT_EARLY_SOURCE')
 elif [[ $profile == drm-passive-macro-only ]]; then
     profile_meson_args+=('-Dcpp_args=-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT')

@@ -40,15 +40,21 @@ units = ["steamcompmgr.cpp", "commit.cpp", "wlserver.cpp", "rendervulkan.cpp",
          "Backends/DRMBackend.cpp"]
 wanted = {source / "src" / name: name for name in units}
 switches = {"ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT": "drm-passive-macro-only",
-            "ALLYFG_INSPECT_EARLY_SOURCE": "early-source-owner"}
+            "ALLYFG_INSPECT_EARLY_SOURCE": "early-source-owner",
+            "ALLYFG_EXACT_COMMIT_ORIGIN": "exact-commit-origin"}
 objects = {}
+all_cpp = {}
 for entry in commands:
     directory = Path(entry["directory"]).resolve()
     path = (directory / entry["file"]).resolve()
-    if path not in wanted:
+    # This profile changes the layout of commit_t. In addition to the five
+    # established units, inspect every real Gamescope C++ target command,
+    # including transitive consumers of commit.h (not subproject targets).
+    origin_cpp = profile == "exact-commit-origin" and path.suffix in (".cpp", ".cc", ".cxx", ".C") and (
+        path.is_relative_to(source / "src") or path.is_relative_to(build / "src"))
+    if path not in wanted and not origin_cpp:
         continue
-    name = wanted[path]
-    require(directory == build and name not in objects, f"wrong directory or duplicate {name}")
+    name = wanted.get(path, str(path))
     argv = entry.get("arguments")
     if argv is None:
         argv = shlex.split(entry["command"])
@@ -57,26 +63,70 @@ for entry in commands:
     require(argv.count("-c") == argv.count("-o") == 1 and
             (directory / argv[argv.index("-c")+1]).resolve() == path, f"wrong compile source {name}")
     obj = (directory / argv[argv.index("-o")+1]).resolve()
-    require(obj.parent == build / "src/gamescope.p" and obj.name == name.replace("/", "_") + ".o",
-            f"wrong Gamescope object {name}")
+    if obj.parent != build / "src/gamescope.p" and path not in wanted:
+        continue
+    require(directory == build, f"wrong build directory {name}")
     for macro, owner in switches.items():
         require([a for a in argv if macro in a] == (["-D"+macro] if profile == owner else []),
                 f"wrong {macro} for {name}")
+    if origin_cpp:
+        require(obj not in all_cpp, f"duplicate Gamescope layout object {name}")
+        all_cpp[obj] = path
+    if path not in wanted:
+        continue
+    require(name not in objects and obj.parent == build / "src/gamescope.p" and
+            obj.name == name.replace("/", "_") + ".o", f"wrong Gamescope object {name}")
     objects[name] = obj
     print(f"Verified {name} -> {obj.name} ({profile})")
 require(set(objects) == set(units), "missing Gamescope translation unit")
+if profile == "exact-commit-origin":
+    require(set(objects.values()).issubset(all_cpp), "missing layout compiler argv")
+    if options:
+        # Cross-check the actual Ninja target graph, so silently omitting a
+        # non-listed TU from compile_commands cannot hide a layout mismatch.
+        targets = subprocess.check_output(["ninja", "-t", "targets", "all"], cwd=build, text=True)
+        layout_objects = set()
+        for line in targets.splitlines():
+            target, separator, rule = line.rpartition(": ")
+            if not separator:
+                continue
+            obj = (build / target).resolve()
+            if obj.parent == build / "src/gamescope.p" and obj.name.endswith((".cpp.o", ".cc.o", ".cxx.o", ".C.o")):
+                require(rule == "cpp_COMPILER" and obj not in layout_objects, f"invalid layout target {target}")
+                layout_objects.add(obj)
+        require(layout_objects == set(all_cpp), "Gamescope layout Ninja/compiler argv target mismatch")
+    print(f"Verified exact commit layout macro on {len(all_cpp)} Gamescope C++ commands")
 if not options:
     sys.exit(0)
 
 deps = {}
-for name, obj in objects.items():
+def object_deps(obj, path):
     with obj.open("rb") as f:
-        require(f.read(4) == b"\x7fELF", f"missing ELF object {name}")
+        require(f.read(4) == b"\x7fELF", f"missing ELF object {path}")
     lines = subprocess.check_output(["ninja", "-t", "deps", str(obj.relative_to(build))],
                                     cwd=build, text=True).splitlines()
-    require(lines and "(VALID)" in lines[0], f"missing or stale Ninja deps {name}")
-    deps[name] = {(build / line.strip()).resolve() for line in lines[1:] if line.strip()}
-    require(source / "src" / name in deps[name], f"missing source dependency {name}")
+    require(lines and "(VALID)" in lines[0], f"missing or stale Ninja deps {path}")
+    files = {(build / line.strip()).resolve() for line in lines[1:] if line.strip()}
+    require(path in files, f"missing source dependency {path}")
+    return files
+
+for name, obj in objects.items():
+    deps[name] = object_deps(obj, source / "src" / name)
+
+if profile == "exact-commit-origin":
+    commit_header = source / "src/commit.h"
+    origin_headers = {source / "src/AllyFG/exact_commit_origin.hpp",
+                      source / "src/AllyFG/early_source_owner.hpp"}
+    direct = {source / "src" / name for name in ("commit.cpp", "steamcompmgr.cpp", "wlserver.cpp")}
+    consumers = set()
+    known = {obj: deps[name] for name, obj in objects.items()}
+    for obj, path in all_cpp.items():
+        files = known[obj] if obj in known else object_deps(obj, path)
+        if commit_header in files:
+            require(origin_headers.issubset(files), f"inconsistent commit layout dependencies {path}")
+            consumers.add(path)
+    require(direct.issubset(consumers), "missing direct commit.h layout consumer")
+    print(f"Verified exact commit layout Ninja dependencies on {len(consumers)} consumers")
 
 for name in images[profile]:
     if name.endswith(".hpp") and name.startswith("src/AllyFG/"):

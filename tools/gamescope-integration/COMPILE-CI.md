@@ -174,7 +174,7 @@ The existing unqualified invocation and `--profile stage9` both retain
 exact Stage0–9. The separate public-only
 [experimental overlay compile workflow](../../.github/workflows/gamescope-experimental-compile.yml)
 uses the same pinned upstream source/dependencies, separate no-VR builds,
-no install/launch or artifact upload, fail-fast disabled and four independent
+no install/launch or artifact upload, fail-fast disabled and five independent
 profiles. Its main-push paths are limited to the exact experimental
 patch/header/profile scripts and workflow, or manual dispatch. Each job starts
 with a fresh Stage9 tree. No experimental profile changes the default build.
@@ -193,20 +193,38 @@ with a fresh Stage9 tree. No experimental profile changes the default build.
   experimental source, not a launch or runtime environment opt-in.
 
 - `--profile early-source-owner` applies the pinned owner inspection patch
-  after verifying the complete Stage9 steamcompmgr.cpp preimage. Only this
-  patch needs --unidiff-zero. The job copies the pinned early_source_owner.hpp
+  after verifying the complete Stage9 steamcompmgr.cpp preimage. This and
+  the separate exact-commit-origin patch need --unidiff-zero. The job copies the pinned early_source_owner.hpp
   and defines ALLYFG_INSPECT_EARLY_SOURCE via Meson cpp_args. It does not
   grant an image lease or change the owner implementation.
+- `--profile exact-commit-origin` is the separate Stage9 alternative to
+  early-source-owner, never combined with it or another overlay. It checks
+  both exact Stage9 commit.h/steamcompmgr.cpp preimages, the exact-origin
+  patch SHA-256 `b62e7a620a22b6bc38c8cf5f6e09f8c1585925172d56e95e3e501813af8d3e58`,
+  both copied headers and exact postimages. Meson's built-in cpp_args
+  defines `ALLYFG_EXACT_COMMIT_ORIGIN` alone for this profile, consistently
+  across every Gamescope C++ target command; changing commit_t layout
+  requires a fresh build. Post-build verification compares actual Ninja
+  C++ target objects to the compiler database, requires valid object
+  dependencies and checks commit.h plus both headers for commit.cpp,
+  steamcompmgr.cpp and wlserver.cpp and any additional consumers. This
+  compile-only profile has no source/presentation authority and awaits
+  actual hosted compile evidence.
 - `--profile viewport-sample` verifies the metadata-only intermediate tree
   before adding the diagnostic sample patch. Its third generated header
-  must be cs_allyfg_viewport_sample.h. Neither experimental C++ macro is
+  must be cs_allyfg_viewport_sample.h. No experimental C++ macro is
   enabled. No runtime opt-in variables or global protocol are enabled.
 
 The reviewed SHA-256 manifest covers the Stage9 integration files and
 profile-specific changes. Re-review those hashes on any source revision.
-Run `python3 test_compile_profiles.py /path/to/stage9` to exercise all four
+Run `python3 test_compile_profiles.py /path/to/stage9` to exercise all five
 source overlays and negative compiler database fixtures. Each CI leg runs
-only its own fixture. These fixtures cannot count as a successful build.
+only its own fixture. Where Ninja is available, the exact-origin fixture
+also enumerates a real (intentionally unbuildable) Ninja target graph,
+removes the extra C++ TU only from its compiler database and requires the
+specific layout target-set mismatch before any ELF check. If local Ninja
+is unavailable that graph-specific test explicitly skips; source/argv
+checks remain. These fixtures cannot count as a successful build.
 
 Before and after the real Meson build the verifier checks the actual
 steamcompmgr, commit, wlserver, rendervulkan and DRMBackend C++ commands
@@ -215,8 +233,8 @@ compilation it requires ELF objects, current Ninja dependency records and
 the selected overlay headers. The renderer must include precisely the
 expected AllyFG generated headers. Each is regenerated with the same
 compiler and byte-compared, and each shader passes spirv-val. The normal
-linked executable check remains mandatory. The two new legs await hosted
-compile evidence. The historical results below cover only their listed
+linked executable check remains mandatory. The exact-origin leg awaits hosted
+compile evidence; no other unreported build result is implied. The historical results below cover only their listed
 revision and profiles.
 
 ### Actual hosted full compile matrix, exact revision

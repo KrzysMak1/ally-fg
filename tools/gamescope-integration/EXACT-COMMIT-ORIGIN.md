@@ -7,7 +7,12 @@ src/AllyFG and apply gamescope-exact-commit-origin.patch with
 `git apply --unidiff-zero`. Only for a disposable diagnostic build, define
 ALLYFG_EXACT_COMMIT_ORIGIN consistently for **all** translation units
 and rebuild from scratch because the commit_t layout changes. The default
-builder and stock patch series do not apply this overlay.
+builder and stock patch series do not apply this overlay. The independent
+`build-pinned-gamescope.sh --profile exact-commit-origin` compile-only
+experimental profile performs that separate overlay, exact hashes and
+layout-consistent compiler/Ninja dependency checks in a fresh build tree.
+It does not run with the early-source-owner profile. Actual hosted results
+must be recorded separately.
 
 ## Ownership sequence on the pinned sources
 

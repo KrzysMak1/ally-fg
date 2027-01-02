@@ -11,9 +11,9 @@ APPLY = HERE / "apply-gamescope-compile-profile.sh"
 VERIFY = HERE / "verify-gamescope-compile-profile.py"
 
 
-def check(cmd, success):
+def check(cmd, success, reason=None):
     result = subprocess.run(cmd, capture_output=True, text=True)
-    if (result.returncode == 0) != success:
+    if (result.returncode == 0) != success or (reason is not None and reason not in result.stderr):
         raise RuntimeError(f"Unexpected status {cmd}: {result.stdout} {result.stderr}")
 
 
@@ -35,23 +35,47 @@ def exercise_profile(source, profile, extra):
         build = root / "build"
         build.mkdir()
         commands = []
-        for unit in ["steamcompmgr.cpp", "wlserver.cpp", "commit.cpp", "rendervulkan.cpp",
-                     "Backends/DRMBackend.cpp"]:
+        units = ["steamcompmgr.cpp", "wlserver.cpp", "commit.cpp", "rendervulkan.cpp",
+                 "Backends/DRMBackend.cpp"]
+        if profile == "exact-commit-origin":
+            # Additional real-target-shaped argv fixture beyond the five
+            # named units. It is not a compiled or source-qualified object.
+            units.append("Timeline.cpp")
+        for unit in units:
             file = "../src/" + unit
             obj = "src/gamescope.p/" + unit.replace("/", "_") + ".o"
             commands.append(dict(directory=str(build), file=file,
                                  arguments=["g++", *extra, "-o", obj, "-c", file]))
         verify = [sys.executable, VERIFY, profile, root, build]
         database = build / "compile_commands.json"
-        for entries in [commands[:-1], commands + commands[:1]]:
+        if profile == "exact-commit-origin":
+            # Real Ninja target enumeration, but intentionally unbuildable
+            # test graph. No synthetic objects or deps can certify a build.
+            (build / "build.ninja").write_text("rule cpp_COMPILER\n  command = false\n" +
+                "".join(f"build {entry['arguments'][entry['arguments'].index('-o')+1]}: cpp_COMPILER\n"
+                        for entry in commands))
+        # For the exact profile the last entry is the additional argv-
+        # shaped fixture; omit a required named TU in the pre-build test.
+        missing = commands[1:] if profile == "exact-commit-origin" else commands[:-1]
+        for entries in [missing, commands + commands[:1]]:
             database.write_text(json.dumps(entries))
             check(verify, False)
         for bad in ["-UALLYFG_INSPECT_EARLY_SOURCE", "-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT",
-                    "-DALLYFG_INSPECT_EARLY_SOURCE=0", "@args"]:
+                    "-DALLYFG_INSPECT_EARLY_SOURCE=0", "-UALLYFG_EXACT_COMMIT_ORIGIN",
+                    "-DALLYFG_EXACT_COMMIT_ORIGIN=0", "@args"]:
             commands[0]["arguments"].append(bad)
             database.write_text(json.dumps(commands))
             check(verify, False)
             commands[0]["arguments"].pop()
+        if profile == "exact-commit-origin":
+            flag = commands[-1]["arguments"].pop(1)
+            database.write_text(json.dumps(commands))
+            check(verify, False)
+            commands[-1]["arguments"].insert(1, flag)
+            commands[-1]["arguments"].append("-UALLYFG_EXACT_COMMIT_ORIGIN")
+            database.write_text(json.dumps(commands))
+            check(verify, False)
+            commands[-1]["arguments"].pop()
         if extra:
             flag = commands[0]["arguments"].pop(1)
             database.write_text(json.dumps(commands))
@@ -59,6 +83,18 @@ def exercise_profile(source, profile, extra):
             commands[0]["arguments"].insert(1, flag)
         database.write_text(json.dumps(commands))
         check(verify, True)
+        if profile == "exact-commit-origin":
+            if shutil.which("ninja"):
+                # The actual Ninja graph still lists the extra Timeline.cpp
+                # object while its compile DB row is removed. Require the
+                # *specific* graph-set refusal before any ELF/deps checks.
+                database.write_text(json.dumps(commands[:-1]))
+                check(verify + ["--built"], False,
+                      "HOLD: Gamescope layout Ninja/compiler argv target mismatch")
+                database.write_text(json.dumps(commands))
+                print("PASS actual Ninja omitted-extra layout target refusal only")
+            else:
+                print("SKIP actual Ninja layout target refusal (ninja unavailable; source/argv only)")
         check(verify + ["--built"], False)
         steam.write_bytes(original)
         if profile == "drm-passive-macro-only":
@@ -72,6 +108,7 @@ if __name__ == "__main__":
         ("viewport-metadata-only", []),
         ("viewport-sample", []),
         ("early-source-owner", ["-DALLYFG_INSPECT_EARLY_SOURCE"]),
+        ("exact-commit-origin", ["-DALLYFG_EXACT_COMMIT_ORIGIN"]),
         ("drm-passive-macro-only", ["-DALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT"]),
     ]
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in dict(profiles)):

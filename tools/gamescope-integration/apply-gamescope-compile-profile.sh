@@ -11,11 +11,18 @@ verify_images() {
 flags=()
 case "$profile" in
     stage9) exit 0 ;;
+    exact-commit-origin)
+        patch=gamescope-exact-commit-origin.patch
+        digest=b62e7a620a22b6bc38c8cf5f6e09f8c1585925172d56e95e3e501813af8d3e58
+        headers=(early_source_owner.hpp exact_commit_origin.hpp)
+        # Separate Stage9 alternative; never apply earlier inspection first.
+        flags=(--unidiff-zero)
+        ;;
     early-source-owner)
         patch=gamescope-early-source-owner.patch
         digest=36f7b60e87c558892ecf0cf42973d33814685662d5a2e7bb18b42dcec3d9b972
         headers=(early_source_owner.hpp)
-        # Only this reviewed patch has a context-free hunk.
+        # Reviewed context-free hunk, exact Stage9 preimage required.
         flags=(--unidiff-zero)
         ;;
     viewport-sample)
@@ -42,8 +49,10 @@ if [[ $profile == viewport-sample ]]; then
 fi
 git -C "$source_tree" apply "${flags[@]}" --check "$integration/$patch"
 git -C "$source_tree" apply "${flags[@]}" "$integration/$patch"
-if [[ $profile == early-source-owner ]]; then
-    cp "$integration/early_source_owner.hpp" "$source_tree/src/AllyFG/"
+if [[ $profile == early-source-owner || $profile == exact-commit-origin ]]; then
+    for header in "${headers[@]}"; do
+        cp "$integration/$header" "$source_tree/src/AllyFG/"
+    done
 fi
 for header in "${headers[@]}"; do
     cmp "$integration/$header" "$source_tree/src/AllyFG/$header"
