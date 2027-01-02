@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import sys
 from unittest.mock import patch
+import numpy  # initialize fixture dependency before any timed pair
 
 MODEL=b"neutral-stream-model"
 HEADER=struct.Struct("<4sIQQQQQ")

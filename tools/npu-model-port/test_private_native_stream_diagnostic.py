@@ -124,6 +124,47 @@ class TestStreamDiagnostic(unittest.TestCase):
             owner.retire()
             owner.remove_cache()
 
+    def test_owned_pair_requires_exact_hashes_and_normalized_input(self):
+        now=time.monotonic_ns();key=d.result.PairKey(1,1,1,2,2,2,now-10,now,now-10+250_000_000)
+        full=bytes(16);a=bytes(d.sc.FRAME_BYTES);frames=(full,full,a,a)
+        hashes=tuple(hashlib.sha256(x).hexdigest() for x in frames)
+        d._OwnedPair(key,1,*frames,hashes).validate()
+        with self.assertRaises(ValueError):d._OwnedPair(key,1,*frames,("0"*64,*hashes[1:])).validate()
+        import struct
+        invalid=struct.pack("<f",float("nan"))+a[4:]
+        frames=(full,full,invalid,a);hashes=tuple(hashlib.sha256(x).hexdigest() for x in frames)
+        with self.assertRaises(ValueError):d._OwnedPair(key,1,*frames,hashes).validate()
+
+    def test_actual_owned_pair_metadata_and_stale_cancel(self):
+        owner=d.launch._Owner();client=None
+        try:
+            fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+            until=deadline(5);env=self.fixture.snapshot.env()
+            if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
+            client=d._spawn_stream(owner,[sys.executable,"-B",fixture,"native",str(owner.cache)],
+                [sys.executable,"-B",fixture,"supervisor",str(owner.cache),"1",str(until)],env,1)
+            client.admit(owner.cache,until)
+            full=bytes(384*256*4);reduced=bytes(d.sc.FRAME_BYTES)
+            frames=(full,full,reduced,reduced);digests=tuple(hashlib.sha256(x).hexdigest() for x in frames)
+            now=time.monotonic_ns()
+            key=d.result.PairKey(1,1,1,2,384,256,now-10,now,now-10+250_000_000)
+            pair=d._OwnedPair(key,17,*frames,digests)
+            out=client._exchange_owned(owner.cache,pair,lambda obj:obj is pair)
+            self.assertEqual(out["native_a_sha256"],digests[0]);self.assertEqual(out["reduced_b_sha256"],digests[3])
+            self.assertFalse(out["source_authority"]);self.assertFalse(out["hardware_verified"])
+            self.assertEqual(out["fields_sha256"],"0a1102557bb4e8249f76e6043a41aae20be6d69c7fab371a1f05d192ebb3a4bc")
+            now=time.monotonic_ns();key2=d.result.PairKey(1,2,3,4,384,256,now-10,now,now-10+250_000_000)
+            pair2=d._OwnedPair(key2,17,*frames,digests);calls=0
+            def current(obj):
+                nonlocal calls
+                calls+=1;return obj is pair2 and calls<7
+            with self.assertRaisesRegex(ValueError,"no longer current"):
+                client._exchange_owned(owner.cache,pair2,current)
+            self.assertFalse(client.fds);self.assertEqual(len(client.records),1)
+        finally:
+            if client:client.cancel()
+            owner.retire();owner.remove_cache()
+
     def test_actual_neutral_explicit_vaiml_config_and_mutation(self):
         fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
         for mutate in (False,True):

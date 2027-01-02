@@ -197,6 +197,42 @@ def _stream_endpoint(manifest,model,root,bdf,digest,counter_path,counter_sha,abi
                        idle_timeout=30,admission_check=check,**profile_args)
 
 
+@dataclass(frozen=True)
+class _OwnedPair:
+    # Explicit future source owner supplies immutable owned bytes, exact
+    # PairKey/revocation and independently retained digests. These are not
+    # proof of GPU provenance, title ownership or presentation authority.
+    key: result.PairKey
+    revocation: int
+    native_a: bytes
+    native_b: bytes
+    reduced_a: bytes
+    reduced_b: bytes
+    hashes: tuple
+
+    def validate(self):
+        if type(self.key) is not result.PairKey or type(self.revocation) is not int or not 0<self.revocation<result.U64:
+            raise ValueError("Exact owned pair identity required")
+        self.key.validate()
+        size=self.key.width*self.key.height*4
+        frames=(self.native_a,self.native_b,self.reduced_a,self.reduced_b)
+        if (type(self.hashes) is not tuple or len(self.hashes)!=4 or
+                any(type(x) is not bytes or len(x)!=n for x,n in zip(frames,(size,size,sc.FRAME_BYTES,sc.FRAME_BYTES))) or
+                any(type(h) is not str or hashlib.sha256(x).hexdigest()!=h for x,h in zip(frames,self.hashes))):
+            raise ValueError("Exact independently supplied owned pair digests required")
+        import numpy as np
+        for raw in frames[2:]:
+            values=np.frombuffer(raw,"<f4")
+            if not np.isfinite(values).all() or values.min()<0 or values.max()>1:
+                raise ValueError("Invalid reduced FP32 input")
+        self.check_deadline()
+
+    def check_deadline(self):
+        now=time.monotonic_ns()
+        if not 0<self.key.a_pts<self.key.b_pts<=now<self.key.deadline<=self.key.a_pts+250_000_000:
+            raise ValueError("Owned pair deadline expired or inconsistent")
+
+
 class _Client:
     """Single exact private diagnostic controller; never returns field bytes."""
     def __init__(self,request,cancel,status,rs,ra,generation,*,level=None):
@@ -230,16 +266,18 @@ class _Client:
             except OSError:pass
         for name in list(self.fds):self.close(name)
 
-    def _read(self,name,size,deadline):
+    def _read(self,name,size,deadline,check=None):
         fd=self.fds[name]
         buf=bytearray()
         while len(buf)<size:
+            if check is not None:check()
             if not select.select([fd],[],[],min(.05,launch._remaining(deadline)))[0]:continue
             try:block=os.read(fd,min(65536,size-len(buf)))
             except BlockingIOError:continue
             if not block:raise ValueError("Truncated private diagnostic record")
             buf.extend(block)
         launch._remaining(deadline)
+        if check is not None:check()
         return bytes(buf)
 
     def _write(self,name,data,deadline):
@@ -274,13 +312,14 @@ class _Client:
         self._check_config(root)
         self.report=compiler
 
-    def _stage_duplex(self,key,parts):
+    def _stage_duplex(self,key,parts,check=None):
         # Single-threaded bounded duplex transfer. Drain tentative RS01 while
         # writing SC01, so neither ordinary pipe capacity can deadlock us.
         req,rs=self.fds["request"],self.fds["rs"]
         parts=iter(parts);pending=memoryview(next(parts))
         header=bytearray();payload=bytearray()
         while pending or len(header)<result.HEADER.size or len(payload)<result.PAYLOAD_BYTES:
+            if check is not None:check()
             reads=[rs] if len(payload)<result.PAYLOAD_BYTES else []
             writes=[req] if pending else []
             readable,writable,_=select.select(reads,writes,[],min(.05,launch._remaining(key.deadline)))
@@ -311,14 +350,16 @@ class _Client:
                     if not block:raise ValueError("Incomplete tentative field bytes")
                     payload.extend(block)
         launch._remaining(key.deadline)
+        if check is not None:check()
         return bytes(header),bytes(payload)
 
-    def exchange(self,root,key,a,b):
+    def exchange(self,root,key,a,b,*,_check=None):
         if self.report is None or len(self.records)>=native.MAX_PAIRS:
             raise ValueError("No admitted diagnostic session or pair limit")
         if len(a)!=sc.FRAME_BYTES or len(b)!=sc.FRAME_BYTES or type(a) is not bytes or type(b) is not bytes:
             raise ValueError("Fixed synthetic reduced frame size required")
         key.validate()
+        if _check is not None:_check()
         if self._reference is not None:
             import reference_evidence as ref
             input_key=(ref.digest(a),ref.digest(b))
@@ -329,14 +370,16 @@ class _Client:
         sc._parse(request,self.generation,self.last)
         self.active=key
         started=time.monotonic_ns()
-        header,payload=self._stage_duplex(key,(request,a,b))
-        receipt=self._read("ra",result.HEADER.size,key.deadline)
-        record=result.decode_with_receipt(header,payload,receipt,key,self.report["report_sha256"],
-                                         lambda current:current==key and time.monotonic_ns()<key.deadline)
+        header,payload=self._stage_duplex(key,(request,a,b),_check)
+        receipt=self._read("ra",result.HEADER.size,key.deadline,_check)
+        def receipt_current(current):
+            if _check is not None:_check()
+            return current==key and time.monotonic_ns()<key.deadline
+        record=result.decode_with_receipt(header,payload,receipt,key,self.report["report_sha256"],receipt_current)
         # Exact RA01 first; SA01 status cannot independently authorize.
         profile=result.digest(record.profile_sha256)
         fields=result.digest(record.field_sha256)
-        published=self._read("status",sc.STATUS.size,key.deadline)
+        published=self._read("status",sc.STATUS.size,key.deadline,_check)
         self.last_status_ns=time.monotonic_ns()
         expected=sc._header(b"SA01",sc.PUBLISHED,0,key)+result.digest(self.report["report_sha256"])+profile+fields
         if published!=expected:
@@ -360,6 +403,7 @@ class _Client:
         del record
         ended=time.monotonic_ns()
         launch._remaining(key.deadline)
+        if _check is not None:_check()
         if retained is not None:self._captured.append(retained)
         self.chain.update(published)
         self.last=key
@@ -367,6 +411,37 @@ class _Client:
         self.records.append(dict(pair=key.pair,profile=actual_profile,
                                  fields_sha256=fields.hex(),pair_roundtrip_ns=ended-started))
         # No field output, even on successful receipt/counter correlation.
+
+    def _exchange_owned(self,root,pair,current):
+        """Reject-only owned input bridge into the existing physical diagnostic.
+
+        Trusted synchronous control owner only; never expose field bytes or
+        enable a production session. Caller owns exact group retirement.
+        The callback must be bounded, nonreentrant and only observe source
+        currency; even true cannot authorize GPU provenance or title identity.
+        """
+        record_count=len(self.records)
+        try:
+            if type(pair) is not _OwnedPair or not callable(current) or self._reference is not None:
+                raise ValueError("Explicit owned pair diagnostic required")
+            def check():
+                pair.check_deadline()
+                if current(pair) is not True:raise ValueError("Owned pair no longer current")
+                pair.check_deadline()
+            check()
+            pair.validate()
+            check()
+            self.exchange(root,pair.key,pair.reduced_a,pair.reduced_b,_check=check)
+            check()
+            return dict(pair=pair.key.pair,generation=pair.key.generation,revocation=pair.revocation,
+                        native_a_sha256=pair.hashes[0],native_b_sha256=pair.hashes[1],
+                        reduced_a_sha256=pair.hashes[2],reduced_b_sha256=pair.hashes[3],
+                        fields_sha256=self.records[-1]["fields_sha256"],source_authority=False,
+                        hardware_verified=False,streaming_qualified=False,live_pipeline_verified=False)
+        except BaseException:
+            try:self.cancel()
+            finally:del self.records[record_count:]
+            raise
 
     def finish(self,root,deadline):
         if self.last is None:raise ValueError("No completed diagnostic pair")
