@@ -87,4 +87,48 @@ count before/after. The one synthetic byte transfer after original FD
 closure is performed by the **test peer** solely to prove the received
 duplicate's lifetime; the sender itself never consumes or writes any X11
 payload. No real Xserver launch, display, game, NPU, presentation or
-production authority is tested. No build or CI integration is added here.
+production authority is tested. The sender-only fixture is now covered by the hosted step below.
+
+## Actual cross-language neutral fixture
+
+`test_accepted_observation_native.py` compiles the fixed neutral C child
+`xserver-private/observation_integration.c` against this actual header with
+strict C11 warnings. It supplies exactly the connected control and neutral
+original peer's accepted-stream descriptors, retains the real child pidfd
+and original launch owner, and checks the actual Python receiver twice
+(seq1 and seq2). The receiver validates real kernel per-message credentials
+and lineage depth zero, never source authority. Sender and receiver check
+descriptor counts and original ownership; the original pending synthetic
+byte is still available after both observations and the receiver sends no ACK.
+A second session deliberately reinitializes the C sender (a prohibited
+production transition used only for the test) and proves its actual replay
+is rejected permanently, including a subsequently queued valid packet.
+The owner closes its channel to retire the unreceived kernel rights.
+
+The existing Steam-QAM CI separately requires the native C sender's eight
+neutral cases and both cross-language tests with no skips. It does not
+execute Xserver, a game, or hardware; no stock callback provider is added.
+
+### Shortest next actual Xwayland runtime qualification (still HOLD)
+
+The existing pinned Xwayland 26.1.0 source confirms
+`xwl_add_listen_fd` sets `NoListenAll` and passes `FALSE` to
+`ListenOnOpenFD` (not the no-auth option), and the rootful path does not
+require the rootless WM integration. A separate disposable normal-user
+runner with exact trusted installed Xwayland 26.1.0 and headless Weston
+(or an explicitly verified equivalent compositor) could therefore first
+qualify one private, owner-held pathname listener in a fresh 0700 runtime
+directory and a rootful, software-only Xwayland started with exact
+`-listenfd`, explicit `-auth` and a private readiness pipe. Use a unique
+synthetic cookie only, never host DISPLAY, WAYLAND_DISPLAY or XAUTHORITY.
+Retain direct child and compositor ownership/pidfds, assert bounded readiness,
+explicit application-authenticated Setup success, wrong/missing-cookie
+negative Setup responses, independently check no extra pathname/abstract/TCP
+listeners, then terminate/reap both children and remove only owned artifacts.
+Xserver's pinned `ClientAuthorized` still has an `InvalidHost` fallback,
+so the negative tests must be observed (not assumed); accepting them is a
+HOLD. An extra same-cookie same-account client is not excluded by cookie
+authentication alone. This is a separate qualification of transport and
+authentication, not a title-source grant or AXO1 callback integration.
+The present cloud lacks Xwayland/Weston/Xvfb and denies pathname socket
+bind; no actual display launch or runtime result exists here.
