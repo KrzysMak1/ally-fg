@@ -149,6 +149,12 @@ cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg
 if [[ $profile != stage9 ]]; then
     python3 "$integration/test_compile_profiles.py" "$source_tree" "$profile"
     bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree"
+    # Audit the exact already-applied sampled profile in place. This only
+    # qualifies the duplicate/feedback/lease source prerequisite, never
+    # changes commit admission or starts the compositor.
+    if [[ $profile == viewport-sample ]]; then
+        python3 -B "$integration/verify_viewport_duplicate_source.py" "$source_tree"
+    fi
     cmp "$integration/rife_reduced_pair.hpp" "$source_tree/src/AllyFG/rife_reduced_pair.hpp"
     cmp "$integration/../rife-vulkan-input/rife_input.comp" "$source_tree/src/shaders/cs_allyfg_rife_input.comp"
     cmp "$integration/diagnostic_downscale.comp" "$source_tree/src/shaders/cs_allyfg_diagnostic_downscale.comp"

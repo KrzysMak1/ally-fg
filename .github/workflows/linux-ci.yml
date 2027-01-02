@@ -585,3 +585,5 @@ jobs:
           "$RUNNER_TEMP/allyfg-viewport-metadata"
           g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_geometry.cpp -o "$RUNNER_TEMP/allyfg-viewport-geometry"
           "$RUNNER_TEMP/allyfg-viewport-geometry"
+          g++ -std=c++23 -ffast-math -fno-exceptions -Wall -Wextra -Werror -pedantic tools/gamescope-integration/test_viewport_duplicate_policy.cpp -o "$RUNNER_TEMP/allyfg-viewport-duplicate"
+          timeout 12 "$RUNNER_TEMP/allyfg-viewport-duplicate"
