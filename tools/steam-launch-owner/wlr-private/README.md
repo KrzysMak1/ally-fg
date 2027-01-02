@@ -48,8 +48,12 @@ a pathname here. No protection against hostile same-UID races is claimed.
 ## Source test
 
 From the fork root, set WLR_SOURCE_DIR to an unmodified pinned checkout.
-The test patches a temporary copy, compiles it with C11 and -Werror and
-loads only its neutral fixture. No Wayland SDK or server is needed.
+The test patches a temporary copy, verifies the entire macro-OFF stock
+source is byte-identical to the pinned original, compiles the alternate
+unit with C11 and -Werror and loads only its neutral fixture. No Wayland
+SDK or server is needed. The ordinary Linux `steam-qam` CI job fetches
+only the three pinned public Git blobs and requires every test to pass
+without skips. This does not execute or qualify Xwayland.
 
 ```sh
 export WLR_SOURCE_DIR=/absolute/path/to/pinned-wlroots

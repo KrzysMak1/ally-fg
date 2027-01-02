@@ -25,11 +25,17 @@ def build(root):
         if subprocess.check_output(["git", "hash-object", "--stdin"], input=raw).decode().strip() != pin:
             raise ValueError("unexpected wlroots source")
         if name == "xwayland/server.c":
+            original = raw
             (root / "xwayland").mkdir()
             (root / name).write_bytes(raw)
     patch = HERE / "wlroots-private-plan.patch"
     subprocess.run(["git", "apply", "--check", patch], cwd=root, check=True)
     subprocess.run(["git", "apply", patch], cwd=root, check=True)
+    # The alternate unit must leave the entire macro-OFF stock source intact.
+    patched = (root / "xwayland/server.c").read_bytes()
+    if (not patched.startswith(b"#ifdef ALLY_WLR_PRIVATE_PLAN_ONLY\n")
+            or not patched.endswith(b"#else\n" + original + b"#endif /* ALLY_WLR_PRIVATE_PLAN_ONLY */\n")):
+        raise ValueError("macro-OFF wlroots source changed")
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-fPIC", "-shared", "-I", root, HERE / "fixture.c", "-o", root / "check.so"],
                    check=True)
