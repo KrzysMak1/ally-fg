@@ -1,0 +1,605 @@
+diff --git a/src/AllyFG/composite_gpu_copy_stamp.hpp b/src/AllyFG/composite_gpu_copy_stamp.hpp
+new file mode 100644
+index 0000000..bf9c6d0
+--- /dev/null
++++ b/src/AllyFG/composite_gpu_copy_stamp.hpp
+@@ -0,0 +1,14 @@
++#pragma once
++#include <cstdint>
++namespace allyfg::gamescope_integration {
++inline constexpr uint64_t composite_gpu_copy_allocation_cap=16ull*1024*1024;
++// Value-only identity for an already ordinary, selected real-base composite.
++// This is NOT a raw capture stamp, source lease, model input, present grant,
++// or display PTS. ready_ns is the ordinary acquired-ready commit timestamp.
++struct CompositeGpuCopyStamp {
++    uint32_t app=0,width=0,height=0,refresh=0;
++    uint64_t window=0,commit=0,ready_ns=0,focus=0,connector_id=0;
++    bool valid()const noexcept{return app&&window&&commit&&ready_ns&&focus&&connector_id&&refresh&&width>=2&&height>=2&&width<=1920&&height<=1080;}
++    friend bool operator==(const CompositeGpuCopyStamp&,const CompositeGpuCopyStamp&)=default;
++};
++}
+diff --git a/src/AllyFG/composite_private_gpu_copy.hpp b/src/AllyFG/composite_private_gpu_copy.hpp
+new file mode 100644
+index 0000000..9b8945e
+--- /dev/null
++++ b/src/AllyFG/composite_private_gpu_copy.hpp
+@@ -0,0 +1,154 @@
++#pragma once
++#include "../rendervulkan.hpp"
++#include "composite_gpu_copy_stamp.hpp"
++#include "stock_downscale.hpp"
++#include <array>
++#include <cstdio>
++#include <limits>
++#include <new>
++#include <optional>
++namespace allyfg::gamescope_integration {
++// Alternative compile-only Stage4 diagnostic: same existing AppID/raw gates
++// and explicit metadata/sample switches, never selected by ordinary builds.
++inline bool composite_gpu_copy_selected() {
++    return downscale_target_app_id() && viewport_sample_requested();
++}
++inline bool composite_gpu_copy_requested() {
++    return composite_gpu_copy_selected() && viewport_metadata_enabled();
++}
++inline bool composite_gpu_copy_identity_viewport(const ViewportCommitMetadata& metadata,uint32_t w,uint32_t h) noexcept {
++    auto g=viewport_geometry(metadata);if(!g||w>1920||h>1080||w<2||h<2)return false;
++    const auto& m=metadata.value();
++    // The displayed stock path is not a viewport-aware compositor. Only
++    // exact raw==logical identity can be admitted to this output copy.
++    return m.transform==0&&m.buffer_width==int(w)&&m.buffer_height==int(h)&&g->logical_width==int(w)&&g->logical_height==int(h)&&
++        g->origin.x==0&&g->origin.y==0&&g->horizontal.x==w&&g->horizontal.y==0&&g->vertical.x==0&&g->vertical.y==h&&
++        g->buffer_source.x==0&&g->buffer_source.y==0&&g->buffer_source.width==w&&g->buffer_source.height==h;
++}
++struct CompositeGpuCopyTicket {size_t slot=0;uint64_t serial=0;friend bool operator==(const CompositeGpuCopyTicket&,const CompositeGpuCopyTicket&)=default;};
++// Sole compositor command owner. Two private, nonexported GPU images only.
++// No raw app image/pointer retained, CPU map/readback, worker, exported view,
++// source lease or generated/presentation integration. Stock command refs are
++// the only GPU lifetime proof until its actual completion and reset.
++class CompositePrivateGpuCopy final {
++    enum class State {Idle,Recording,Pending,Completed,Ready};
++    struct Slot {gamescope::Rc<CVulkanTexture> image;State state=State::Idle;CompositeGpuCopyTicket ticket{};
++        CompositeGpuCopyStamp stamp{};uint64_t sequence=0;bool discarded=false;};
++public:
++    static constexpr VkDeviceSize allocation_cap=composite_gpu_copy_allocation_cap;
++    static CompositePrivateGpuCopy* create() noexcept {return new(std::nothrow) CompositePrivateGpuCopy();}
++    static bool destroy_after_reset(CompositePrivateGpuCopy*& owner) noexcept {
++        if(!owner)return true;
++        if(!owner->shutdown())return false;
++        delete owner;owner=nullptr;return true;
++    }
++    CompositePrivateGpuCopy(const CompositePrivateGpuCopy&)=delete;
++    CompositePrivateGpuCopy& operator=(const CompositePrivateGpuCopy&)=delete;
++    std::optional<CompositeGpuCopyTicket> record(CVulkanCmdBuffer& cmd,const gamescope::Rc<CVulkanTexture>& composite,
++            const CVulkanTexture* exact_base,CompositeGpuCopyStamp stamp) noexcept {
++        if(fault_||closed_||!stamp.valid()||stamp.commit<=last_commit_||stamp.ready_ns<=last_ready_ns_||serial_==std::numeric_limits<uint64_t>::max()||
++           !composite||composite->width()!=stamp.width||composite->height()!=stamp.height||
++           !cmd.AllyPreparedCompositeSource(composite.get(),exact_base))return {};
++        if(!attempted_&&!initialize(stamp.width,stamp.height))return {};
++        // No repeated allocation or resize on the render thread. A change
++        // of output extent disables this bounded diagnostic, not stock output.
++        if(!initialized_||width_!=stamp.width||height_!=stamp.height){closed_=true;return {};}
++        for(size_t i=0;i<slots_.size();++i){auto& s=slots_[i];
++            if(s.state!=State::Idle&&s.state!=State::Ready)continue;
++            if(!s.image||s.image->GetRefCount()!=1){fault_=true;return {};}
++            // Every refusal from this check is prior to command modification.
++            if(!cmd.AllyCopyPreparedComposite(composite,s.image,exact_base))return {};
++            s.state=State::Recording;s.ticket={i,++serial_};s.stamp=stamp;s.sequence=0;s.discarded=false;
++            last_commit_=stamp.commit;last_ready_ns_=stamp.ready_ns;++recorded_;return s.ticket;
++        }
++        return {}; // both bounded slots in flight, no wait
++    }
++    bool submitted(CompositeGpuCopyTicket t,uint64_t seq) noexcept {
++        if(fault_||t.slot>=slots_.size()||!seq||seq<=last_sequence_||seq<=completed_||
++           slots_[t.slot].state!=State::Recording||slots_[t.slot].ticket!=t){fault_=true;return false;}
++        slots_[t.slot].sequence=seq;slots_[t.slot].state=State::Pending;last_sequence_=seq;return true;
++    }
++    // ONLY after stock scratch timeline completion and actual resetCmdBuffers.
++    void note_completed_after_reset(uint64_t seq) noexcept {
++        if(fault_)return;
++        if(seq<completed_){fault_=true;return;}
++        completed_=seq;
++        for(auto& s:slots_){
++            if(s.state!=State::Pending||!s.sequence||s.sequence>completed_)continue;
++            // Do not infer reset from numeric completion alone. The stock
++            // copy added a public ref, and none must remain at retirement.
++            if(!s.image||s.image->GetRefCount()!=1){fault_=true;return;}
++            s.state=State::Completed;
++        }
++    }
++    // Owner-thread focus/real-commit recheck; only metadata accounting, no
++    // private image handle leaves this owner. Discard is irreversible per ticket.
++    void poll(CompositeGpuCopyStamp current) noexcept {
++        if(fault_)return;
++        for(auto& s:slots_){
++            if(s.state==State::Idle)continue;
++            if(closed_||!current.valid()||current!=s.stamp)s.discarded=true;
++            if(s.state==State::Completed){
++                if(s.discarded||closed_){s.state=State::Idle;++discarded_;}
++                else{s.state=State::Ready;++ready_;}
++            }else if(s.state==State::Ready&&s.discarded)s.state=State::Idle;
++        }
++    }
++    uint64_t recorded()const noexcept{return recorded_;}
++    uint64_t ready()const noexcept{return ready_;}
++    uint64_t discarded()const noexcept{return discarded_;}
++    bool faulted()const noexcept{return fault_;}
++    bool shutdown() noexcept {
++        closed_=true;
++        if(fault_)return false;
++        for(auto& s:slots_)if(s.state==State::Recording||s.state==State::Pending||
++            (s.image&&s.image->GetRefCount()!=1))return false;
++        for(auto& s:slots_)s={};
++        initialized_=false;return true;
++    }
++private:
++    CompositePrivateGpuCopy()=default;
++    ~CompositePrivateGpuCopy()=default; // only destroy_after_reset may delete
++    bool initialize(uint32_t w,uint32_t h) noexcept {
++        attempted_=true;width_=w;height_=h;
++        CVulkanTexture::createFlags flags;flags.bSampled=true;flags.bTransferSrc=true;flags.bTransferDst=true;
++        for(auto& s:slots_){
++            gamescope::Rc<CVulkanTexture> image=new(std::nothrow) CVulkanTexture();
++            if(!image||!image->BInit(w,h,1,DRM_FORMAT_ARGB8888,flags,nullptr,0,0,nullptr,nullptr,allocation_cap)||
++               !image->AllyPrivateCompositeCopyTarget()||!image->vkImage()||!image->srgbView()||!image->linearView()||
++               image->format()!=VK_FORMAT_B8G8R8A8_UNORM||image->width()!=w||image->height()!=h||image->depth()!=1||
++               image->outputImage()||image->externalImage()||image->GetBackendFb()||image->mappedData()||
++               image->totalSize()>allocation_cap||image->totalSize()<VkDeviceSize(w)*h*4u){
++                for(auto& old:slots_)old.image=nullptr;
++                closed_=true;return false;
++            }
++            for(const auto& old:slots_)if(old.image&&old.image->vkImage()==image->vkImage()){
++                // Unexpected duplicate live Vulkan handle: never double-free
++                // ambiguous ownership; retain bounded allocations quarantined.
++                s.image=std::move(image);fault_=true;closed_=true;return false;
++            }
++            s.image=std::move(image);
++        }
++        initialized_=true;return true;
++    }
++    std::array<Slot,2> slots_{};uint32_t width_=0,height_=0;
++    uint64_t serial_=0,last_commit_=0,last_ready_ns_=0,last_sequence_=0,completed_=0,recorded_=0,ready_=0,discarded_=0;
++    bool attempted_=false,initialized_=false,fault_=false,closed_=false;
++};
++// Process-lifetime quarantine on unresolved GPU ownership. No static Vulkan
++// destructor; only explicit successful stock-reset shutdown may delete.
++inline CompositePrivateGpuCopy*& composite_gpu_copy_instance(){static CompositePrivateGpuCopy* p=nullptr;return p;}
++inline std::optional<CompositeGpuCopyTicket> composite_gpu_copy_record(CVulkanCmdBuffer& cmd,const gamescope::Rc<CVulkanTexture>& output,
++    const CVulkanTexture* exact_base,CompositeGpuCopyStamp stamp) noexcept {
++    static bool allocation_failed=false;
++    if(allocation_failed||!stamp.valid()||!output||!cmd.AllyPreparedCompositeSource(output.get(),exact_base))return {};
++    auto*& p=composite_gpu_copy_instance();if(!p){p=CompositePrivateGpuCopy::create();if(!p){allocation_failed=true;return {};}}
++    return p->record(cmd,output,exact_base,stamp);
++}
++inline void composite_gpu_copy_submitted(CompositeGpuCopyTicket t,uint64_t seq) noexcept {
++    if(auto* p=composite_gpu_copy_instance())(void)p->submitted(t,seq);
++}
++inline void composite_gpu_copy_note_completed(uint64_t seq) noexcept {
++    if(auto* p=composite_gpu_copy_instance())p->note_completed_after_reset(seq);
++}
++}
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index f501669..ad42a72 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -34,6 +34,9 @@
+ 
+ #include "rendervulkan.hpp"
+ #include "AllyFG/stock_downscale.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++#include "AllyFG/composite_private_gpu_copy.hpp"
++#endif
+ #include "cs_allyfg_diagnostic_downscale.h"
+ #include "cs_allyfg_viewport_sample.h"
+ #include "cs_allyfg_rife_input.h"
+@@ -1435,6 +1438,9 @@ void CVulkanDevice::garbageCollect( void )
+ 		m_uploadBufferOffset = 0;
+ 
+ 	resetCmdBuffers(currentSeqNo);
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	allyfg::gamescope_integration::composite_gpu_copy_note_completed(currentSeqNo);
++#endif
+ 	if ( allyfg::gamescope_integration::snapshot_target_app_id() )
+ 	{
+ 		allyfg::gamescope_integration::snapshot_note_completed(currentSeqNo);
+@@ -1876,6 +1882,37 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+ 	markDirty(m_target);
+ }
+ 
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++bool CVulkanCmdBuffer::AllyPreparedCompositeSource(CVulkanTexture* src, const CVulkanTexture* exact_base) const noexcept
++{
++	if ( !src || !exact_base || src == exact_base || m_device != &g_device || !m_cmdBuffer ||
++	     m_queue != g_device.queue() || m_queueFamily != g_device.queueFamily() || m_target != src ||
++	     m_boundTextures[0] != exact_base || !src->vkImage() || !src->outputImage() || !src->externalImage() ||
++	     !src->GetBackendFb() || !src->transferSrc() || src->format() != VK_FORMAT_B8G8R8A8_UNORM ||
++	     src->depth() != 1 || src->contentWidth() != src->width() || src->contentHeight() != src->height() ||
++	     src->queueFamily != m_queueFamily ) return false;
++	for (size_t i=1;i<m_boundTextures.size();++i) if(m_boundTextures[i])return false;
++	const auto state=m_textureState.find(src);
++	if(state==m_textureState.end()||!state->second.dirty||state->second.discarded||state->second.needsImport||
++	   !state->second.needsExport||!state->second.needsPresentLayout)return false;
++	const auto has_ref=[&](const CVulkanTexture* t){return std::any_of(m_textureRefs.begin(),m_textureRefs.end(),
++		[t](const auto& ref){return ref.get()==t;});};
++	return has_ref(src)&&has_ref(exact_base);
++}
++bool CVulkanCmdBuffer::AllyCopyPreparedComposite(const gamescope::Rc<CVulkanTexture>& src,
++	const gamescope::Rc<CVulkanTexture>& dst,const CVulkanTexture* exact_base) noexcept
++{
++	// The existing stock copyImage primitive may only sample this output
++	// because the ordinary blit already prepared it as target in this command.
++	if(!AllyPreparedCompositeSource(src.get(),exact_base)||!dst||!dst->AllyPrivateCompositeCopyTarget()||
++	   dst.get()==src.get()||dst.get()==exact_base||dst->vkImage()==src->vkImage()||!dst->vkImage()||
++	   dst->externalImage()||dst->outputImage()||dst->GetBackendFb()||dst->mappedData()||
++	   dst->format()!=src->format()||dst->width()!=src->width()||dst->height()!=src->height()||dst->depth()!=1||
++	   (dst->queueFamily!=VK_QUEUE_FAMILY_IGNORED&&dst->queueFamily!=m_queueFamily)||m_textureState.contains(dst.get()))return false;
++	copyImage(src,dst); // ordinary barriers and both stock command texture refs
++	return true;
++}
++#endif
+ void CVulkanCmdBuffer::copyImage(gamescope::Rc<CVulkanTexture> src, gamescope::Rc<CVulkanTexture> dst)
+ {
+ 	assert(src->width() == dst->width());
+@@ -2131,8 +2168,22 @@ static VkImageViewType VulkanImageTypeToViewType(VkImageType type)
+ 	}
+ }
+ 
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA /* = nullptr */,  uint32_t contentWidth /* = 0 */, uint32_t contentHeight /* =  0 */, CVulkanTexture *pExistingImageToReuseMemory, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb, VkDeviceSize allyPrivateAllocationCap )
++#else
+ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA /* = nullptr */,  uint32_t contentWidth /* = 0 */, uint32_t contentHeight /* =  0 */, CVulkanTexture *pExistingImageToReuseMemory, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb )
++#endif
+ {
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	m_allyPrivateCompositeCopyTarget = false;
++	if ( allyPrivateAllocationCap &&
++		 ( allyPrivateAllocationCap != allyfg::gamescope_integration::composite_gpu_copy_allocation_cap ||
++		   pDMA || pExistingImageToReuseMemory || pBackendFb || contentWidth || contentHeight ||
++		   width < 2 || width > 1920 || height < 2 || height > 1080 || depth != 1 || drmFormat != DRM_FORMAT_ARGB8888 ||
++		   !flags.bSampled || !flags.bTransferSrc || !flags.bTransferDst || flags.bFlippable || flags.bExportable ||
++		   flags.bMappable || flags.bLinear || flags.bStorage || flags.bOutputImage || flags.bColorAttachment ||
++		   flags.imageType != VK_IMAGE_TYPE_2D ) ) return false;
++#endif
+ 	m_AllyRawSampleCapability.reset();
+ 	std::optional<allyfg::gamescope_integration::RawSampleCandidate> allyRawCandidate;
+ 	m_pBackendFb = std::move( pBackendFb );
+@@ -2418,6 +2469,19 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 		.memoryTypeIndex = uint32_t(g_device.findMemoryType(properties, memRequirements.memoryTypeBits)),
+ 	};
+ 
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	// Cap the actual required memory BEFORE allocation; stock BInit's
++	// destructor only destroys images with allocated memory, so unwind the
++	// newly created unbound private image explicitly on refusal.
++	if ( allyPrivateAllocationCap && ( allocInfo.allocationSize > allyPrivateAllocationCap ||
++		 allocInfo.allocationSize < VkDeviceSize(width)*height*4 || !memRequirements.alignment ||
++		 allocInfo.memoryTypeIndex == ~0u ) )
++	{
++		g_device.vk.DestroyImage(g_device.device(), m_vkImage, nullptr);
++		m_vkImage = VK_NULL_HANDLE;
++		return false;
++	}
++#endif
+ 	m_size = allocInfo.allocationSize;
+ 
+ 	VkDeviceMemory memoryHandle = VK_NULL_HANDLE;
+@@ -2484,6 +2548,13 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 		if ( res != VK_SUCCESS )
+ 		{
+ 			vk_errorf( res, "vkAllocateMemory failed" );
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++			if ( allyPrivateAllocationCap )
++			{
++				g_device.vk.DestroyImage(g_device.device(), m_vkImage, nullptr);
++				m_vkImage = VK_NULL_HANDLE;
++			}
++#endif
+ 			if ( pDMA != nullptr )
+ 			{
+ 				// When import doesn't succeed, the driver hasn't taken ownership of the FD
+@@ -2756,6 +2827,9 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 			allyRawCandidate, g_device.vk.GetImageDrmFormatModifierPropertiesEXT,
+ 			g_device.device(), DRMModifierProps );
+ 	}
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	m_allyPrivateCompositeCopyTarget = allyPrivateAllocationCap != 0;
++#endif
+ 	m_bInitialized = true;
+ 	
+ 	return true;
+@@ -2763,6 +2837,9 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 
+ bool CVulkanTexture::BInitFromSwapchain( VkImage image, uint32_t width, uint32_t height, VkFormat format )
+ {
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	m_allyPrivateCompositeCopyTarget = false;
++#endif
+ 	m_AllyRawSampleCapability.reset();
+ 	m_drmFormat = VulkanFormatToDRM( format );
+ 	m_vkImage = image;
+@@ -3901,6 +3978,21 @@ void vulkan_garbage_collect( void )
+ {
+ 	g_device.garbageCollect();
+ }
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++void vulkan_composite_gpu_copy_poll( allyfg::gamescope_integration::CompositeGpuCopyStamp current )
++{
++	if(auto* p=allyfg::gamescope_integration::composite_gpu_copy_instance())p->poll(current);
++}
++void vulkan_composite_gpu_copy_shutdown()
++{
++	auto*& p=allyfg::gamescope_integration::composite_gpu_copy_instance();
++	if(!p)return;
++	std::fprintf(stderr,"AllyFG composite GPU copy (private diagnostic only): recorded=%llu ready=%llu discarded=%llu\n",
++		(unsigned long long)p->recorded(),(unsigned long long)p->ready(),(unsigned long long)p->discarded());
++	if(!allyfg::gamescope_integration::CompositePrivateGpuCopy::destroy_after_reset(p))
++		std::fprintf(stderr,"AllyFG composite GPU copy HOLD: unresolved stock command ownership; retaining bounded images\n");
++}
++#endif
+ 
+ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace )
+ {
+@@ -4504,6 +4596,10 @@ namespace
+ 
+ ReshadeEffectPipeline *g_pLastReshadeEffect = nullptr;
+ 
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++extern bool g_bColorSliderInUse;
++extern float globalScaleRatio, zoomScaleRatio;
++#endif
+ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamescope::Rc<CVulkanTexture> pPipewireTexture, bool partial, gamescope::Rc<CVulkanTexture> pOutputOverride, bool increment, std::unique_ptr<CVulkanCmdBuffer> pInCommandBuffer )
+ {
+ 	// Same-call only, never carry a prior capture/output association.
+@@ -4572,6 +4668,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 	}
+ 
+ 	std::optional<allyfg::gamescope_integration::SnapshotSlots::Ticket> allySnapshot, allyDownscale;
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	std::optional<allyfg::gamescope_integration::CompositeGpuCopyTicket> allyCompositeCopy;
++#endif
+ 	// The full ordinary base pass only; no snapshot or extra submit on direct scanout.
+ 	// Single layer deliberately excludes overlays/subsurfaces during this first qualification.
+ 	if ( frameInfo->allyFgBase.app_id && frameInfo->layers.count() == 1 &&
+@@ -4581,6 +4680,12 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 	{
+ 		if ( allyfg::gamescope_integration::downscale_target_app_id() )
+ 		{
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++			// The separate compile-only alternative owns sample mode. Do not
++			// read the app source via Stage4 or fall back on missing geometry.
++			if(!allyfg::gamescope_integration::composite_gpu_copy_selected())
++			{
++#endif
+ 			allyDownscale = allyfg::gamescope_integration::downscale_record(*cmdBuffer,
+ 				frameInfo->allyFgBase, frameInfo->layers.get(0),
+ 				allyfg::gamescope_integration::viewport_sample_requested() ?
+@@ -4588,6 +4693,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+                 allyfg::gamescope_integration::viewport_sample_requested() ?
+                     sizeof(cs_allyfg_viewport_sample) : sizeof(cs_allyfg_diagnostic_downscale),
+ 				g_pfn_vkGetInstanceProcAddr, g_device.instance());
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++			}
++#endif
+ 		}
+ 		else if ( allyfg::gamescope_integration::rife_target_app_id() )
+ 		{
+@@ -4751,6 +4859,39 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 		const int pixelsPerGroup = 8;
+ 
+ 		cmdBuffer->dispatch(div_roundup(currentOutputWidth, pixelsPerGroup), div_roundup(currentOutputHeight, pixelsPerGroup));
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++		// Same stock command, after its ordinary full base blit. Copy only
++		// compositor-owned output, NEVER an additional client image read.
++		using namespace allyfg::gamescope_integration;
++		const auto& tag=frameInfo->allyFgBase;const auto& stamp=tag.copyStamp;
++		if(composite_gpu_copy_requested()&&stamp.valid()&&stamp.app==downscale_target_app_id()&&
++		   stamp.app==tag.app_id&&stamp.window==tag.window_seq&&stamp.commit==tag.commit_id&&
++		   increment&&!partial&&!pPipewireTexture&&!pOutputOverride&&!bPreemptiveUpscale&&
++		   !GetBackend()->UsesVulkanSwapchain()&&frameInfo->layers.count()==1&&!frameInfo->bRepeatFrame&&!frameInfo->bFadingOut&&
++		   !g_bOutputHDREnabled&&!uOutputRotation&&!g_uCompositeDebug&&!g_bColorSliderInUse&&g_reshade_effect.empty()&&
++		   !frameInfo->useFSRLayer0&&!frameInfo->useNISLayer0&&!frameInfo->useSGSRLayer0&&!frameInfo->blurLayer0&&
++		   !frameInfo->applyOutputColorMgmt&&frameInfo->outputEncodingEOTF==EOTF_Gamma22&&
++		   std::bit_cast<uint32_t>(globalScaleRatio)==0x3f800000u&&std::bit_cast<uint32_t>(zoomScaleRatio)==0x3f800000u&&
++		   currentOutputWidth==stamp.width&&currentOutputHeight==stamp.height&&g_nOutputWidth==stamp.width&&g_nOutputHeight==stamp.height&&
++		   g_nOutputRefresh>0&&uint32_t(g_nOutputRefresh)==stamp.refresh&&GetBackend()->GetCurrentConnector()&&
++		   GetBackend()->GetCurrentConnector()->GetConnectorID()==stamp.connector_id)
++		{
++			const auto& layer=frameInfo->layers.get(0);
++			bool noLuts=true;
++			for(uint32_t i=0;i<EOTF_Count;++i)if(frameInfo->shaperLut[i]||frameInfo->lut3D[i])noLuts=false;
++			if(noLuts&&layer.tex&&layer.tex.get()==tag.texture&&layer.tex->allyFgSourceCommit==tag.commit_id&&
++			   layer.zpos==g_zposBase&&!layer.acquirePoint&&!layer.hdr_metadata_blob&&!layer.ctm&&!layer.applyColorMgmt&&
++			   layer.hasAlpha()&&layer.eAlphaBlendingMode==ALPHA_BLENDING_MODE_PREMULTIPLIED&&
++			   std::bit_cast<uint32_t>(layer.opacity)==0x3f800000u&&
++			   std::bit_cast<uint32_t>(layer.scale.x)==0x3f800000u&&std::bit_cast<uint32_t>(layer.scale.y)==0x3f800000u&&
++			   (std::bit_cast<uint32_t>(layer.offset.x)&0x7fffffffu)==0&&(std::bit_cast<uint32_t>(layer.offset.y)&0x7fffffffu)==0&&
++			   (layer.filter==GamescopeUpscaleFilter::LINEAR||layer.filter==GamescopeUpscaleFilter::NEAREST)&&
++			   layer.tex->width()==stamp.width&&layer.tex->height()==stamp.height&&
++			   raw_sdr_admitted(layer.tex->format(),layer.colorspace==GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR,tag.color)&&
++			   composite_gpu_copy_identity_viewport(tag.viewport,stamp.width,stamp.height))
++				allyCompositeCopy=composite_gpu_copy_record(*cmdBuffer,compositeImage,tag.texture,stamp);
++		}
++#endif
+ 	}
+ 
+ 	if ( pPipewireTexture != nullptr )
+@@ -4826,6 +4967,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 	}
+ 
+ 	uint64_t sequence = g_device.submit(std::move(cmdBuffer));
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	if(allyCompositeCopy)allyfg::gamescope_integration::composite_gpu_copy_submitted(*allyCompositeCopy,sequence);
++#endif
+ 	if ( allySnapshot )
+ 	{
+ 		allyfg::gamescope_integration::snapshot_submitted(*allySnapshot,sequence);
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index a7476f6..b6ed1e1 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -25,6 +25,12 @@
+ #include "AllyFG/raw_sdr_admission.hpp"
+ #include "AllyFG/rife_reduced_pair.hpp"
+ #include "AllyFG/viewport_sample_bounds.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++#ifdef ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT
++#error "Composite GPU copy is a separate diagnostic overlay, not logical tile mode"
++#endif
++#include "AllyFG/composite_gpu_copy_stamp.hpp"
++#endif
+ 
+ #include "shaders/descriptor_set_constants.h"
+ 
+@@ -169,7 +175,12 @@ public:
+ 		VkImageType imageType;
+ 	};
+ 
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	bool BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA = nullptr, uint32_t contentWidth = 0, uint32_t contentHeight = 0, CVulkanTexture *pExistingImageToReuseMemory = nullptr, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb = nullptr, VkDeviceSize allyPrivateAllocationCap = 0 );
++	bool AllyPrivateCompositeCopyTarget() const { return m_allyPrivateCompositeCopyTarget; }
++#else
+ 	bool BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA = nullptr, uint32_t contentWidth = 0, uint32_t contentHeight = 0, CVulkanTexture *pExistingImageToReuseMemory = nullptr, gamescope::PrivateRc<gamescope::IBackendFb> pBackendFb = nullptr );
++#endif
+ 	bool BInitFromSwapchain( VkImage image, uint32_t width, uint32_t height, VkFormat format );
+ 
+ 	uint32_t AddRef() override;
+@@ -227,6 +238,9 @@ public:
+ private:
+ 	// Written only during successful BInit, read-only after initialization.
+ 	std::optional<allyfg::gamescope_integration::RawSampleCapability> m_AllyRawSampleCapability;
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	bool m_allyPrivateCompositeCopyTarget = false;
++#endif
+ 	bool m_bInitialized = false;
+ 	bool m_bExternal = false;
+ 	bool m_bTransferSrc = false;
+@@ -320,6 +334,9 @@ struct FrameInfo_t
+ 		allyfg::gamescope_integration::RawSdrEvidence color{};
+ 		allyfg::gamescope_integration::RifeFrameIdentity rife{};
+ 		allyfg::gamescope_integration::ViewportCommitMetadata viewport{};
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++		allyfg::gamescope_integration::CompositeGpuCopyStamp copyStamp{};
++#endif
+ 	} allyFgBase;
+ 	bool useFSRLayer0;
+ 	bool useNISLayer0;
+@@ -521,6 +538,10 @@ void vulkan_present_to_window( void );
+ void vulkan_present_wait_shutdown( void );
+ 
+ void vulkan_garbage_collect( void );
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++void vulkan_composite_gpu_copy_poll( allyfg::gamescope_integration::CompositeGpuCopyStamp current );
++void vulkan_composite_gpu_copy_shutdown();
++#endif
+ bool vulkan_remake_swapchain( void );
+ bool vulkan_remake_output_images( void );
+ bool acquire_next_image( void );
+@@ -1064,6 +1085,11 @@ public:
+ 	void bindPipeline(VkPipeline pipeline);
+ 	void dispatch(uint32_t x, uint32_t y = 1, uint32_t z = 1);
+ 	void copyImage(gamescope::Rc<CVulkanTexture> src, gamescope::Rc<CVulkanTexture> dst);
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	bool AllyPreparedCompositeSource(CVulkanTexture* src, const CVulkanTexture* exact_base) const noexcept;
++	bool AllyCopyPreparedComposite(const gamescope::Rc<CVulkanTexture>& src, const gamescope::Rc<CVulkanTexture>& dst,
++		const CVulkanTexture* exact_base) noexcept;
++#endif
+ 	void copyImageRegions(gamescope::Rc<CVulkanTexture> src, gamescope::Rc<CVulkanTexture> dst, std::span<const VkImageCopy> regions);
+ 	void copyBufferToImage(VkBuffer buffer, VkDeviceSize offset, uint32_t stride, gamescope::Rc<CVulkanTexture> dst);
+ 	void clearImage(gamescope::Rc<CVulkanTexture> dst, const VkClearColorValue &color);
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index b96be98..0a57a89 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -97,6 +97,9 @@
+ #include "commit.h"
+ #include "AllyFG/observer.hpp"
+ #include "AllyFG/stock_downscale.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++#include "AllyFG/composite_private_gpu_copy.hpp"
++#endif
+ #include "reshade_effect_manager.hpp"
+ #include "BufferMemo.h"
+ #include "vrclient_detect.h"
+@@ -2939,6 +2942,37 @@ paint_window_commit( const gamescope::Rc<commit_t> &lastCommit, steamcompmgr_win
+ }
+ 
+ static bool is_fading_out( const global_focus_t *pFocus );
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++// Same compositor owner, current selected raw commit only; values do not
++// grant raw-image access, capture lifetime or presentation authority.
++static allyfg::gamescope_integration::CompositeGpuCopyStamp
++ally_composite_copy_current(global_focus_t* focus,steamcompmgr_win_t* window,commit_t* commit)
++{
++	using namespace allyfg::gamescope_integration;
++	const auto serial=GetFocusSerial();
++	auto* connector=GetBackend()->GetCurrentConnector();
++	if(!composite_gpu_copy_requested()||!connector||!connector->GetConnectorID()||!serial||
++	   !focus||focus!=GetCurrentFocus()||focus->IsDirty()||!window||window!=focus->focusWindow||!commit||
++	   window->appID!=downscale_target_app_id()||commit->appID!=window->appID||commit->win_seq!=window->seq||
++	   !commit->done||commit->abandoned.load()||!commit->surf||commit->surf!=window->main_surface()||
++	   commit->is_steam||window_is_steam(window)||window->isOverlay||window->isExternalOverlay||
++	   window->isSteamStreamingClient||window->isSteamStreamingClientVideo||focus->overrideWindow||
++	   is_fading_out(focus)||cv_paint_debug_pause_base_plane||commit->bOverrideContent||
++	   !commit->pAcquirePoint||commit->allyFgReleasePoint.expired()||!commit->vulkanTex||
++	   currentOutputWidth!=g_nOutputWidth||currentOutputHeight!=g_nOutputHeight||g_nOutputRefresh<=0||
++	   g_bOutputHDREnabled||g_uOutputRotation||g_uCompositeDebug||g_bColorSliderInUse||g_ColorMgmt.pending.enabled||
++	   std::bit_cast<uint32_t>(globalScaleRatio)!=0x3f800000u||std::bit_cast<uint32_t>(zoomScaleRatio)!=0x3f800000u)return {};
++	auto* raw=commit->vulkanTex.get();
++	if(raw->allyFgSourceCommit!=commit->commitID||!raw->externalImage()||raw->outputImage()||!raw->GetBackendFb()||
++	   raw->depth()!=1||raw->contentWidth()!=raw->width()||raw->contentHeight()!=raw->height()||
++	   raw->width()!=currentOutputWidth||raw->height()!=currentOutputHeight||
++	   !raw_sdr_admitted(raw->format(),commit->colorspace()==GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR,commit->AllyRawSourceColor())||
++	   !composite_gpu_copy_identity_viewport(commit->allyFgViewport,raw->width(),raw->height())||
++	   GetFocusSerial()!=serial||focus->IsDirty()||GetBackend()->GetCurrentConnector()!=connector)return {};
++	return {window->appID,currentOutputWidth,currentOutputHeight,uint32_t(g_nOutputRefresh),window->seq,
++		commit->commitID,commit->present_time,serial,connector->GetConnectorID()};
++}
++#endif
+ 
+ // Diagnostic owner-thread observation only: the worker receives no
+ // wlr_surface, connector, texture or commit pointer/reference.
+@@ -3028,6 +3062,11 @@ paint_window(global_focus_t *pFocus, steamcompmgr_win_t *w, steamcompmgr_win_t *
+ 		frameInfo->allyFgBase = { allyTarget, w->seq, lastCommit->commitID, lastCommit->surf,
+ 								  lastCommit->vulkanTex.get(), lastCommit->pAcquirePoint, lastCommit->allyFgReleasePoint,
+ 								  lastCommit->AllyRawSourceColor(), {}, lastCommit->allyFgViewport };
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++		if(w==scaleW&&!fit&&flags==(PaintWindowFlag::BasePlane|PaintWindowFlag::DrawBorders)&&
++		   std::bit_cast<uint32_t>(flOpacityScale)==0x3f800000u)
++			frameInfo->allyFgBase.copyStamp=ally_composite_copy_current(pFocus,w,lastCommit.get());
++#endif
+ 		if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
+ 			frameInfo->allyFgBase.rife = rife_observe_selected_base(pFocus,w,lastCommit.get());
+ 	}
+@@ -3905,6 +3944,12 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+ 		}
+ 	}
+ 
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	if(frameInfo.allyFgBase.copyStamp.valid()&&(!pConnector||pConnector!=GetBackend()->GetCurrentConnector()||
++	   pConnector->GetConnectorID()!=frameInfo.allyFgBase.copyStamp.connector_id||
++	   ally_composite_copy_current(pFocus,w,w?get_window_last_done_commit_peek(w):nullptr)!=frameInfo.allyFgBase.copyStamp))
++		frameInfo.allyFgBase.copyStamp={};
++#endif
+ 	if ( pConnector && pConnector->Present( &frameInfo, async ) != 0 )
+ 	{
+ 		return;
+@@ -8757,6 +8802,9 @@ void logind_sleep_stop();
+ static void
+ steamcompmgr_exit(void)
+ {
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++	vulkan_composite_gpu_copy_shutdown();
++#endif
+ 	allyfg::gamescope_integration::capture_shutdown();
+ 	g_ImageWaiter.Shutdown();
+ 
+@@ -12151,6 +12199,9 @@ steamcompmgr_main(int argc, char **argv)
+ 		{
+ 			global_focus_t *focus = GetCurrentFocus();
+ 			steamcompmgr_win_t *window = focus ? focus->focusWindow : nullptr;
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY
++			vulkan_composite_gpu_copy_poll(ally_composite_copy_current(focus,window,window?get_window_last_done_commit_peek(window):nullptr));
++#endif
+ 			if ( allyfg::gamescope_integration::rife_pair_diagnostic_enabled() )
+ 				rife_observe_selected_base(focus,window,window ? get_window_last_done_commit_peek(window) : nullptr);
+ 			if ( window && !window_is_steam(window) && !window->isOverlay && !window->isExternalOverlay &&
