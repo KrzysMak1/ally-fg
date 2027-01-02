@@ -1,0 +1,332 @@
+--- a/dix/main.c
++++ b/dix/main.c
+@@ -118,6 +118,10 @@
+ #endif
+ 
+ extern void Dispatch(void);
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++extern void ally_post_auth_validate_arguments(int argc, char **argv);
++extern void ally_post_auth_validate_parsed(void);
++#endif
+ 
+ CallbackListPtr RootWindowFinalizeCallback = NULL;
+ 
+@@ -135,12 +139,22 @@
+ 
+     CheckUserAuthorization();
+ 
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    ally_post_auth_validate_arguments(argc, argv);
++#endif
+     ProcessCommandLine(argc, argv);
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    ally_post_auth_validate_parsed();
++#endif
+ 
+     alwaysCheckForInput[0] = 0;
+     alwaysCheckForInput[1] = 1;
+     while (1) {
+         serverGeneration++;
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++        if (serverGeneration != 1)
++            FatalError("Post-auth observation diagnostic cannot reset\n");
++#endif
+         ScreenSaverTime = defaultScreenSaverTime;
+         ScreenSaverInterval = defaultScreenSaverInterval;
+         ScreenSaverBlanking = defaultScreenSaverBlanking;
+--- a/hw/xwayland/xwayland.c
++++ b/hw/xwayland/xwayland.c
+@@ -126,6 +126,34 @@
+ static int wm_fd = -1;
+ static int listen_fds[5] = { -1, -1, -1, -1, -1 };
+ static int listen_fd_count = 0;
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++static Bool ally_post_auth_option = FALSE;
++void
++ally_post_auth_validate_arguments(int argc, char **argv)
++{
++    static const char *const exact[] = {
++        ":42", "-listenfd", "201", "-displayfd", "204", "-auth",
++        "/proc/self/fd/203", "-nolisten", "tcp", "-noreset", "-shm",
++        "-geometry", "640x480", "-ally-post-auth-observation-only"
++    };
++    if (argc == 2 && !strcmp(argv[1], "-version"))
++        return;
++    if (argc != (int) ARRAY_SIZE(exact) + 1)
++        FatalError("Post-auth observation exact argv required\n");
++    for (unsigned int i = 0; i < ARRAY_SIZE(exact); ++i) {
++        if (strcmp(argv[i + 1], exact[i]))
++            FatalError("Post-auth observation exact argv required\n");
++    }
++}
++void
++ally_post_auth_validate_parsed(void)
++{
++    if (!ally_post_auth_option || !NoListenAll ||
++        listen_fd_count != 1 || listen_fds[0] != 201 ||
++        wm_fd >= 0 || init_fd >= 0)
++        FatalError("Post-auth observation exact fixed listener required\n");
++}
++#endif
+ 
+ static void
+ xwl_show_version(void)
+@@ -179,6 +207,12 @@
+ int
+ ddxProcessArgument(int argc, char *argv[], int i)
+ {
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    if (strcmp(argv[i], "-ally-post-auth-observation-only") == 0) {
++        ally_post_auth_option = TRUE;
++        return 1;
++    }
++#endif
+     if (strcmp(argv[i], "-rootless") == 0) {
+         return 1;
+     }
+--- a/os/connection.c
++++ b/os/connection.c
+@@ -108,6 +108,7 @@
+ #endif
+ #include "resource.h"
+ #include "ally_post_auth_policy.h"
++#include "post_auth_bootstrap.h"
+ #endif
+ 
+ #ifdef HAVE_GETPEERUCRED
+@@ -1056,7 +1057,13 @@
+ {
+     char port[PATH_MAX];
+     XtransConnInfo ciptr;
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    const char *display_env = NULL;
++    if (getenv("DISPLAY") != NULL)
++        FatalError("Post-auth observation DISPLAY must be absent\n");
++#else
+     const char *display_env = getenv("DISPLAY");
++#endif
+ 
+     /* First check if display_env matches a <absolute path to unix socket>[.<screen number>] scheme (eg: launchd) */
+     if (display_env && display_env[0] == '/') {
+@@ -1089,11 +1096,22 @@
+     /* Make our XtransConnInfo
+      * TRANS_SOCKET_LOCAL_INDEX = 5 from Xtrans.c
+      */
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    if (fd != AXP_LISTENER || noxauth || ListenTransCount != 0 || !NoListenAll || display_env)
++        FatalError("Post-auth observation exact reopen required\n");
++#endif
+     ciptr = _XSERVTransReopenCOTSServer(5, fd, port);
+     if (ciptr == NULL) {
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++        FatalError("Post-auth observation Xtrans reopen refused\n");
++#endif
+         ErrorF("Got NULL while trying to Reopen listen port.\n");
+         return;
+     }
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    if (_XSERVTransGetConnectionNumber(ciptr) != fd || !ally_post_auth_bootstrap(fd))
++        FatalError("Post-auth observation bootstrap refused\n");
++#endif
+ 
+     if (noxauth)
+         ciptr->flags = ciptr->flags | TRANS_NOXAUTH;
+@@ -1109,7 +1127,12 @@
+     ListenTransConns[ListenTransCount] = ciptr;
+     ListenTransFds[ListenTransCount] = fd;
+ 
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL))
++        FatalError("Post-auth observation listener registration failed\n");
++#else
+     SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL);
++#endif
+ 
+     /* Increment the count */
+     ListenTransCount++;
+--- a/dix/dispatch.c
++++ b/dix/dispatch.c
+@@ -552,6 +552,10 @@
+                         result =
+                             (*client->requestVector[client->majorOp]) (client);
+                         currentClient = NULL;
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++                        /* Outside the stock request handler, including auth. */
++                        ally_post_auth_drain();
++#endif
+                     }
+                 }
+                 if (!SmartScheduleSignalEnable)
+--- a/include/os.h
++++ b/include/os.h
+@@ -133,6 +133,7 @@
+ #ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
+ #include "ally_post_auth_observation.h"
+ extern void ally_post_auth_client_setup(ClientPtr client);
++extern void ally_post_auth_drain(void);
+ #endif
+ typedef void (*NotifyFdProcPtr)(int fd, int ready, void *data);
+ 
+--- a/os/ally_post_auth_policy.h
++++ b/os/ally_post_auth_policy.h
+@@ -93,7 +93,7 @@
+ }
+ static inline bool ally_post_auth_take(struct ally_post_auth_record *out) {
+     struct ally_post_auth_state *s=&ally_post_auth;
+-    if(!out||!ally_post_auth_current()||!s->pending)return false;
++    if(!out||!s->pending||!ally_post_auth_current())return false;
+     *out=s->record;s->pending=false;s->record=(struct ally_post_auth_record){0};return true;
+ }
+ static inline void ally_post_auth_revoke(void) {
+--- a/os/meson.build
++++ b/os/meson.build
+@@ -18,6 +18,9 @@
+     'xprintf.c',
+     'log.c',
+ ]
++if get_option('ally_post_auth_observation')
++    srcs_os += ['post_auth_bootstrap.c']
++endif
+ 
+ # Wrapper code for missing C library functions. Note that conf_data contains either '1' or false.
+ srcs_libc = []
+--- a/meson.build
++++ b/meson.build
+@@ -10,6 +10,9 @@
+ 
+ add_project_arguments('-DHAVE_DIX_CONFIG_H', language: ['c', 'objc'])
+ cc = meson.get_compiler('c')
++if get_option('ally_post_auth_observation')
++    add_project_arguments('-DALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY', language: 'c')
++endif
+ 
+ add_project_arguments('-fno-strict-aliasing', language : 'c')
+ add_project_arguments('-fvisibility=hidden', language : 'c')
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -88,3 +88,7 @@
+         description: 'Build development documentation')
+ option('docs-pdf', type: 'combo', choices: ['true', 'false', 'auto'], value: 'auto',
+         description: 'Whether to build PDF version of documentation. Setting is ignored if documentation is not built.')
++
++# Explicit diagnostic-only variant, ordinary builds remain OFF.
++option('ally_post_auth_observation', type: 'boolean', value: false,
++       description: 'Build private AXB2/AXP1 post-stock-auth diagnostic')
+--- /dev/null
++++ b/os/post_auth_bootstrap.h
+@@ -0,0 +1,11 @@
++/* Explicit private metadata-only diagnostic bootstrap. No socket donation. */
++#ifndef ALLY_POST_AUTH_BOOTSTRAP_H
++#define ALLY_POST_AUTH_BOOTSTRAP_H
++#include <stdbool.h>
++#define AXP_META 200
++#define AXP_LISTENER 201
++#define AXP_CONTROL 202
++bool ally_post_auth_bootstrap(int reopened_listener);
++/* Called after the stock request handler has returned, not within auth. */
++void ally_post_auth_drain(void);
++#endif
+--- /dev/null
++++ b/os/post_auth_bootstrap.c
+@@ -0,0 +1,101 @@
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <stdatomic.h>
++#include <sys/mman.h>
++#include "post_auth_bootstrap.h"
++#include "ally_post_auth_observation.h"
++#include "ally_private_accept.h"
++#include "accepted_observation.h"
++#define AXP_META_SIZE 64
++#define AXP_WIRE_SIZE 88
++#define AXP_SEALS (F_SEAL_SEAL|F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK)
++static uint64_t get(const unsigned char *p,unsigned n){uint64_t v=0;for(unsigned i=0;i<n;++i)v|=(uint64_t)p[i]<<(8*i);return v;}
++static void put(unsigned char *p,uint64_t v,unsigned n){for(unsigned i=0;i<n;++i)p[i]=(unsigned char)(v>>(8*i));}
++static atomic_bool consumed=ATOMIC_VAR_INIT(false);
++struct axp_control {
++    pid_t pid;
++    bool active;
++    int creator_fd;
++    struct ally_fd_identity creator_identity;
++    struct ally_ucred creator;
++    struct axo_sender channel; /* control identity only; never axo_offer */
++    uint64_t last;
++};
++static _Thread_local struct axp_control control;
++static bool normal(void){return getuid()!=0&&getuid()==geteuid()&&getgid()==getegid();}
++static bool meta_current(void){
++    struct stat s;
++    return fstat(AXP_META,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==getuid()&&s.st_nlink==0&&
++        (s.st_mode&07777)==0600&&s.st_size==AXP_META_SIZE&&fcntl(AXP_META,F_GET_SEALS)==AXP_SEALS;
++}
++static bool creator_current(void){
++    struct ally_ucred peer;struct ally_fd_identity id;
++    return control.active&&control.pid==getpid()&&normal()&&getuid()==control.creator.uid&&getgid()==control.creator.gid&&
++        axo_control_current(&control.channel)&&ally_option(AXP_CONTROL,SO_PEERCRED,&peer,sizeof(peer))&&
++        peer.pid==control.creator.pid&&peer.uid==control.creator.uid&&peer.gid==control.creator.gid&&
++        control.creator_fd>=3&&fcntl(control.creator_fd,F_GETFD)==FD_CLOEXEC&&
++        ally_pidfs_identity(control.creator_fd,&id)&&ally_same(id,control.creator_identity)&&ally_peer_live(control.creator_fd);
++}
++static void stop(void){
++    if(control.pid!=getpid())return;
++    control.active=false;control.channel.terminal=true;ally_post_auth_owner_revoke();
++    if(control.creator_fd>=0){
++        int fd=control.creator_fd;control.creator_fd=-1;struct ally_fd_identity observed;
++        if(ally_pidfs_identity(fd,&observed)&&ally_same(observed,control.creator_identity))
++            (void)close(fd); /* exact owned descriptor; never retry numeric close */
++    }
++}
++static bool fail(void){stop();return false;}
++bool ally_post_auth_bootstrap(int reopened_listener){
++    if(atomic_exchange(&consumed,true))return false;
++    control.pid=getpid();control.creator_fd=-1;
++    if(!normal()||reopened_listener!=AXP_LISTENER||!meta_current())return fail();
++    unsigned char b[AXP_META_SIZE];
++    /* Distinct AXB2 magic/version: the refusal-profile AXB1 cannot seed this. */
++    if(pread(AXP_META,b,sizeof(b),0)!=(ssize_t)sizeof(b)||memcmp(b,"AXB2\2\0\0\0",8)||get(b+20,4)||
++       get(b+8,4)!=getuid()||get(b+12,4)!=getgid()||get(b+16,4)!=(uint64_t)getppid()||!get(b+24,8))return fail();
++    control.creator=(struct ally_ucred){(pid_t)get(b+16,4),(uid_t)get(b+8,4),(gid_t)get(b+12,4)};
++    struct ally_ucred peer;
++    struct ally_fd_identity listener={get(b+32,8),get(b+40,8)};
++    struct axo_identity sender={get(b+48,8),get(b+56,8)};
++    if(!ally_current(AXP_LISTENER,listener,true)||!axo_current(AXP_CONTROL,sender)||
++       (listener.dev==sender.dev&&listener.ino==sender.ino)||
++       !ally_option(AXP_CONTROL,SO_PEERCRED,&peer,sizeof(peer))||peer.pid!=control.creator.pid||
++       peer.uid!=control.creator.uid||peer.gid!=control.creator.gid||
++       fcntl(AXP_META,F_GETFD)!=0||fcntl(AXP_LISTENER,F_GETFD)!=0||fcntl(AXP_CONTROL,F_GETFD)!=0)return fail();
++    if(fcntl(AXP_META,F_SETFD,FD_CLOEXEC)||fcntl(AXP_LISTENER,F_SETFD,FD_CLOEXEC)||fcntl(AXP_CONTROL,F_SETFD,FD_CLOEXEC)||
++       !axo_init(&control.channel,AXP_CONTROL,sender)||!meta_current()||getppid()!=control.creator.pid)return fail();
++    int fd=-1;socklen_t size=sizeof(fd);
++    if(getsockopt(AXP_CONTROL,SOL_SOCKET,SO_PEERPIDFD,&fd,&size)||fd<0)return fail();
++    struct ally_fd_identity identity;
++    if(size!=sizeof(fd)||fcntl(fd,F_GETFD)!=FD_CLOEXEC||!ally_pidfs_identity(fd,&identity)||!ally_peer_live(fd)){
++        (void)close(fd);return fail();
++    }
++    control.creator_fd=fd;control.creator_identity=identity;control.active=true;
++    if(!creator_current()||!ally_post_auth_owner_init(AXP_LISTENER,listener.dev,listener.ino,get(b+24,8)))return fail();
++    return true;
++}
++static bool encode(unsigned char wire[AXP_WIRE_SIZE],uint64_t seq,const struct ally_post_auth_record *r){
++    if(!seq||!r->listener_epoch||!r->serial||!r->accepted_ino||!r->peer_task_ino||
++       !r->client_index||!r->resource_base||!r->peer_pid)return false;
++    memset(wire,0,AXP_WIRE_SIZE);memcpy(wire,"AXP1\1\0\0\0",8);
++    put(wire+8,seq,8);put(wire+16,r->listener_epoch,8);put(wire+24,r->serial,8);
++    put(wire+32,r->accepted_dev,8);put(wire+40,r->accepted_ino,8);
++    put(wire+48,r->peer_task_dev,8);put(wire+56,r->peer_task_ino,8);
++    put(wire+64,r->client_index,4);put(wire+68,r->resource_base,4);
++    put(wire+72,r->peer_pid,4);put(wire+76,r->peer_uid,4);put(wire+80,r->peer_gid,4);
++    return true; /* 84..87 reserved zero */
++}
++void ally_post_auth_drain(void){
++    if(!control.active||control.pid!=getpid())return;
++    struct ally_post_auth_record r;
++    if(!ally_post_auth_owner_take(&r))return; /* empty mailbox: no IO */
++    unsigned char wire[AXP_WIRE_SIZE];
++    if(!creator_current()||control.last==UINT64_MAX||!encode(wire,++control.last,&r)){stop();return;}
++    /* Atomic, one nonblocking metadata packet. send(), not sendmsg(); no
++     * SCM_RIGHTS or explicit credentials. Never inside a stock auth call,
++     * never block, retry, poll or affect the stock dispatch result. */
++    ssize_t n=send(AXP_CONTROL,wire,sizeof(wire),MSG_DONTWAIT|MSG_NOSIGNAL);
++    if(n!=(ssize_t)sizeof(wire)||!creator_current())stop();
++}
