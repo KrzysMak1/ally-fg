@@ -55,6 +55,17 @@ SDK or server is needed. The ordinary Linux `steam-qam` CI job fetches
 only the three pinned public Git blobs and requires every test to pass
 without skips. This does not execute or qualify Xwayland.
 
+Actual hosted Linux `steam-qam` at ally-fg
+`2242ecf148f0aef7ed8873b5380da6e3c8b29857` passed all **11/11** strict
+private-plan tests without skips in [run 53220969923/job 164811264779](https://github.com/KrzysMak1/ally-fg/actions/runs/53220969923/job/164811264779).
+The pinned source fixture verified all three blobs and macro-OFF original
+source equivalence, and the runner exercised the real pathname listener
+and named Wayland channel rejection alongside the neutral duplicate,
+retirement and authority-shape cases. This is source/neutral fixture
+qualification, not execution of an Xserver, a valid authorization cookie,
+actual Xwayland client/session, private ingress authority or runtime
+activation; those remain HOLD.
+
 ```sh
 export WLR_SOURCE_DIR=/absolute/path/to/pinned-wlroots
 test "$(git -C "$WLR_SOURCE_DIR" rev-parse HEAD)" = d783533489e1f75d6886c2ab5c5960090ef268f8
