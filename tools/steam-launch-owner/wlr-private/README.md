@@ -1,0 +1,78 @@
+# Private Xwayland argument preparation — HOLD
+
+This is an inactive Linux prerequisite. No production launcher, executable
+Xwayland branch, or title authorization is provided. No build script applies it.
+
+Gamescope 7b1e43e0d713808195b561b1544a9c37ad6ad2a0 pins
+[wlroots d783533489e1f75d6886c2ab5c5960090ef268f8](https://github.com/swaywm/wlroots/blob/d783533489e1f75d6886c2ab5c5960090ef268f8/xwayland/server.c).
+The fixture checks the three Git blob IDs in the
+[pinned audit](../XWAYLAND-PRIVATE-INGRESS-HOLD.md). The patch wraps only
+xwayland/server.c. With ALLY_WLR_PRIVATE_PLAN_ONLY defined, the entire
+stock translation unit is excluded, including global listener creation,
+lazy restart, environment override, execvp and display unlink. This mode
+intentionally lacks the stock wlroots server symbols and cannot replace
+a live Gamescope build. Without that macro the stock implementation remains.
+Never fall back to stock when private preparation fails.
+
+The [Arch Xwayland manual](https://man.archlinux.org/man/Xwayland.1.en)
+reviewed for xorg-xwayland 26.1.0-1 documents -listenfd and -wm.
+The [Xserver manual](https://man.archlinux.org/man/Xserver.1.en)
+documents -auth, -displayfd and -nolisten. These are interface references.
+No exact installed CachyOS executable, patches, startup, or reload behavior
+have been qualified. The fixed absolute argv[0] is a proposal only.
+
+## Scope and lifetime
+
+A trusted, serialized, same-process owner supplies a fresh private_input
+with spent=false, its PID, reserved display number, original stat identities
+and seven distinct CLOEXEC borrows. The listener must match the
+[existing lease](../PRIVATE-X11-LISTENER.md) including held directory and
+socket node, exact procfd-bound pathname, mode and nonblocking stream
+listener state. The other roles are an explicit read-only sealed anonymous
+authorization file, two connected unnamed UNIX streams for Wayland and WM,
+and the write end of the notification pipe. The owner must establish true
+socket-to-node provenance and channel pairing before borrowing. Metadata
+alone cannot prove this. Do not reconstruct identities from untrusted FDs.
+
+The plan owns only CLOEXEC duplicates. Its argv/envp point into the plan.
+Exactly one -listenfd and one -auth procfd path are proposed. No ambient
+environment, cookie or -core option is copied. The authority check compares
+the header of one local hostname/display MIT record with a 16-byte tail.
+The fixture uses an anonymous sparse zero placeholder. Neither framing
+nor seals prove valid, unique authorization. No live credentials are needed.
+Destroy the plan once through its sole pointer before releasing borrows.
+On identity mismatch or close failure quarantine the lease. Never retry a
+failed close, reuse a consumed input, pass the plan to a child or unlink
+a pathname here. No protection against hostile same-UID races is claimed.
+
+## Source test
+
+From the fork root, set WLR_SOURCE_DIR to an unmodified pinned checkout.
+The test patches a temporary copy, compiles it with C11 and -Werror and
+loads only its neutral fixture. No Wayland SDK or server is needed.
+
+```sh
+export WLR_SOURCE_DIR=/absolute/path/to/pinned-wlroots
+test "$(git -C "$WLR_SOURCE_DIR" rev-parse HEAD)" = d783533489e1f75d6886c2ab5c5960090ef268f8
+git -C "$WLR_SOURCE_DIR" apply --check "$PWD/tools/steam-launch-owner/wlr-private/wlroots-private-plan.patch"
+ALLYFG_REQUIRE_PATHNAME_TESTS=1 python3 -B tools/steam-launch-owner/wlr-private/test_plan.py -v
+```
+
+On restricted hosts only, omit the flag to allow an explicit EPERM skip.
+The isolated argument test first requires rejection of an unnamed pair by
+the public constructor, then calls the internal formatter directly.
+It does not qualify the pathname listener. The real listener test requires
+a normal non-root Linux runner allowing AF_UNIX bind and listen.
+
+## Before any future activation
+
+Keep HOLD until the strict test passes and a separate reviewed owner can
+pin the executable and verify the actual Xserver's no-extra-listeners
+behavior, no global locks, procfd reopening, authorization denial on
+missing/invalid/changed credentials and reset, no host-based exception,
+and matching isolated client transport for XWM and the game. Ordinary
+DISPLAY cannot address title-x11.sock. Require explicit child-only FD
+allowlisting, no inherited environment fallback, authenticated readiness,
+direct child/descendant supervision, revocation and complete retirement
+before cleanup. A future implementation must use a separate private entry
+point. This patch deliberately has no runtime activation switch.

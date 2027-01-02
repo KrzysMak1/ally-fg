@@ -1,0 +1,198 @@
+--- a/xwayland/server.c
++++ b/xwayland/server.c
+@@ -1 +1,192 @@
++#ifdef ALLY_WLR_PRIVATE_PLAN_ONLY
++/* Linux, preparation only. Deliberately does not define the stock launcher.
++ * No fork, exec, accept, global display allocation, or authority grant. */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <fcntl.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++enum role { LISTEN, AUTH, WAYLAND, WM, NOTIFY, DIRECTORY, NODE, ROLES };
++struct private_input {
++	pid_t owner;
++	bool spent;
++	int display;
++	int fd[ROLES];
++	struct stat expected[ROLES]; /* from the original owner's lease */
++};
++
++struct private_plan {
++	int fd[ROLES];
++	struct stat held[ROLES];
++	char display[16], listener[16], auth[48], wayland[40], wm[16], notify[16];
++	const char *argv[16], *envp[2];
++};
++
++static bool same(const struct stat *a, const struct stat *b) {
++	return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
++}
++
++static bool stream(int fd, bool listener) {
++	struct sockaddr_un addr = {0};
++	socklen_t n = sizeof(addr);
++	int type, accepting;
++	socklen_t len = sizeof(int);
++	return getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 &&
++		type == SOCK_STREAM &&
++		getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &accepting, &len) == 0 &&
++		accepting == (int)listener &&
++		(listener || (getpeername(fd, (struct sockaddr *)&addr, &n) == 0 &&
++			addr.sun_family == AF_UNIX && n == offsetof(struct sockaddr_un, sun_path)));
++}
++
++static bool address_matches(int directory, const struct sockaddr_un *addr, socklen_t n) {
++	char path[sizeof(addr->sun_path)];
++	int size = snprintf(path, sizeof(path), "/proc/self/fd/%d/title-x11.sock", directory);
++	return size > 0 && (size_t)size < sizeof(path) && addr->sun_family == AF_UNIX &&
++		n == offsetof(struct sockaddr_un, sun_path) + size + 1 &&
++		memcmp(addr->sun_path, path, size + 1) == 0;
++}
++
++static bool pathname(const struct private_input *in, const struct private_plan *p) {
++	struct sockaddr_un addr = {0};
++	socklen_t n = sizeof(addr);
++	struct stat named, dir;
++	int flags = fcntl(p->fd[LISTEN], F_GETFL);
++	return flags >= 0 && (flags & O_NONBLOCK) &&
++		stream(p->fd[LISTEN], true) &&
++		getsockname(p->fd[LISTEN], (struct sockaddr *)&addr, &n) == 0 &&
++		address_matches(in->fd[DIRECTORY], &addr, n) &&
++		fstat(p->fd[DIRECTORY], &dir) == 0 && S_ISDIR(dir.st_mode) &&
++		(dir.st_mode & 07777) == 0700 &&
++		fstatat(p->fd[DIRECTORY], "title-x11.sock", &named, AT_SYMLINK_NOFOLLOW) == 0 &&
++		S_ISSOCK(named.st_mode) && (named.st_mode & 07777) == 0600 &&
++		named.st_nlink == 1 && same(&named, &in->expected[NODE]);
++}
++
++/* Check the framing of exactly one FamilyLocal record. Never read the
++ * 16-byte payload. No assertion about cookie quality or server policy. */
++static bool auth_shape(int fd, const char *number) {
++	struct stat st;
++	int seals = fcntl(fd, F_GET_SEALS);
++	int required = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
++	int flags = fcntl(fd, F_GETFL);
++	char host[256] = {0};
++	if (flags < 0 || (flags & O_ACCMODE) != O_RDONLY || seals < 0 ||
++			(seals & required) != required || fstat(fd, &st) != 0 ||
++			!S_ISREG(st.st_mode) || st.st_nlink != 0 || (st.st_mode & 07777) != 0600 ||
++			gethostname(host, sizeof(host)) != 0 || !host[0]) {
++		return false;
++	}
++	unsigned char header[320] = {1, 0}; /* FamilyLocal = 256, big endian */
++	size_t pos = 2;
++	const char *fields[] = {host, number, "MIT-MAGIC-COOKIE-1"};
++	for (size_t i = 0; i < 3; ++i) {
++		size_t len = strlen(fields[i]);
++		if (len > 255 || pos + len + 4 > sizeof(header)) {
++			return false;
++		}
++		header[pos++] = 0;
++		header[pos++] = len;
++		memcpy(header + pos, fields[i], len);
++		pos += len;
++	}
++	header[pos++] = 0;
++	header[pos++] = 16;
++	unsigned char actual[sizeof(header)];
++	return st.st_size == (off_t)(pos + 16) &&
++		pread(fd, actual, pos, 0) == (ssize_t)pos && !memcmp(actual, header, pos);
++}
++
++/* The owner serializes this call and destruction. Never close borrowed FDs,
++ * unlink paths, clear CLOEXEC, publish a display, or assume child retirement. */
++bool ally_private_plan_destroy(struct private_plan **slot) {
++	if (!slot || !*slot) {
++		return false;
++	}
++	struct private_plan *p = *slot;
++	*slot = NULL;
++	bool ok = true;
++	for (int i = 0; i < ROLES; ++i) {
++		struct stat current;
++		if (p->fd[i] >= 0 && (fstat(p->fd[i], &current) != 0 ||
++				!same(&current, &p->held[i]) || close(p->fd[i]) != 0)) {
++			ok = false;
++		}
++	}
++	free(p);
++	return ok;
++}
++
++static bool fill_arguments(struct private_plan *p, int display) {
++	snprintf(p->display, sizeof(p->display), ":%d", display);
++	int flags = fcntl(p->fd[NOTIFY], F_GETFL);
++	if (!auth_shape(p->fd[AUTH], p->display + 1) ||
++			!stream(p->fd[WAYLAND], false) || !stream(p->fd[WM], false) ||
++			!S_ISFIFO(p->held[NOTIFY].st_mode) || flags < 0 ||
++			(flags & O_ACCMODE) != O_WRONLY) {
++		return false;
++	}
++	snprintf(p->listener, sizeof(p->listener), "%d", p->fd[LISTEN]);
++	snprintf(p->auth, sizeof(p->auth), "/proc/self/fd/%d", p->fd[AUTH]);
++	snprintf(p->wayland, sizeof(p->wayland), "WAYLAND_SOCKET=%d", p->fd[WAYLAND]);
++	snprintf(p->wm, sizeof(p->wm), "%d", p->fd[WM]);
++	snprintf(p->notify, sizeof(p->notify), "%d", p->fd[NOTIFY]);
++	const char *argv[] = {"/usr/bin/Xwayland", p->display, "-rootless", "-terminate",
++		"-nolisten", "tcp", "-listenfd", p->listener, "-auth", p->auth,
++		"-displayfd", p->notify, "-wm", p->wm, NULL};
++	_Static_assert(sizeof(argv) <= sizeof(p->argv), "argv capacity");
++	memcpy(p->argv, argv, sizeof(argv));
++	p->envp[0] = p->wayland;
++	return true;
++}
++
++struct private_plan *ally_private_plan_create(struct private_input *in) {
++	if (!in || in->spent || in->owner != getpid() || !getuid() || getuid() != geteuid() ||
++			getgid() != getegid() || in->display < 1 || in->display > 65535) {
++		return NULL;
++	}
++	in->spent = true;
++	struct private_plan *p = calloc(1, sizeof(*p));
++	if (!p) {
++		return NULL;
++	}
++	for (int i = 0; i < ROLES; ++i) {
++		p->fd[i] = -1;
++	}
++	for (int i = 0; i < ROLES; ++i) {
++		if (in->fd[i] < 3 || fcntl(in->fd[i], F_GETFD) != FD_CLOEXEC ||
++				fstat(in->fd[i], &p->held[i]) != 0 || p->held[i].st_uid != getuid() ||
++				!same(&p->held[i], &in->expected[i])) {
++			goto fail;
++		}
++		for (int j = 0; j < i; ++j) {
++			if (same(&p->held[i], &in->expected[j])) {
++				goto fail;
++			}
++		}
++	}
++	for (int i = 0; i < ROLES; ++i) {
++		p->fd[i] = fcntl(in->fd[i], F_DUPFD_CLOEXEC, 3);
++		if (p->fd[i] < 0) {
++			goto fail;
++		}
++	}
++	if (!pathname(in, p) || !fill_arguments(p, in->display)) {
++		goto fail;
++	}
++	return p;
++fail:
++	ally_private_plan_destroy(&p);
++	return NULL;
++}
++#else
+ #include <assert.h>
+@@ -520 +711,2 @@
+ }
++#endif /* ALLY_WLR_PRIVATE_PLAN_ONLY */
