@@ -1,0 +1,293 @@
+diff --git a/src/AllyFG/composite_gpu_pair_lease.hpp b/src/AllyFG/composite_gpu_pair_lease.hpp
+new file mode 100644
+index 0000000..5354cbe
+--- /dev/null
++++ b/src/AllyFG/composite_gpu_pair_lease.hpp
+@@ -0,0 +1,128 @@
++#pragma once
++#include "composite_reduced_pair.hpp"
++#include <array>
++#include <atomic>
++#include <limits>
++#include <type_traits>
++#include <ctime>
++namespace allyfg::gamescope_integration {
++// Never public RIFE/SC01/RS01 identity. Native textures stay in the stock
++// owner; only diagnostic slot identities and copied reduced CPU bytes here.
++struct CompositeLeaseSlot {
++    size_t index=0;uint64_t ticket=0,sequence=0;CompositeGpuCopyStamp stamp{};
++    friend bool operator==(const CompositeLeaseSlot&,const CompositeLeaseSlot&)=default;
++};
++struct CompositeLeaseToken {
++    uint64_t generation=0,serial=0,deadline=0;
++    CompositeLeaseSlot a{},b{};
++    friend bool operator==(const CompositeLeaseToken&,const CompositeLeaseToken&)=default;
++};
++struct CompositeLeaseView {
++    CompositeLeaseToken token;
++    std::span<const uint8_t> a,b; // callback scope ONLY, no native pointer
++};
++struct CompositeLeaseRetired { CompositeLeaseToken token;bool accepted=false; };
++inline uint64_t composite_lease_now() noexcept {
++    timespec t{};
++    if(clock_gettime(CLOCK_MONOTONIC,&t)||t.tv_sec<0||t.tv_nsec<0||t.tv_nsec>=1000000000||
++       uint64_t(t.tv_sec)>(UINT64_MAX-uint64_t(t.tv_nsec))/1000000000)return 0;
++    return uint64_t(t.tv_sec)*1000000000+uint64_t(t.tv_nsec);
++}
++// Single owner + one hypothetical cooperative worker. No stock worker
++// connected. Owner must keep this object alive until all callers join;
++// callback must never retain spans or call owner methods. Owner never waits.
++class CompositeGpuPairLease final {
++    enum class Phase:uint64_t {Idle,Staged,Offered,Borrowed,RevokedBorrowed,Accepted,Rejected,Revoked};
++    static constexpr uint64_t mask=15,max_serial=UINT64_MAX>>4;
++    static constexpr uint64_t packed(uint64_t serial,Phase p)noexcept{return (serial<<4)|uint64_t(p);}
++    static constexpr Phase phase(uint64_t state)noexcept{return Phase(state&mask);}
++    static constexpr uint64_t serial(uint64_t state)noexcept{return state>>4;}
++public:
++    static constexpr uint64_t freshness_ns=250000000; // diagnostic, not display deadline
++    CompositeGpuPairLease()=default;
++    CompositeGpuPairLease(const CompositeGpuPairLease&)=delete;
++    CompositeGpuPairLease& operator=(const CompositeGpuPairLease&)=delete;
++    bool idle()const noexcept{return phase(state_.load(std::memory_order_acquire))==Phase::Idle;}
++    // Owner only, after BOTH real stock command resets, exact retained slots.
++    // No bytes are visible to callback until a later fresh actual owner poll.
++    bool stage(CompositeLeaseSlot a,CompositeLeaseSlot b,CompositeGpuCopyStamp current,uint64_t now,
++               std::span<const uint8_t> av,std::span<const uint8_t> bv) noexcept {
++        if(!idle()||next_serial_==max_serial||generation_==UINT64_MAX||
++           a.index>=2||b.index>=2||a.index==b.index||!a.ticket||b.ticket<=a.ticket||
++           !a.sequence||b.sequence<=a.sequence||!composite_later(a.stamp,b.stamp)||
++           current!=b.stamp||!now||now<b.stamp.ready_ns||a.stamp.ready_ns>UINT64_MAX-freshness_ns||
++           now>=a.stamp.ready_ns+freshness_ns||av.size()!=rife_capture_bytes||bv.size()!=rife_capture_bytes)return false;
++        std::memcpy(banks_[0].data(),av.data(),av.size());std::memcpy(banks_[1].data(),bv.data(),bv.size());
++        if(!composite_reduced_digest(banks_[0])||!composite_reduced_digest(banks_[1]))return false;
++        token_={++generation_,++next_serial_,a.stamp.ready_ns+freshness_ns,a,b};
++        stage_ns_=now;state_.store(packed(token_.serial,Phase::Staged),std::memory_order_release);return true;
++    }
++    // Owner only: actual current B recheck on subsequent poll.
++    void observe(CompositeGpuCopyStamp current,uint64_t now) noexcept {
++        auto s=state_.load(std::memory_order_acquire);
++        if(phase(s)==Phase::Idle)return;
++        if(!current.valid()||current!=token_.b.stamp||!fresh(now)){revoke();return;}
++        if(phase(s)==Phase::Staged){
++            (void)state_.compare_exchange_strong(s,packed(token_.serial,Phase::Offered),std::memory_order_acq_rel);
++        }
++    }
++    // Owner only: can communicate this detached value to a future worker.
++    std::optional<CompositeLeaseToken> offered_token()const noexcept {
++        const auto s=state_.load(std::memory_order_acquire);
++        if(phase(s)!=Phase::Offered||serial(s)!=token_.serial)return {};
++        return token_;
++    }
++    // Worker only. Exact serial packed in CAS prevents stale ABA borrowing.
++    // No raw span escapes callback by contract; caller lifetime must outlive
++    // this invocation. Outcome of callback itself is not a permission grant.
++    template<class Clock,class Callback>
++    bool claim(CompositeLeaseToken expected,Clock clock,Callback callback) noexcept {
++        static_assert(std::is_nothrow_invocable_r_v<uint64_t,Clock>);
++        static_assert(std::is_nothrow_invocable_r_v<bool,Callback,CompositeLeaseView>);
++        if(!expected.serial||expected.serial>max_serial)return false;
++        auto s=packed(expected.serial,Phase::Offered);
++        if(!state_.compare_exchange_strong(s,packed(expected.serial,Phase::Borrowed),std::memory_order_acq_rel))return false;
++        const auto before=clock();
++        bool accepted=false;
++        if(expected==token_&&fresh(before)){
++            const bool result=callback(CompositeLeaseView{token_,banks_[0],banks_[1]});
++            const auto after=clock();accepted=result&&after>=before&&fresh(after);
++        }
++        s=packed(expected.serial,Phase::Borrowed);
++        if(!state_.compare_exchange_strong(s,packed(expected.serial,accepted?Phase::Accepted:Phase::Rejected),std::memory_order_acq_rel)){
++            if(s==packed(expected.serial,Phase::RevokedBorrowed))
++                state_.store(packed(expected.serial,Phase::Revoked),std::memory_order_release);
++            return false;
++        }
++        return accepted; // tentative; owner rechecks current/deadline before retire
++    }
++    // Owner only. Borrowed slots cannot be retired until callback returned.
++    void revoke() noexcept {
++        auto s=state_.load(std::memory_order_acquire);
++        for(;;){
++            Phase next;
++            switch(phase(s)){
++                case Phase::Idle:case Phase::Rejected:case Phase::Revoked:case Phase::RevokedBorrowed:return;
++                case Phase::Borrowed:next=Phase::RevokedBorrowed;break;
++                default:next=Phase::Revoked;break;
++            }
++            if(state_.compare_exchange_strong(s,packed(serial(s),next),std::memory_order_acq_rel))return;
++        }
++    }
++    std::optional<CompositeLeaseRetired> reclaim(CompositeGpuCopyStamp current,uint64_t now) noexcept {
++        // Owner must check exact current B again, even if worker accepted.
++        observe(current,now);
++        const auto s=state_.load(std::memory_order_acquire);
++        if(phase(s)!=Phase::Accepted&&phase(s)!=Phase::Rejected&&phase(s)!=Phase::Revoked)return {};
++        CompositeLeaseRetired result{token_,phase(s)==Phase::Accepted&&fresh(now)&&current==token_.b.stamp};
++        state_.store(packed(serial(s),Phase::Idle),std::memory_order_release);
++        return result;
++    }
++private:
++    bool fresh(uint64_t now)const noexcept{return now&&now>=stage_ns_&&now<token_.deadline;}
++    std::array<std::array<uint8_t,rife_capture_bytes>,2> banks_{}; // exactly 2,359,296 bytes
++    CompositeLeaseToken token_{};uint64_t generation_=0,next_serial_=0,stage_ns_=0;
++    std::atomic<uint64_t> state_{packed(0,Phase::Idle)};
++};
++static_assert(std::atomic<uint64_t>::is_always_lock_free);
++}
+diff --git a/src/AllyFG/composite_private_gpu_copy.hpp b/src/AllyFG/composite_private_gpu_copy.hpp
+index 4aa1bd2..4863418 100644
+--- a/src/AllyFG/composite_private_gpu_copy.hpp
++++ b/src/AllyFG/composite_private_gpu_copy.hpp
+@@ -1,9 +1,18 @@
+ #pragma once
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++#if !defined(ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED) || !defined(ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY)
++#error composite GPU pair lease requires both earlier overlays
++#endif
++#endif
+ #include "../rendervulkan.hpp"
+ #include "composite_gpu_copy_stamp.hpp"
+ #include "stock_downscale.hpp"
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
+ #include "composite_reduced_compute.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++#include "composite_gpu_pair_lease.hpp"
++#include <memory>
++#endif
+ #include <cstdlib>
+ #endif
+ #include <array>
+@@ -35,7 +44,11 @@ struct CompositeGpuCopyTicket {size_t slot=0;uint64_t serial=0;friend bool opera
+ // source lease or generated/presentation integration. Stock command refs are
+ // the only GPU lifetime proof until its actual completion and reset.
+ class CompositePrivateGpuCopy final {
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++    enum class State {Idle,Recording,Pending,Completed,Ready,Leased};
++#else
+     enum class State {Idle,Recording,Pending,Completed,Ready};
++#endif
+     struct Slot {gamescope::Rc<CVulkanTexture> image;State state=State::Idle;CompositeGpuCopyTicket ticket{};
+         CompositeGpuCopyStamp stamp{};uint64_t sequence=0;bool discarded=false;};
+ public:
+@@ -66,6 +79,14 @@ public:
+             reduced_attempted_=true;
+             if(!reduced_.init(code,bytes)){closed_=true;return {};}
+         }
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++        if(reduced_requested()&&pair_lease_requested()){
++            if(!lease_){lease_.reset(new(std::nothrow) CompositeGpuPairLease);if(!lease_){closed_=true;return {};}}
++            // Do not publish a staged pair from a record call. A new
++            // offered frame can revoke it, but only owner poll can publish.
++            if(!lease_->idle()){lease_->revoke();retire_pair_lease(stamp,composite_lease_now());if(fault_||!lease_->idle())return {};}
++        }
++#endif
+         if(reduced_requested()){revoke_anchor(stamp);if(fault_)return {};}
+ #endif
+         for(size_t i=0;i<slots_.size();++i){auto& s=slots_[i];
+@@ -126,10 +147,21 @@ public:
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
+     uint64_t reduced_pairs()const noexcept{return pairs_;}
+     uint64_t reduced_seeds()const noexcept{return seeds_;}
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++    uint64_t lease_staged()const noexcept{return lease_staged_;}
++    uint64_t lease_retired()const noexcept{return lease_retired_;}
++    uint64_t lease_accepted()const noexcept{return lease_accepted_;}
++#endif
+ #endif
+     bool shutdown() noexcept {
+         closed_=true;
+         if(fault_)return false;
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++        if(lease_&&!lease_->idle()){
++            lease_->revoke();retire_pair_lease({},composite_lease_now());
++            if(fault_||!lease_->idle())return false;
++        }
++#endif
+         for(auto& s:slots_)if(s.state==State::Recording||s.state==State::Pending||
+             (s.image&&s.image->GetRefCount()!=1))return false;
+         for(auto& s:slots_)s={};
+@@ -149,6 +181,14 @@ private:
+         old.state=State::Idle;anchor_.reset();
+     }
+     void poll_reduced(CompositeGpuCopyStamp current) noexcept {
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++        if(lease_&&!lease_->idle()){
++            auto now=composite_lease_now();
++            lease_->observe(closed_?CompositeGpuCopyStamp{}:current,now);
++            retire_pair_lease(closed_?CompositeGpuCopyStamp{}:current,now);
++            if(fault_||!lease_->idle())return;
++        }
++#endif
+         revoke_anchor(current);if(fault_)return;
+         for(size_t i=0;i<slots_.size();++i){auto& s=slots_[i];
+             if(s.state==State::Idle||(anchor_&&anchor_->slot==i))continue;
+@@ -165,11 +205,54 @@ private:
+                    !composite_later(anchor_->stamp,s.stamp)||a.image->GetRefCount()!=1){fault_=true;return;}
+                 auto old=composite_reduced_digest(reduced_.retired(anchor_->slot));
+                 if(!old||*old!=anchor_digest_){fault_=true;return;}
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++                if(lease_){
++                    const CompositeLeaseSlot ai{anchor_->slot,a.ticket.serial,a.sequence,a.stamp};
++                    const CompositeLeaseSlot bi{i,s.ticket.serial,s.sequence,s.stamp};
++                    auto now=composite_lease_now();
++                    if(lease_->stage(ai,bi,current,now,reduced_.retired(ai.index),reduced_.retired(bi.index))){
++                        a.state=s.state=State::Leased;anchor_.reset();lease_b_digest_=*digest;++lease_staged_;++pairs_;++ready_;
++                        return; // exactly two owned slots; next actual poll publishes
++                    }
++                    // Oldest frame no longer qualifies the lease budget;
++                    // retain neither bank as an admitted pair.
++                    a.state=s.state=State::Idle;anchor_.reset();++discarded_;continue;
++                }
++#endif
+                 ++pairs_;last_pair_digest_=*old^std::rotl(*digest,1);a.state=State::Idle;
+             }else ++seeds_;
+             s.state=State::Ready;++ready_;anchor_=CompositeReducedAnchor{i,s.stamp,s.ticket.serial};anchor_digest_=*digest;
+         }
+     }
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++    static bool pair_lease_requested() noexcept {
++        static const bool enabled=[] {const char* p=std::getenv("ALLYFG_COMPOSITE_GPU_PAIR_LEASE");return p&&p[0]=='1'&&!p[1];}();
++        return enabled;
++    }
++    void retire_pair_lease(CompositeGpuCopyStamp current,uint64_t now) noexcept {
++        auto result=lease_->reclaim(current,now);if(!result)return;
++        const auto& token=result->token;
++        const auto valid=[&](const CompositeLeaseSlot& id){
++            if(id.index>=slots_.size())return false;
++            const auto& s=slots_[id.index];
++            return s.state==State::Leased&&s.ticket.serial==id.ticket&&s.sequence==id.sequence&&s.stamp==id.stamp&&
++                s.image&&s.image->GetRefCount()==1;
++        };
++        if(token.a.index==token.b.index||!valid(token.a)||!valid(token.b)){fault_=true;return;}
++        auto& a=slots_[token.a.index];auto& b=slots_[token.b.index];
++        ++lease_retired_;a.state=b.state=State::Idle;anchor_.reset();
++        if(result->accepted&&!closed_&&current==token.b.stamp){
++            // Acceptance remains diagnostic only; B's actual private bank
++            // has not been reused. Revalidate it before next anchor use.
++            auto digest=composite_reduced_digest(reduced_.retired(token.b.index));
++            if(!digest||*digest!=lease_b_digest_){fault_=true;return;}
++            b.state=State::Ready;anchor_=CompositeReducedAnchor{token.b.index,b.stamp,b.ticket.serial};anchor_digest_=*digest;
++            ++lease_accepted_;
++        }
++    }
++    std::unique_ptr<CompositeGpuPairLease> lease_;
++    uint64_t lease_staged_=0,lease_retired_=0,lease_accepted_=0,lease_b_digest_=0;
++#endif
+     CompositeReducedCompute reduced_;
+     std::optional<CompositeReducedAnchor> anchor_;
+     bool reduced_attempted_=false;
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index 7de67f1..b6353f3 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -3992,6 +3992,12 @@ void vulkan_composite_gpu_copy_shutdown()
+ #ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
+     std::fprintf(stderr,"AllyFG private composite RGB diagnostic: seeds=%llu pairs=%llu (not model input authority)\n",
+         (unsigned long long)p->reduced_seeds(),(unsigned long long)p->reduced_pairs());
++#endif
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_PAIR_LEASE
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++    std::fprintf(stderr,"AllyFG GPU pair lease diagnostic: staged=%llu retired=%llu accepted=%llu (no native export)\n",
++        (unsigned long long)p->lease_staged(),(unsigned long long)p->lease_retired(),(unsigned long long)p->lease_accepted());
++#endif
+ #endif
+ 	if(!allyfg::gamescope_integration::CompositePrivateGpuCopy::destroy_after_reset(p))
+ 		std::fprintf(stderr,"AllyFG composite GPU copy HOLD: unresolved stock command ownership; retaining bounded images\n");
