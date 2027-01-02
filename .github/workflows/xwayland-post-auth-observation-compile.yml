@@ -1,0 +1,200 @@
+name: Explicit Xwayland post-stock-auth diagnostic qualification
+# Separate optional metadata-only compile and runtime; no stock/refusal binary replacement or PR execution.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/xwayland-post-auth-observation-compile.yml"
+      - "tools/steam-launch-owner/xserver-private/prepare_post_auth_source.py"
+      - "tools/steam-launch-owner/xserver-private/verify_post_auth_compile.py"
+      - "tools/steam-launch-owner/xserver-private/test_post_auth_compile_graph.py"
+      - "tools/steam-launch-owner/xserver-private/xserver-post-auth-observation.patch"
+      - "tools/steam-launch-owner/xserver-private/xserver-post-auth-startup.patch"
+      - "tools/steam-launch-owner/xserver-private/ally_private_accept.h"
+      - "tools/steam-launch-owner/xserver-private/accepted_observation.h"
+      - "tools/steam-launch-owner/xserver-private/test_post_auth_source.py"
+      - "tools/steam-launch-owner/xserver-private/test_post_auth_policy.c"
+      - "tools/steam-launch-owner/xserver-private/test_post_auth_startup.py"
+      - "tools/steam-launch-owner/xserver-private/test_post_auth_bootstrap.c"
+      - "tools/steam-launch-owner/xserver-private/version_capture.py"
+      - "tools/steam-launch-owner/xserver-private/post_auth_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/test_post_auth_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/provider_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/headless_runtime.py"
+      - "tools/steam-launch-owner/xserver-private/xres_window_probe.py"
+      - "tools/steam-launch-owner/wlr-private/setup_wire.py"
+      - "tools/steam-launch-owner/launch_owner.py"
+      - "tools/steam-launch-owner/original_client_lineage.py"
+      - "tools/steam-launch-owner/accepted_observation.py"
+
+permissions:
+  contents: read
+
+jobs:
+  post-auth-observation-compile:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare disposable Arch container
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman -Syu --needed --noconfirm \
+            git curl xz python meson ninja pkgconf gcc util-linux weston \
+            wayland wayland-protocols xorgproto xtrans libx11 libxau libxdmcp \
+            libxfont2 libxkbfile libxcvt pixman libbsd openssl libdrm \
+            libxshmfence libepoxy mesa xorg-xkbcomp xkeyboard-config \
+            xorg-fonts-misc xorg-font-util
+          pacman -Q weston wayland wayland-protocols xorgproto xtrans
+          pkg-config --atleast-version=1.26.0 wayland-client
+          pkg-config --atleast-version=1.38 wayland-protocols
+          pkg-config --atleast-version=7.0.31 xproto
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify actual neutral Ninja omitted-extra C layout refusal
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY_GRAPH'
+          import unittest
+          result=unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover('tools/steam-launch-owner/xserver-private', pattern='test_post_auth_compile_graph.py'))
+          print(f'Actual neutral Ninja graph: {result.testsRun} tests (minimum 2), {len(result.skipped)} skipped')
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 2 and not result.skipped else 1)
+          PY_GRAPH
+      - name: Verify and build exact upstream Xwayland post-auth diagnostic (software only)
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d /tmp/ally-xwl-post-auth-build.XXXXXX)"
+          chmod 0755 "$work"
+          printf 'ALLY_XWL_BUILD=%s\n' "$work" >> "$GITHUB_ENV"
+          curl --fail --location --proto '=https' --proto-redir '=https' \
+            --max-time 60 --max-filesize 2097152 \
+            --output "$work/release.tar.xz" \
+            https://xorg.freedesktop.org/archive/individual/xserver/xwayland-26.1.0.tar.xz
+          printf '%s  %s\n' 3ae08c201dd7fcdb6bb4f34a9dda502431b3b4159fa5f7ddc5dd78af43445850 \
+            "$work/release.tar.xz" | sha256sum --check --strict
+          # Refuse non-regular/non-directory or escaping entries, even in
+          # the pinned archive. No links, special files, or unbounded tree.
+          python3 -B - "$work" <<'PY_EXTRACT'
+          from pathlib import Path, PurePosixPath
+          import sys, tarfile
+          root = Path(sys.argv[1])
+          total = 0
+          seen = set()
+          with tarfile.open(root / 'release.tar.xz', mode='r|xz') as archive:
+              for count, member in enumerate(archive, 1):
+                  p = PurePosixPath(member.name)
+                  total += member.size
+                  if (count > 1024 or member.size < 0 or total > 16*1024*1024 or
+                      p.is_absolute() or not p.parts or p.parts[0] != 'xwayland-26.1.0' or
+                      '..' in p.parts or p in seen or not (member.isdir() or member.isreg())):
+                      raise SystemExit('HOLD: unexpected release archive structure')
+                  seen.add(p)
+                  archive.extract(member, root, filter='data')
+          if not 800 <= len(seen) <= 1024:
+              raise SystemExit('HOLD: unexpected release archive count')
+          PY_EXTRACT
+          python3 -B tools/steam-launch-owner/xserver-private/prepare_post_auth_source.py \
+            --source "$work/xwayland-26.1.0"
+          meson setup "$work/build" "$work/xwayland-26.1.0" --wrap-mode=nodownload \
+            -Dally_post_auth_observation=true \
+            --prefix=/usr -Dglamor=false -Dglx=false -Dglx_dri=false \
+            -Ddri3=false -Ddrm=false -Dxvfb=false -Dxwayland_ei=false \
+            -Dlibdecor=false -Ddocs=false -Ddevel-docs=false -Ddocs-pdf=false \
+            -Dxkb_dir=/usr/share/X11/xkb -Dxkb_bin_dir=/usr/bin \
+            -Ddefault_font_path=/usr/share/fonts/misc
+          meson compile -C "$work/build" -j 4
+          executable="$work/build/hw/xwayland/Xwayland"
+          test -x "$executable"
+          sha256sum "$executable" | tee "$work/built-executable.sha256"
+      - name: Verify actual post-auth layout commands, Ninja targets, objects and linked symbols
+        run: |
+          set -euo pipefail
+          python3 -B tools/steam-launch-owner/xserver-private/verify_post_auth_compile.py --work "$ALLY_XWL_BUILD"
+      - name: Verify exact post-auth version (normal-user early exit only)
+        run: |
+          set -euo pipefail
+          useradd --system --no-create-home --shell /usr/bin/nologin ally-xwl-test
+          expected_uid="$(id -u ally-xwl-test)"
+          observed_uid="$(timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C id -u)"
+          test "$expected_uid" != 0
+          test "$observed_uid" = "$expected_uid"
+          executable="$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland"
+          timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C test -x "$executable"
+          python3 -B tools/steam-launch-owner/xserver-private/version_capture.py --xwayland "$executable"
+          echo "PASS: post-auth diagnostic compile and exact version; no runtime or authority established yet"
+      - name: Strict normal-user pinned source and neutral post-auth fixtures
+        run: |
+          set -euo pipefail
+          executable="$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland"
+          sha256sum --check --strict "$ALLY_XWL_BUILD/built-executable.sha256"
+          source=tools/steam-launch-owner/xserver-private
+          fixture="$ALLY_XWL_BUILD/post-auth-source-fixture"
+          install -d -m 0755 "$fixture"
+          for file in prepare_post_auth_source.py xserver-post-auth-observation.patch \
+                      xserver-post-auth-startup.patch ally_private_accept.h accepted_observation.h \
+                      test_post_auth_source.py test_post_auth_policy.c \
+                      test_post_auth_startup.py test_post_auth_bootstrap.c; do
+            test -f "$source/$file"
+            install -m 0644 "$source/$file" "$fixture/$file"
+            cmp "$source/$file" "$fixture/$file"
+          done
+          timeout 45s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            XWAYLAND_ARCHIVE="$ALLY_XWL_BUILD/release.tar.xz" ALLYFG_REQUIRE_PATHNAME_TESTS=1 \
+            python3 -I -B - "$fixture" <<'PY_TEST'
+          import os, sys, unittest
+          if os.getuid() == 0 or os.getuid() != os.geteuid():
+              raise SystemExit('HOLD: source fixtures must run as normal user')
+          all_ok = True
+          for pattern, minimum in [('test_post_auth_source.py', 4), ('test_post_auth_startup.py', 3)]:
+              result = unittest.TextTestRunner(verbosity=2).run(
+                  unittest.defaultTestLoader.discover(sys.argv[1], pattern=pattern))
+              print(f'{pattern}: {result.testsRun} tests (minimum {minimum}), {len(result.skipped)} skipped')
+              all_ok &= result.wasSuccessful() and result.testsRun >= minimum and not result.skipped
+          raise SystemExit(0 if all_ok else 1)
+          PY_TEST
+          sha256sum --check --strict "$ALLY_XWL_BUILD/built-executable.sha256"
+          echo "PASS: post-auth source/neutral fixture qualification; real provider runtime not established yet"
+      - name: Strict normal-user AXP1 receiver fixtures and actual private post-auth runtime
+        run: |
+          set -euo pipefail
+          executable="$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland"
+          test -x "$executable"
+          sha256sum --check --strict "$ALLY_XWL_BUILD/built-executable.sha256"
+          source=tools/steam-launch-owner
+          fixture="$ALLY_XWL_BUILD/post-auth-runtime-fixture"
+          install -d -m 0755 "$fixture" "$fixture/xserver-private" "$fixture/wlr-private"
+          # Explicit local fixtures and transitive dependencies only. The
+          # normal user cannot modify the root-owned copies or built binary.
+          for file in xserver-private/post_auth_runtime.py \
+                      xserver-private/test_post_auth_runtime.py \
+                      xserver-private/provider_runtime.py \
+                      xserver-private/headless_runtime.py \
+                      xserver-private/xres_window_probe.py \
+                      wlr-private/setup_wire.py \
+                      launch_owner.py original_client_lineage.py accepted_observation.py; do
+            test -f "$source/$file"
+            install -m 0644 "$source/$file" "$fixture/$file"
+            cmp "$source/$file" "$fixture/$file"
+          done
+          timeout 25s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            python3 -I -B - "$fixture/xserver-private" <<'PY_TEST'
+          import os, sys, unittest
+          if os.getuid() == 0 or os.getuid() != os.geteuid():
+              raise SystemExit('HOLD: neutral receiver tests must run as normal user')
+          result=unittest.TextTestRunner(verbosity=2).run(
+              unittest.defaultTestLoader.discover(sys.argv[1],pattern='test_post_auth_runtime.py'))
+          print(f'Post-auth runtime parent: {result.testsRun} tests (minimum 5), {len(result.skipped)} skipped')
+          raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 5 and not result.skipped else 1)
+          PY_TEST
+          echo "STEP: actual private post-stock-auth diagnostic runtime"
+          timeout 60s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            python3 -I -B "$fixture/xserver-private/post_auth_runtime.py" \
+            --disposable-hosted-only --xwayland "$executable" --weston /usr/bin/weston
+          sha256sum --check --strict "$ALLY_XWL_BUILD/built-executable.sha256"
