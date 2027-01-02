@@ -35,7 +35,22 @@ manifest and exact pinned model path, expected BDF matching manifest,
 explicit XRT counter tool path and SHA256, exact advertised `format`
 or `json` ABI, 1..16 measured pairs and bounded compile timeout.
 No discovery/download/installation, no unrelated PID or manual
-snapshot input. The reviewed native_stream artifact must be the actual
+snapshot input. An optional explicit `level=1`, `2` or `3` keyword on the
+private `_launch_private_stream_diagnostic` call now drives the actual
+native BF16 VAIML config option for this same-session counter test;
+omission keeps the original default native argv, endpoint shape and
+summary. No public launcher is added. Both independently started
+native and supervisor processes receive the identical exact level token.
+The supervisor consumes the native VAIML marker before READY and checks
+the fixed requested config bytes before model read, model send and GO.
+The config is independently checked before each Run, before native ACK,
+before/after tentative RS and before RA commit, before SA status and
+terminal teardown. The outer controller also checks the exact requested
+bytes independently at admission, before/after each pair and final
+recheck; a mismatch fails closed and retires the owned groups. The
+optional summary includes requested level and config SHA-256 only,
+with `compiler_options_effective_verified=false`: config equality cannot
+prove the provider honored the requested options. See [VAIML](VAIML-LEVELS.md). The reviewed native_stream artifact must be the actual
 trusted build of this repository's native host. Manifest SHA equality
 is not publisher authentication and cannot establish transitive
 loaded-library equivalence.
@@ -157,3 +172,12 @@ and streaming flags false and no field bytes exposed. These counter
 reports and comparator arithmetic are explicitly synthetic;
 it never mints hardware or streaming authority. No actual model/AMD
 Run, GPU/NPU device query, or physical ROG test is performed.
+
+Additional neutral level tests exercise actual seven-pipe transport with
+explicit level and default, the full mocked-counter bracket at level 2,
+invalid/mismatched level and configuration mutation before next pair or
+while a native Run response is pending (no accepted publication).
+With the official API25 headers a fresh strict native C build was also
+invoked against the trusted local generic CPU-only ORT library at level 2:
+exit 1, VitisAI unavailable/ambiguous, no READY/VAIML output, config file
+or model access. This is provider refusal, not model execution.

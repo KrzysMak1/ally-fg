@@ -117,14 +117,15 @@ def run_pair(child,root,report,generation,pair,first,second,a,b,timeout_ms,*,ver
     return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline,verify=verify)
 
 
-def run_pair_until(child,root,report,generation,pair,first,second,a,b,deadline):
+def run_pair_until(child,root,report,generation,pair,first,second,a,b,deadline,*,verify=None):
     """Same strict per-run gate, with an exact caller-owned absolute deadline."""
     pair_ids(generation,pair,first,second)
     if type(deadline) is not int or not 0<deadline<2**64 or remaining(deadline)>30:
         raise ValueError("Invalid absolute pair deadline")
     data=input_bytes(a,b)
+    if verify is not None: verify()
     remaining(deadline)
-    return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline)
+    return _run_pair_data(child,root,report,generation,pair,first,second,data,deadline,verify=verify)
 
 
 def _run_pair_data(child,root,report,generation,pair,first,second,data,deadline,*,verify=None):

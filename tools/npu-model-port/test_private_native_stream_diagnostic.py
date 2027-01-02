@@ -124,6 +124,98 @@ class TestStreamDiagnostic(unittest.TestCase):
             owner.retire()
             owner.remove_cache()
 
+    def test_actual_neutral_explicit_vaiml_config_and_mutation(self):
+        fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+        for mutate in (False,True):
+            with self.subTest(mutate=mutate):
+                owner=d.launch._Owner();client=None
+                try:
+                    until=deadline(5)
+                    env=self.fixture.snapshot.env()
+                    if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
+                    client=d._spawn_stream(owner,
+                        [sys.executable,"-B",fixture,"native",str(owner.cache),"--vaiml-level=2"],
+                        [sys.executable,"-B",fixture,"supervisor",str(owner.cache),"1",str(until),"--vaiml-level=2"],
+                        env,1,level=2)
+                    client.admit(owner.cache,until)
+                    self.assertEqual(client.profile_config,
+                                     d.admission.profile_result(owner.cache,2))
+                    data=bytes(d.sc.FRAME_BYTES)
+                    k=d.result.PairKey(1,1,1,2,384,256,100,105,deadline())
+                    client.exchange(owner.cache,k,data,data)
+                    if mutate:
+                        (owner.cache/"rife_vaiml.json").write_bytes(d.admission.vaiml_bytes(3))
+                        k=d.result.PairKey(1,2,2,3,384,256,105,110,deadline())
+                        with self.assertRaises(ValueError):client.exchange(owner.cache,k,data,data)
+                        self.assertEqual(len(client.records),1)
+                    else:
+                        finish=deadline();client.finish(owner.cache,finish)
+                        owner.wait_success(finish)
+                        self.assertEqual(owner.retire(),{"native":0,"supervisor":0})
+                        client.recheck(owner.cache)
+                finally:
+                    if client:client.cancel()
+                    owner.retire();owner.remove_cache()
+
+    def test_actual_mismatched_native_level_refuses_before_model(self):
+        fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+        owner=d.launch._Owner();client=None
+        try:
+            until=deadline(5);env=self.fixture.snapshot.env()
+            if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
+            client=d._spawn_stream(owner,
+                [sys.executable,"-B",fixture,"native",str(owner.cache),"--vaiml-level=1"],
+                [sys.executable,"-B",fixture,"supervisor",str(owner.cache),"1",str(until),"--vaiml-level=2"],
+                env,1,level=2)
+            with self.assertRaises((ValueError,TimeoutError,OSError)):client.admit(owner.cache,until)
+            self.assertIsNone(client.report)
+            self.assertFalse((owner.cache/"vitisai_ep_report.json").exists())
+            self.assertEqual(client.records,[])
+        finally:
+            if client:client.cancel()
+            owner.retire();owner.remove_cache()
+
+    def test_explicit_config_change_during_native_run_no_receipt(self):
+        fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
+        owner=d.launch._Owner();client=None
+        try:
+            until=deadline(5);env=self.fixture.snapshot.env()
+            if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
+            client=d._spawn_stream(owner,
+                [sys.executable,"-B",fixture,"native",str(owner.cache),"--vaiml-level=3",
+                 "--mutate-config-before-response"],
+                [sys.executable,"-B",fixture,"supervisor",str(owner.cache),"1",str(until),"--vaiml-level=3"],
+                env,1,level=3)
+            client.admit(owner.cache,until)
+            data=bytes(d.sc.FRAME_BYTES)
+            k=d.result.PairKey(1,1,1,2,384,256,100,105,deadline())
+            with self.assertRaises((ValueError,TimeoutError,OSError)):client.exchange(owner.cache,k,data,data)
+            self.assertEqual(client.records,[])
+            self.assertNotEqual((owner.cache/"rife_vaiml.json").read_bytes(),d.admission.vaiml_bytes(3))
+        finally:
+            if client:client.cancel()
+            owner.retire();owner.remove_cache()
+
+    def test_outer_explicit_level_propagates_exact_args_before_model(self):
+        f=self.fixture;path,sha=self.counter()
+        tool=d._tool(path,sha,"format",f.snapshot)
+        with patch.object(d.launch,"_prepare",return_value=f.snapshot) as prepare, \
+             patch.object(d.launch,"_revalidate"),patch.object(d,"_prepare_counter",return_value=tool), \
+             patch.object(d,"_spawn_stream",side_effect=ValueError("neutral no launch")) as spawn, \
+             patch.object(d.admission,"pinned_model") as model:
+            for level in (True,0,4,"2"):
+                with self.assertRaises(ValueError):
+                    d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"format",1,30,level=level)
+            prepare.assert_not_called();spawn.assert_not_called();model.assert_not_called()
+            for level in (1,2,3):
+                with self.assertRaises(d.DiagnosticFailure):
+                    d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"format",1,30,level=level)
+                args=spawn.call_args
+                self.assertEqual(args.args[1][-1],f"--vaiml-level={level}")
+                self.assertEqual(args.args[2][-1],f"--vaiml-level={level}")
+                self.assertEqual(args.kwargs,{"level":level})
+                model.assert_not_called()
+
     def test_missing_same_session_context_after_warmup_no_summary_and_cleanup(self):
         # Actual neutral native+supervisor wire, but a synthetic empty
         # counter report cannot qualify the native PID. No physical query.
@@ -156,6 +248,12 @@ class TestStreamDiagnostic(unittest.TestCase):
             self.assertIsNone(failure.exception.client)
 
     def test_full_neutral_diagnostic_bracket_summary_never_enables_output(self):
+        self._full_neutral(None)
+
+    def test_full_neutral_explicit_level_bracket_summary_never_enables_output(self):
+        self._full_neutral(2)
+
+    def _full_neutral(self,requested_level):
         # Actual complete 7-pipe launcher/controller/neutral peer transport.
         # Only SDK, deterministic input and counter-query/device metadata are
         # mocked; real direct native PID is used. This is parser/lifecycle
@@ -165,13 +263,19 @@ class TestStreamDiagnostic(unittest.TestCase):
         fixture=str(Path(__file__).resolve().with_name("private_stream_neutral_fixture.py"))
         actual_spawn=d._spawn_stream
         owners=[]
-        def neutral_spawn(owner,_native,_supervisor,env,generation):
+        def neutral_spawn(owner,_native,_supervisor,env,generation,*,level=None):
             owners.append(owner)
-            until=int(_supervisor[-1])
+            self.assertEqual(level,requested_level)
+            token=[] if level is None else [f"--vaiml-level={level}"]
+            until=int(_supervisor[-1 if level is None else -2])
+            if token:
+                self.assertEqual(_native[-1:],token)
+                self.assertEqual(_supervisor[-1:],token)
             env=dict(env)
             if "PYTHONPATH" in os.environ:env["PYTHONPATH"]=os.environ["PYTHONPATH"]
-            return actual_spawn(owner,[sys.executable,"-B",fixture,"native",str(owner.cache)],
-                [sys.executable,"-B",fixture,"supervisor",str(owner.cache),str(generation),str(until)],env,generation)
+            return actual_spawn(owner,[sys.executable,"-B",fixture,"native",str(owner.cache)]+token,
+                [sys.executable,"-B",fixture,"supervisor",str(owner.cache),str(generation),str(until)]+token,
+                env,generation,level=level)
         import json
         samples=[]
         def query(_tool,bdf,_snapshot,_deadline):
@@ -193,12 +297,18 @@ class TestStreamDiagnostic(unittest.TestCase):
              patch.object(d.sdk,"device_snapshot",return_value=f.target), \
              patch.object(d.xdna,"device_identity",return_value={"bdf":BDF,"vendor":"0x1022","device":"0x17f0","driver":"amdxdna"}), \
              patch.object(d,"_query_report",side_effect=query):
-            summary=d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",2,30)
+            summary=d._launch_private_stream_diagnostic(f.path,Path("/nonexistent-model"),BDF,path,sha,"json",2,30,level=requested_level)
         self.assertEqual(len(samples),2)
         self.assertEqual(samples[0],samples[1])
         self.assertEqual(summary["context_evidence"]["process"]["pid"],samples[0])
         self.assertEqual(summary["context_evidence"]["context_deltas"],[{"context_id":9,"submitted":3,"completed":3}])
         self.assertEqual(summary["status"],"private_native_synthetic_counter_correlation_only")
+        if requested_level is not None:
+            self.assertEqual(summary["requested_vaiml_level"],requested_level)
+            self.assertEqual(summary["config_sha256"],hashlib.sha256(d.admission.vaiml_bytes(requested_level)).hexdigest())
+            self.assertIs(summary["compiler_options_effective_verified"],False)
+        else:
+            self.assertNotIn("requested_vaiml_level",summary)
         self.assertEqual((summary["warmup_runs"],summary["measured_runs"]),(1,2))
         self.assertEqual(len(summary["records"]),3)
         for record in summary["records"]:

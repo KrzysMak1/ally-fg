@@ -33,7 +33,7 @@ def write(data):
         view=view[count:]
 
 
-def native(root):
+def native(root,level=None,mutate=False):
     # The outer owner alone holds process authority, and native sees only
     # its private stdio. Check exact inherited descriptor set.
     for entry in os.listdir("/proc/self/fd"):
@@ -42,6 +42,10 @@ def native(root):
         try:os.fstat(fd)
         except OSError:continue
         raise AssertionError("Unexpected native descriptor")
+    if level is not None:
+        import native_rife_admit as admission
+        (root/"rife_vaiml.json").write_bytes(admission.vaiml_bytes(level))
+        write(f"VAIML{level}\n".encode())
     write(b"READY\n")
     assert struct.unpack("<Q",exact(8))[0]==len(MODEL)
     assert exact(len(MODEL))==MODEL
@@ -58,12 +62,15 @@ def native(root):
         assert token[0]==b"RFS1" and token[1]==INPUT_BYTES
         assert exact(INPUT_BYTES)==bytes(INPUT_BYTES)
         (root/f"rife_{token[2]}_{token[3]}_neutral.json").write_text(json.dumps(PROFILE))
+        if mutate:
+            assert level is not None
+            (root/"rife_vaiml.json").write_bytes(admission.vaiml_bytes(1 if level!=1 else 2))
         write(HEADER.pack(b"RFR1",OUTPUT_BYTES,*token[2:]))
         write(fields)
         assert exact(1)==b"A"
 
 
-def supervisor(root,generation,deadline,fds):
+def supervisor(root,generation,deadline,fds,level=None):
     for entry in os.listdir("/proc/self/fd"):
         fd=int(entry)
         if fd<3 or fd in fds:continue
@@ -75,13 +82,27 @@ def supervisor(root,generation,deadline,fds):
     # The only model substitution is explicit neutral synthetic bytes.
     # Actual private SC/RS/RA/SA/controller and compiler/profile validators.
     with patch.object(sc.admission,"pinned_model",return_value=MODEL):
-        sc.serve_inherited(root,Path("/neutral-model"),30,generation,deadline,*fds)
+        sc.serve_inherited(root,Path("/neutral-model"),30,generation,deadline,*fds,level=level)
+
+
+def optional_level(args):
+    if args and args[0].startswith("--vaiml-level="):
+        option=args.pop(0)
+        if option not in ("--vaiml-level=1","--vaiml-level=2","--vaiml-level=3"):
+            raise ValueError("Neutral VAIML fixture option")
+        return int(option[-1])
+    return None
 
 
 if __name__=="__main__":
     role,root=sys.argv[1:3]
-    if role=="native":native(Path(root))
+    if role=="native":
+        args=sys.argv[3:]
+        level=optional_level(args)
+        assert args in ([],["--mutate-config-before-response"])
+        native(Path(root),level,bool(args))
     elif role=="supervisor":
-        generation,deadline,*fds=map(int,sys.argv[3:])
-        supervisor(Path(root),generation,deadline,fds)
+        generation,deadline=map(int,sys.argv[3:5])
+        args=sys.argv[5:];level=optional_level(args)
+        supervisor(Path(root),generation,deadline,list(map(int,args)),level)
     else:raise ValueError("Neutral wire role")

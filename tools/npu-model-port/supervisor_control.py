@@ -234,7 +234,7 @@ def _arrays(payload):
 
 def serve_inherited(root, model, compile_timeout, generation, admission_deadline,
                     native_in, native_out, request_fd, cancel_fd, status_fd,
-                    result_fd, receipt_fd, *, idle_timeout=30, admission_check=None):
+                    result_fd, receipt_fd, *, idle_timeout=30, admission_check=None, level=None):
     """Trusted private endpoint; never launches/reaps/signals native child.
 
     No CLI or production caller. Before validation failure descriptors remain
@@ -250,6 +250,7 @@ def serve_inherited(root, model, compile_timeout, generation, admission_deadline
         raise ValueError("Bounded session identity required")
     if admission_check is not None and not callable(admission_check):
         raise ValueError("Invalid private admission check")
+    if level is not None: admission.vaiml_bytes(level)
     all_fds = (native_in, native_out, request_fd, cancel_fd, status_fd, result_fd, receipt_fd)
     _validate_fds(all_fds)
     # No arbitrary fd operations in this dedicated supervisor. Existing
@@ -277,11 +278,13 @@ def serve_inherited(root, model, compile_timeout, generation, admission_deadline
             if admission_check is not None:
                 admission_check()
             cancel.check()
+        profile_args={} if level is None else {"level":level}
         gate = result.PrivateResultStream.open(child, root, model, compile_timeout,
                                                generation, result_fd, receipt_fd,
                                                cancel_pending=cancel.pending,
-                                               admission_check=check_admission)
+                                               admission_check=check_admission, **profile_args)
         cancel.attach(gate)
+        gate.verify_configuration()
         report = result.digest(gate.report["report_sha256"])
         _status(status_fd, _admitted_header(generation, admission_deadline),
                 report, ZERO, ZERO, admission_deadline, cancel)
@@ -306,6 +309,7 @@ def serve_inherited(root, model, compile_timeout, generation, admission_deadline
                 if (meta["pair"] != key.pair or result.digest(meta["report_sha256"]) != report
                         or meta["hardware_verified"] is not False or meta["streaming_qualified"] is not False):
                     raise ValueError("Invalid private publication metadata")
+                gate.verify_configuration()
                 records.append((key, dict(meta["profile"])))
                 chain.update(_header(b"SA01", PUBLISHED, 0, key)+report+profile+fields)
                 _status(status_fd, _header(b"SA01", PUBLISHED, 0, key),
@@ -314,6 +318,7 @@ def serve_inherited(root, model, compile_timeout, generation, admission_deadline
                 continue
             # Explicit FINISH followed by request EOF (not merely EOF).
             _request_eof(request_fd, key.deadline, cancel)
+            gate.verify_configuration()
             gate.close()
             child.stdin.close()
             admission.marker(child.stdout, b"DONE\n", native.remaining(key.deadline))
@@ -324,6 +329,7 @@ def serve_inherited(root, model, compile_timeout, generation, admission_deadline
             for old, profile_record in records:
                 if native.profile_record(root, old.generation, old.pair) != profile_record:
                     raise ValueError("Final run profile changed")
+            gate.verify_configuration()
             # Evidence-chain digest is correlation only, not hardware trust
             # or a replacement for the independently matched RA01 receipts.
             _status(status_fd, _header(b"SA01", DONE, 0, key),

@@ -53,3 +53,15 @@ now also accepts explicit VAIML levels and a three-level comparison command.
 It uses separate Python VitisAI sessions with fresh private cache and exact
 XDNA attribution evidence, not the native stream or live FG. It does not
 select a production level or substitute CPU/GPU model execution.
+
+The separate [private native same-session/XRT diagnostic](PRIVATE-NATIVE-STREAM-DIAGNOSTIC.md)
+now supports the optional explicit `level=1|2|3` keyword on its trusted
+internal launch call. This is the actual native streamed compiler option,
+not a different Python ORT session or imported cache. Both process argv
+must carry the same level; the native marker and exact config bytes are
+validated before model transport/GO, during each private Run/ACK and
+receipt/status, and again by the independent outer owner through teardown.
+Its result remains synthetic-workload counter metadata only and records
+`compiler_options_effective_verified=false`. Native BF16-vs-FP32 reference
+alignment, actual physical XDNA/model run and production deadlines remain
+HOLD. No CPU/GPU model fallback or model data redistribution.

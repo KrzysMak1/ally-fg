@@ -224,7 +224,7 @@ class PrivateResultStream:
     Cancellation poisons the seam; caller must terminate that group exactly
     once using admission.terminate_owned_group, not independently poll/wait.
     """
-    def __init__(self,token,child,root,report,generation,fd,receipt_fd,cancel_pending=None):
+    def __init__(self,token,child,root,report,generation,fd,receipt_fd,cancel_pending=None,verify_profile=None):
         # Internal factory only; no accidental direct unadmitted construction.
         if token is not _OPEN_TOKEN:
             raise ValueError("Use admitted private stream factory")
@@ -238,6 +238,7 @@ class PrivateResultStream:
         # reject a publication, not authorize one. It must not acquire any
         # cancellation/gate lock or call gate.cancel: invoked with gate.lock.
         self.cancel_pending=cancel_pending
+        self._verify_profile=verify_profile
         self.lock=threading.Lock()
         self.active=None
         self.poisoned=False
@@ -248,7 +249,7 @@ class PrivateResultStream:
         self.count=0
 
     @classmethod
-    def open(cls,child,root,model,compile_timeout,generation,fd,receipt_fd,*,cancel_pending=None,admission_check=None):
+    def open(cls,child,root,model,compile_timeout,generation,fd,receipt_fd,*,cancel_pending=None,admission_check=None,level=None):
         if type(generation) is not int or not 0<generation<U64:
             raise ValueError("Invalid source generation")
         if type(compile_timeout) is not int or not 1<=compile_timeout<=3600:
@@ -257,20 +258,31 @@ class PrivateResultStream:
             raise ValueError("Invalid private cancellation probe")
         if admission_check is not None and not callable(admission_check):
             raise ValueError("Invalid private admission check")
+        if level is not None: admission.vaiml_bytes(level)
         fd,receipt_fd=private_writers(fd,receipt_fd,child)
         try:
-            if admission_check is None:
+            verify=admission.profile_guard(child,root,level) if level is not None else None
+            if verify is not None:
+                def check():
+                    verify()
+                    if admission_check is not None: admission_check()
+                    verify()
+                report=stream.open_admitted(child,root,model,compile_timeout,admission_check=check)
+            elif admission_check is None:
                 report=stream.open_admitted(child,root,model,compile_timeout)
             else:
                 report=stream.open_admitted(child,root,model,compile_timeout,admission_check=admission_check)
             digest(report["report_sha256"])
-            return cls(_OPEN_TOKEN,child,root,report,generation,fd,receipt_fd,cancel_pending)
+            return cls(_OPEN_TOKEN,child,root,report,generation,fd,receipt_fd,cancel_pending,verify)
         except BaseException:
             try:
                 os.close(fd)
             finally:
                 os.close(receipt_fd)
             raise
+
+    def verify_configuration(self):
+        if self._verify_profile is not None: self._verify_profile()
 
     def _live(self,key):
         with self.lock:
@@ -331,6 +343,7 @@ class PrivateResultStream:
             if (stream.profile_record(self.root,key.generation,key.pair)!=profile
                     or admission.report_summary(self.root)!=self.report):
                 raise ValueError("Evidence changed before receipt commit")
+            self.verify_configuration()
             with self.lock:
                 if self.poisoned or self.active!=key or self.receipt_fd is None:
                     raise RuntimeError("Canceled private receipt")
@@ -376,9 +389,10 @@ class PrivateResultStream:
                 raise ValueError("Busy, invalid or stale retained pair")
             self.active=key
         try:
+            kwargs={} if self._verify_profile is None else {"verify":self.verify_configuration}
             candidate,profile=stream.run_pair_until(
                 self.child,self.root,self.report,key.generation,key.pair,
-                key.first,key.second,a,b,key.deadline)
+                key.first,key.second,a,b,key.deadline,**kwargs)
             self._live(key)
             header,payload=_encode(key,candidate,self.report,profile)
             del candidate
@@ -388,10 +402,12 @@ class PrivateResultStream:
             if (stream.profile_record(self.root,key.generation,key.pair)!=profile
                     or admission.report_summary(self.root)!=self.report):
                 raise ValueError("Evidence changed before private result write")
+            self.verify_configuration()
             self._write(key,(header,payload))
             if (stream.profile_record(self.root,key.generation,key.pair)!=profile
                     or admission.report_summary(self.root)!=self.report):
                 raise ValueError("Evidence changed during private result write")
+            self.verify_configuration()
             self._commit_receipt(key,header,profile)
             return receipt
         except BaseException:

@@ -171,8 +171,9 @@ def _compare_owned(before,after,start,end,process,device,selector):
 
 
 def _stream_endpoint(manifest,model,root,bdf,digest,counter_path,counter_sha,abi,counter_digest,
-                     generation,compile_timeout,admission_deadline,*fds):
+                     generation,compile_timeout,admission_deadline,*fds,level=None):
     launch._normal_user()
+    if level is not None: admission.vaiml_bytes(level)
     if (not sdk.SHA.fullmatch(digest) or not sdk.SHA.fullmatch(counter_digest)
             or not sdk.BDF.fullmatch(bdf)):
         raise ValueError("Invalid private diagnostic pin")
@@ -191,15 +192,20 @@ def _stream_endpoint(manifest,model,root,bdf,digest,counter_path,counter_sha,abi
         launch._revalidate(manifest,bdf,snapshot,admission_deadline)
         tool.check(snapshot)
         launch._remaining(admission_deadline)
+    profile_args={} if level is None else {"level":level}
     sc.serve_inherited(root,model,compile_timeout,generation,admission_deadline,*fds,
-                       idle_timeout=30,admission_check=check)
+                       idle_timeout=30,admission_check=check,**profile_args)
 
 
 class _Client:
     """Single exact private diagnostic controller; never returns field bytes."""
-    def __init__(self,request,cancel,status,rs,ra,generation):
+    def __init__(self,request,cancel,status,rs,ra,generation,*,level=None):
         self.fds=dict(request=request,cancel=cancel,status=status,rs=rs,ra=ra)
         self.generation=generation
+        self.level=level
+        self.profile_config={} if level is None else dict(
+            requested_vaiml_level=level,config_sha256=hashlib.sha256(admission.vaiml_bytes(level)).hexdigest(),
+            compiler_options_effective_verified=False)
         self.report=None
         self.last=None
         self.active=None
@@ -251,12 +257,17 @@ class _Client:
             if block:raise ValueError("Trailing private diagnostic record")
             return
 
+    def _check_config(self,root):
+        if admission.profile_result(root,self.level)!=self.profile_config:
+            raise ValueError("Private native compiler options changed")
+
     def admit(self,root,deadline):
         raw=self._read("status",sc.STATUS.size,deadline)
         compiler=admission.report_summary(root)
         report=result.digest(compiler["report_sha256"])
         expected=sc._admitted_header(self.generation,deadline)+report+sc.ZERO+sc.ZERO
         if raw!=expected:raise ValueError("Exact compiler admission status mismatch")
+        self._check_config(root)
         self.report=compiler
 
     def _stage_duplex(self,key,parts):
@@ -304,6 +315,7 @@ class _Client:
         if len(a)!=sc.FRAME_BYTES or len(b)!=sc.FRAME_BYTES or type(a) is not bytes or type(b) is not bytes:
             raise ValueError("Fixed synthetic reduced frame size required")
         key.validate()
+        self._check_config(root)
         request=sc._header(b"SC01",sc.PAIR,native.INPUT_BYTES,key)
         sc._parse(request,self.generation,self.last)
         self.active=key
@@ -324,6 +336,7 @@ class _Client:
         actual_profile=native.profile_record(root,key.generation,key.pair)
         if result.digest(actual_profile["sha256"])!=profile or admission.report_summary(root)!=self.report:
             raise ValueError("Independent compiler/profile evidence mismatch")
+        self._check_config(root)
         ended=time.monotonic_ns()
         launch._remaining(key.deadline)
         self.chain.update(published)
@@ -336,6 +349,7 @@ class _Client:
     def finish(self,root,deadline):
         if self.last is None:raise ValueError("No completed diagnostic pair")
         key=replace(self.last,deadline=deadline)
+        self._check_config(root)
         self._write("request",sc._header(b"SC01",sc.FINISH,0,key),deadline)
         self.close("request")
         raw=self._read("status",sc.STATUS.size,deadline)
@@ -346,6 +360,7 @@ class _Client:
         self.recheck(root)
 
     def recheck(self,root):
+        self._check_config(root)
         if admission.report_summary(root)!=self.report:
             raise ValueError("Compiler report changed")
         for item in self.records:
@@ -353,9 +368,10 @@ class _Client:
                 raise ValueError("Completed profile changed")
 
 
-def _spawn_stream(owner,native_argv,supervisor_argv,env,generation):
+def _spawn_stream(owner,native_argv,supervisor_argv,env,generation,*,level=None):
     """Outer direct groups and all seven private anonymous pipes."""
     # Construct every pipe CLOEXEC and record ownership before either spawn.
+    if level is not None: admission.vaiml_bytes(level)
     pipes=[]
     try:
         for _ in range(7):
@@ -364,7 +380,7 @@ def _spawn_stream(owner,native_argv,supervisor_argv,env,generation):
         nin_r,nin_w,nout_r,nout_w,req_r,req_w,cancel_r,cancel_w,status_r,status_w,rs_r,rs_w,ra_r,ra_w=pipes
         inherited=(nin_w,nout_r,req_r,cancel_r,status_w,rs_w,ra_w)
         sc._validate_fds(inherited)
-        client=_Client(req_w,cancel_w,status_r,rs_r,ra_r,generation)
+        client=_Client(req_w,cancel_w,status_r,rs_r,ra_r,generation,level=level)
         native_child=subprocess.Popen(native_argv,stdin=nin_r,stdout=nout_w,stderr=subprocess.DEVNULL,
             env=env,cwd="/",close_fds=True,start_new_session=True)
         owner.children["native"]=native_child
@@ -407,12 +423,13 @@ class DiagnosticFailure(RuntimeError):
 
 
 def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,counter_sha,abi,
-                                     measured_pairs=4,compile_timeout=1800):
+                                     measured_pairs=4,compile_timeout=1800,*,level=None):
     """Explicit local synthetic qualification ONLY. No production launch.
 
     No outputs/fields exposed to renderer; no previous-session or caller
     snapshot input, no arbitrary PID, no hardware-attestation mint.
     """
+    if level is not None: admission.vaiml_bytes(level)
     manifest=sdk.absolute(str(manifest));model=sdk.absolute(str(model));counter_path=sdk.absolute(str(counter_path))
     if (type(expected_bdf) is not str or not sdk.BDF.fullmatch(expected_bdf)
             or type(counter_sha) is not str or not sdk.SHA.fullmatch(counter_sha)
@@ -435,7 +452,12 @@ def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,c
                          str(manifest),str(model),str(owner.cache),expected_bdf,snapshot.digest(),
                          str(counter_path),counter_sha,abi,tool.digest(),str(generation),
                          str(compile_timeout),str(admission_deadline)]
-        client=_spawn_stream(owner,native_argv,supervisor_argv,snapshot.env(),generation)
+        profile_args={}
+        if level is not None:
+            native_argv.append(f"--vaiml-level={level}")
+            supervisor_argv.append(f"--vaiml-level={level}")
+            profile_args={"level":level}
+        client=_spawn_stream(owner,native_argv,supervisor_argv,snapshot.env(),generation,**profile_args)
         client.admit(owner.cache,admission_deadline)
         # Exact one native process/session retained throughout warmup,
         # baseline, measured pairs, after and only then FINISH.
@@ -473,7 +495,7 @@ def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,c
         owner.remove_cache()
         return dict(status="private_native_synthetic_counter_correlation_only",
                     snapshot_sha256=snapshot.digest(),counter_tool_sha256=tool.pin[3],
-                    model_sha256=admission.PINNED,compiler=client.report,
+                    model_sha256=admission.PINNED,compiler=client.report,**client.profile_config,
                     warmup_runs=1,measured_runs=measured_pairs,records=client.records,
                     before_report_sha256=before["report_sha256"],after_report_sha256=after["report_sha256"],
                     context_evidence=correlation,hardware_verified=False,npu_only_verified=False,
@@ -488,11 +510,17 @@ def _launch_private_stream_diagnostic(manifest,model,expected_bdf,counter_path,c
 
 def _endpoint_main():
     args=sys.argv[1:]
-    if len(args)!=20 or args[0]!=ENDPOINT:
+    if len(args) not in (20,21) or args[0]!=ENDPOINT:
         raise SystemExit("HOLD: private inherited diagnostic endpoint required")
     _,manifest,model,cache,bdf,digest,tool,sha,abi,tool_digest,generation,compile_timeout,deadline,*fds=args
+    profile_args={}
+    if len(args)==21:
+        token=fds.pop(0)
+        if token not in ("--vaiml-level=1","--vaiml-level=2","--vaiml-level=3"):
+            raise ValueError("Invalid inherited VAIML level")
+        profile_args={"level":int(token[-1])}
     _stream_endpoint(Path(manifest),Path(model),Path(cache),bdf,digest,Path(tool),sha,abi,tool_digest,
-                     int(generation),int(compile_timeout),int(deadline),*map(int,fds))
+                     int(generation),int(compile_timeout),int(deadline),*map(int,fds),**profile_args)
 
 
 if __name__=="__main__":
