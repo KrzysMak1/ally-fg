@@ -86,10 +86,39 @@ jobs:
         run: |
           set -euo pipefail
           # Disposable container account, no host DISPLAY/auth/environment.
-          useradd --system --no-create-home --shell /usr/bin/nologin ally-xwl-test
-          # Fixed exact built executable, not the distribution Xwayland.
+          echo "STEP: create disposable normal-user account"
+          rc=0
+          useradd --system --no-create-home --shell /usr/bin/nologin ally-xwl-test || rc=$?
+          if [ "$rc" -ne 0 ]; then echo "HOLD: account creation exit=$rc"; exit 1; fi
+          expected_uid="$(id -u ally-xwl-test)"
+          echo "STEP: verify normal-user execution and traversal"
+          rc=0
+          observed_uid="$(timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C id -u 2>/dev/null)" || rc=$?
+          if [ "$rc" -ne 0 ]; then echo "HOLD: runuser identity exit=$rc"; exit 1; fi
+          if [ "$observed_uid" != "$expected_uid" ] || [ "$expected_uid" -eq 0 ]; then
+            echo "HOLD: wrong normal-user identity"; exit 1
+          fi
+          executable="$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland"
+          rc=0
           timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
-            "$ALLY_XWL_BUILD/build/hw/xwayland/Xwayland" -version 2>&1 | grep -F 'Xwayland 26.1.0'
+            test -x "$executable" 2>/dev/null || rc=$?
+          if [ "$rc" -ne 0 ]; then echo "HOLD: executable traversal exit=$rc"; exit 1; fi
+          echo "STEP: verify exact built Xwayland version"
+          # The pinned include/meson.build defines VENDOR_MAN_VERSION
+          # with the literal Version prefix (and release integer 12601000).
+          # Capture bounded output separately from exit status. Never
+          # print an unexpected child banner or arbitrary error text.
+          version_file="$ALLY_XWL_BUILD/version-output"
+          rc=0
+          (ulimit -f 8; timeout 5s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
+            "$executable" -version) >"$version_file" 2>&1 || rc=$?
+          if [ "$rc" -ne 0 ]; then echo "HOLD: Xwayland version command exit=$rc"; exit 1; fi
+          if ! grep -Fxq 'The X.Org Foundation Xwayland Version 26.1.0 (12601000)' "$version_file" ||
+             ! grep -Fxq 'X Protocol Version 11, Revision 0' "$version_file"; then
+            echo "HOLD: exact Xwayland version banner mismatch"; exit 1
+          fi
+          echo "READY: exact Xwayland 26.1.0 version verified as normal user"
+          echo "STEP: strict neutral bootstrap"
           fixture="$ALLY_XWL_BUILD/fixture"
           mkdir -p "$fixture/xserver-private" "$fixture/wlr-private"
           cp tools/steam-launch-owner/xserver-private/{headless_runtime.py,test_headless_runtime.py} \
@@ -102,6 +131,7 @@ jobs:
               unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_headless_runtime.py'))
           raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 7 and not result.skipped else 1)
           PY_TEST
+          echo "STEP: private stock Xwayland runtime"
           timeout 45s runuser -u ally-xwl-test -- env -i PATH=/usr/bin:/bin LANG=C \
             python3 -B "$fixture/xserver-private/headless_runtime.py" \
             --disposable-hosted-only \
