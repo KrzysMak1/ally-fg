@@ -64,3 +64,13 @@ done
 Each pair changes texels outside the fractional crop. Require exact
 pair equality and at most one code value of CPU-reference deviation per
 channel. These tests do not establish compositor execution or GPU support.
+
+Separately, the hosted full Arch viewport-sample profile (with metadata
+prerequisite) linked **719/719** at `58b3aa2a87ffbae744983503498395d897723c37`, [53219653432/164807008224](https://github.com/KrzysMak1/ally-fg/actions/runs/53219653432/job/164807008224).
+Its actual five-TU post-build dependency and three regenerated shader checks
+passed; viewport header SHA-256
+`e4c1732a0beb9dbf59187db109d7b6325f6d7d05f7cb680f6e7e85ab927e5f3e`.
+ELF SHA-256 `c86e4f1920806a7037801cc674a6750d5aa1e08c259cfb3bce2337040f9c67bd`,
+Build ID `0844bb12d6ce7f155678fc6d66e3a3192659e89d`. See [compile evidence](COMPILE-CI.md#five-profile-hosted-full-build-and-post-build-verification).
+The build did not activate any protocol, device, model, diagnostic runtime
+or physical output.
