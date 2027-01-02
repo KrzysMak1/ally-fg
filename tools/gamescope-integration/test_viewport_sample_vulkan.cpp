@@ -1,4 +1,8 @@
+#ifdef ALLYFG_TEST_LOGICAL_PLACEMENT
+#include "viewport_logical_placement_fixture.hpp"
+#else
 #include "viewport_sample_fixture.hpp"
+#endif
 #include <vulkan/vulkan.h>
 #include <cassert>
 #include <cmath>
@@ -10,7 +14,13 @@ using namespace sample_fixture;
 #define OK(x) assert((x)==VK_SUCCESS)
 #define INIT(t,n,s) t n{};n.sType=s
 struct Buffer{VkBuffer buffer{};VkDeviceMemory memory{};void* map=nullptr;};
-int main(int argc,char** argv){assert(argc==3);bool bgra=std::strcmp(argv[2],"bgra")==0;assert(bgra||std::strcmp(argv[2],"rgba")==0);auto f=fixture();const auto& records=f.records;
+int main(int argc,char** argv){assert(argc==3);bool bgra=std::strcmp(argv[2],"bgra")==0;assert(bgra||std::strcmp(argv[2],"rgba")==0);
+#ifdef ALLYFG_TEST_LOGICAL_PLACEMENT
+ auto f=logical_placement_fixture();
+#else
+ auto f=fixture();
+#endif
+ const auto& records=f.records;
  INIT(VkApplicationInfo,app,VK_STRUCTURE_TYPE_APPLICATION_INFO);app.apiVersion=VK_API_VERSION_1_1;
  INIT(VkInstanceCreateInfo,ici,VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);ici.pApplicationInfo=&app;VkInstance instance{};OK(vkCreateInstance(&ici,nullptr,&instance));uint32_t count=0;OK(vkEnumeratePhysicalDevices(instance,&count,nullptr));assert(count>0&&count<=16);std::vector<VkPhysicalDevice> phys(count);OK(vkEnumeratePhysicalDevices(instance,&count,phys.data()));VkPhysicalDevice physical{};for(auto p:phys){VkPhysicalDeviceProperties prop{};vkGetPhysicalDeviceProperties(p,&prop);if(prop.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU){physical=p;break;}}assert(physical);uint32_t qcount=0;vkGetPhysicalDeviceQueueFamilyProperties(physical,&qcount,nullptr);assert(qcount&&qcount<=64);std::vector<VkQueueFamilyProperties> qs(qcount);vkGetPhysicalDeviceQueueFamilyProperties(physical,&qcount,qs.data());uint32_t family=0;while(family<qcount&&!(qs[family].queueFlags&VK_QUEUE_COMPUTE_BIT))++family;assert(family<qcount);
  float priority=1;INIT(VkDeviceQueueCreateInfo,qci,VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);qci.queueFamilyIndex=family;qci.queueCount=1;qci.pQueuePriorities=&priority;INIT(VkDeviceCreateInfo,dci,VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);dci.queueCreateInfoCount=1;dci.pQueueCreateInfos=&qci;VkDevice device{};OK(vkCreateDevice(physical,&dci,nullptr,&device));VkQueue queue{};vkGetDeviceQueue(device,family,0,&queue);VkPhysicalDeviceMemoryProperties mem{};vkGetPhysicalDeviceMemoryProperties(physical,&mem);
