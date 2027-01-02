@@ -280,4 +280,5 @@ int main(int argc,char **argv,char **envp){
     if(strict)assert(unlinkat(dir,"title-x11.sock",0)==0);
     close(dir);assert(rmdir(temp)==0);
     printf("neutral child fixture: %s case=%d outcome=%d, no Xwayland launch\n",argv[1],fault,result);
+    return 0;
 }
