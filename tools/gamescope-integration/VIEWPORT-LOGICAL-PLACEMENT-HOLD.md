@@ -40,3 +40,17 @@ c++ -DALLYFG_TEST_LOGICAL_PLACEMENT -std=c++23 -ffast-math -fno-exceptions \
 Local CPU lavapipe with Khronos validation/synchronization requested: each format 3,536 results, 2,788 nontransparent, max channel error 0.000001118725, exact outside-crop poison equality; no validation diagnostics. Neutral test also rejects missing evidence, wrong raw shape/transform, invalid routes or unsupported scale/precision. No physical target, actual Gamescope stock runtime, model inference, NPU, generated output or frame generation qualified.
 
 **HOLD actual stock rendering:** the proposed placement has no live source lease or command-retirement integration; prior same-buffer viewport commit release ownership issue is unresolved. A real viewport-aware composite must reconcile nested direct planes, DRM, black-border/alpha/color paths and input mapping, not force a global composite or alter the selected commit. Full stock/default behavior remains untouched.
+
+Actual hosted CI at ally-fg `f3fefddbf252164626c715146f39ede6f1327fae`:
+[Linux-tools 53222999738/164817909206](https://github.com/KrzysMak1/ally-fg/actions/runs/53222999738/job/164817909206)
+passed all four software Vulkan baseline/logical-placement runs (RGBA and
+BGRA each, 3,536 results per run). Baseline: 1,872 nontransparent,
+maximum channel error `1.11740121e-6`; logical placement: 2,788,
+maximum `1.11872487e-6`. All outside-crop poison pairs were exact. The
+strict validation-error/synchronization-hazard gate passed (the layer
+logged only its deprecated-settings warning). The same revision's
+[viewport-sample compile job 53222999692/164817909331](https://github.com/KrzysMak1/ally-fg/actions/runs/53222999692/job/164817909331)
+passed both exact duplicate and raw-placement/center/clipping/direct-plane
+source audits and linked 719/719 steps. This qualifies neutral sampling
+and source/build prerequisites only; no stock rendering, live compositor,
+source lease, physical NPU or actual generated presentation.
