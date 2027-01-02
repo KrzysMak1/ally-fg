@@ -444,6 +444,14 @@ jobs:
           print(f'test_observation_provider.py: {result.testsRun} tests (minimum 12), {len(result.skipped)} skipped')
           raise SystemExit(0 if result.wasSuccessful() and result.testsRun >= 12 and not result.skipped else 1)
           PY_PROVIDER
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -c xserver-private/observation_provider.c -o "$work/provider.o"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -c xserver-private/observation_bootstrap.c -o "$work/bootstrap.o"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic xserver-private/test_observation_bootstrap.c -o "$work/axb-test"
+          for case in ok unsealed badsealed wrongfd reopen; do
+            timeout 5s "$work/axb-test" neutral "$case"
+          done
+          timeout 5s "$work/axb-test" strict ok
+          echo 'AXB1 neutral self-exec: 5 cases plus actual pathname case passed, zero skips; no Xserver launch'
 
   npu-abi-tests:
     runs-on: ubuntu-latest
