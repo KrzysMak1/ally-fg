@@ -79,3 +79,14 @@ metadata. The source verifier checks seven exact blobs of the earlier
 Stage9 + metadata + sample profile and actual ordered duplicate/feedback/
 import/held-commit/lifetime source semantics. It does not compile or run
 Gamescope, alter the stock code, sample a frame or activate FG.
+
+Actual hosted verification at ally-fg
+`c2dcd0d26e90992dee940846e03792f2eb2e3e2f`: [Linux source job
+53222051089/164814811007](https://github.com/KrzysMak1/ally-fg/actions/runs/53222051089/job/164814811007)
+compiled and ran the strict neutral classifier successfully. The independent
+[viewport-sample compile job 53222051078/164814811109](https://github.com/KrzysMak1/ally-fg/actions/runs/53222051078/job/164814811109)
+logged the exact sampled-profile duplicate discard/import/feedback/lease/
+held-commit source audit PASS without stock change, then linked 719/719
+steps. These are source/neutral and full-build evidence only: actual stock
+duplicate acceptance, live reader lifetime, compositor execution and
+generated presentation remain HOLD.
