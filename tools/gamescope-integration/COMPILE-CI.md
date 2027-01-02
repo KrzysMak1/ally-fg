@@ -208,8 +208,8 @@ with a fresh Stage9 tree. No experimental profile changes the default build.
   C++ target objects to the compiler database, requires valid object
   dependencies and checks commit.h plus both headers for commit.cpp,
   steamcompmgr.cpp and wlserver.cpp and any additional consumers. This
-  compile-only profile has no source/presentation authority and awaits
-  actual hosted compile evidence.
+  compile-only profile has no source/presentation authority; its actual
+  hosted build evidence is recorded below.
 - `--profile viewport-sample` verifies the metadata-only intermediate tree
   before adding the diagnostic sample patch. Its third generated header
   must be cs_allyfg_viewport_sample.h. No experimental C++ macro is
@@ -233,9 +233,9 @@ compilation it requires ELF objects, current Ninja dependency records and
 the selected overlay headers. The renderer must include precisely the
 expected AllyFG generated headers. Each is regenerated with the same
 compiler and byte-compared, and each shader passes spirv-val. The normal
-linked executable check remains mandatory. The exact-origin leg awaits hosted
-compile evidence; no other unreported build result is implied. The historical results below cover only their listed
-revision and profiles.
+linked executable check remains mandatory. The historical results below
+cover only their listed revision and profiles; no unreported build result
+is implied.
 
 ### Actual hosted full compile matrix, exact revision
 
@@ -303,3 +303,25 @@ no install, compositor run, real capture/lease, display/DRM events, Steam,
 physical XDNA or model inference, and no generated presentation. Ordinary
 Stage9 remains the default and (among these profiles) the only Stage9
 bundle target.
+
+### Additional exact-commit-origin full build
+
+At ally-fg `65ce313040cc674d09bb244272430837bd3acf6a`, [run 53220449162/job 164809545555](https://github.com/KrzysMak1/ally-fg/actions/runs/53220449162/job/164809545555)
+succeeded: actual Arch no-VR **718/718** steps, linked executable SHA-256
+`03658c431dc7887f8fb2d70109b09cc7c3ddf4334f0b863681fea41cf4782ddf`,
+GNU Build ID `0a86ccb7961712e442e310cdc117ab8688d676a1`.
+The log records the real omitted-extra Ninja layout-target refusal fixture
+PASS, 28 exact source images before/after, exact origin layout macro on
+all 40 Gamescope C++ commands and actual post-build Ninja dependencies
+on three consumers. The five selected translation-unit/object checks
+passed; the two regenerated/validated shader-header hashes are unchanged:
+DualPyr `048cda7aa76e7a533337637c1b0fbd026d8358df438b0a693ad6b3ebc327c9e6`,
+RIFE `5f3c05446ea79ac8b24eac6d408aba7061613d9ef633836b99df0f81c6d506ee`.
+All five experimental jobs in that run and the separate [standard Stage9
+job](https://github.com/KrzysMak1/ally-fg/actions/runs/53220449142/job/164809545212)
+reported success; this addition records the newly qualified origin profile
+without replacing the existing historical five-profile evidence.
+The exact-origin layout change is isolated, not combined with early-source-owner
+or another overlay. It remains an observation-only source prerequisite:
+no real commit/source lease, owner handoff, capture, NPU inference,
+compositor execution or generated presentation was established.

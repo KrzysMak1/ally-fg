@@ -11,8 +11,8 @@ builder and stock patch series do not apply this overlay. The independent
 `build-pinned-gamescope.sh --profile exact-commit-origin` compile-only
 experimental profile performs that separate overlay, exact hashes and
 layout-consistent compiler/Ninja dependency checks in a fresh build tree.
-It does not run with the early-source-owner profile. Actual hosted results
-must be recorded separately.
+It does not run with the early-source-owner profile. The separate hosted
+full compile result is recorded below.
 
 ## Ownership sequence on the pinned sources
 
@@ -56,3 +56,14 @@ selected entry fields and AllyFgBase. Small stand-ins replace the rest of
 commit_t, timeline operations, texture, color and Vulkan handles. It tests
 the transient public reference count, revocation, replacement, expiry and
 rebind. This does not compile all of Gamescope or exercise hardware.
+
+The actual hosted full Arch exact-commit-origin profile passed **718/718**
+steps at ally-fg `65ce313040cc674d09bb244272430837bd3acf6a`, [run 53220449162/job 164809545555](https://github.com/KrzysMak1/ally-fg/actions/runs/53220449162/job/164809545555).
+ELF SHA-256 `03658c431dc7887f8fb2d70109b09cc7c3ddf4334f0b863681fea41cf4782ddf`,
+Build ID `0a86ccb7961712e442e310cdc117ab8688d676a1`. The real omitted-extra
+Ninja graph refusal fixture passed, with 28 source images, all 40 Gamescope
+C++ layout-macro commands, and actual Ninja dependencies of three consumers
+verified after build. Both generated shader headers match previous builds.
+See [compile evidence](COMPILE-CI.md#additional-exact-commit-origin-full-build).
+This does not qualify source lease retention, backend handoff, physical
+hardware, model inference, runtime execution or generated presentation.
