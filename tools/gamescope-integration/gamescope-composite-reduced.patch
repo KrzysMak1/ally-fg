@@ -1,0 +1,340 @@
+diff --git a/src/AllyFG/composite_private_gpu_copy.hpp b/src/AllyFG/composite_private_gpu_copy.hpp
+index 9b8945e..4aa1bd2 100644
+--- a/src/AllyFG/composite_private_gpu_copy.hpp
++++ b/src/AllyFG/composite_private_gpu_copy.hpp
+@@ -2,6 +2,10 @@
+ #include "../rendervulkan.hpp"
+ #include "composite_gpu_copy_stamp.hpp"
+ #include "stock_downscale.hpp"
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++#include "composite_reduced_compute.hpp"
++#include <cstdlib>
++#endif
+ #include <array>
+ #include <cstdio>
+ #include <limits>
+@@ -45,7 +49,11 @@ public:
+     CompositePrivateGpuCopy(const CompositePrivateGpuCopy&)=delete;
+     CompositePrivateGpuCopy& operator=(const CompositePrivateGpuCopy&)=delete;
+     std::optional<CompositeGpuCopyTicket> record(CVulkanCmdBuffer& cmd,const gamescope::Rc<CVulkanTexture>& composite,
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++            const CVulkanTexture* exact_base,CompositeGpuCopyStamp stamp,const uint32_t* code=nullptr,size_t bytes=0) noexcept {
++#else
+             const CVulkanTexture* exact_base,CompositeGpuCopyStamp stamp) noexcept {
++#endif
+         if(fault_||closed_||!stamp.valid()||stamp.commit<=last_commit_||stamp.ready_ns<=last_ready_ns_||serial_==std::numeric_limits<uint64_t>::max()||
+            !composite||composite->width()!=stamp.width||composite->height()!=stamp.height||
+            !cmd.AllyPreparedCompositeSource(composite.get(),exact_base))return {};
+@@ -53,11 +61,25 @@ public:
+         // No repeated allocation or resize on the render thread. A change
+         // of output extent disables this bounded diagnostic, not stock output.
+         if(!initialized_||width_!=stamp.width||height_!=stamp.height){closed_=true;return {};}
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++        if(reduced_requested()&&!reduced_attempted_){
++            reduced_attempted_=true;
++            if(!reduced_.init(code,bytes)){closed_=true;return {};}
++        }
++        if(reduced_requested()){revoke_anchor(stamp);if(fault_)return {};}
++#endif
+         for(size_t i=0;i<slots_.size();++i){auto& s=slots_[i];
+             if(s.state!=State::Idle&&s.state!=State::Ready)continue;
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++            if(reduced_requested()&&anchor_&&anchor_->slot==i)continue;
++            if(reduced_requested()&&(!s.image||!reduced_.can_record(i,*s.image))){fault_=true;return {};}
++#endif
+             if(!s.image||s.image->GetRefCount()!=1){fault_=true;return {};}
+             // Every refusal from this check is prior to command modification.
+             if(!cmd.AllyCopyPreparedComposite(composite,s.image,exact_base))return {};
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++            if(reduced_requested())reduced_.record_after_copy(i,cmd,*s.image);
++#endif
+             s.state=State::Recording;s.ticket={i,++serial_};s.stamp=stamp;s.sequence=0;s.discarded=false;
+             last_commit_=stamp.commit;last_ready_ns_=stamp.ready_ns;++recorded_;return s.ticket;
+         }
+@@ -85,6 +107,9 @@ public:
+     // private image handle leaves this owner. Discard is irreversible per ticket.
+     void poll(CompositeGpuCopyStamp current) noexcept {
+         if(fault_)return;
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++        if(reduced_requested()){poll_reduced(current);return;}
++#endif
+         for(auto& s:slots_){
+             if(s.state==State::Idle)continue;
+             if(closed_||!current.valid()||current!=s.stamp)s.discarded=true;
+@@ -98,6 +123,10 @@ public:
+     uint64_t ready()const noexcept{return ready_;}
+     uint64_t discarded()const noexcept{return discarded_;}
+     bool faulted()const noexcept{return fault_;}
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++    uint64_t reduced_pairs()const noexcept{return pairs_;}
++    uint64_t reduced_seeds()const noexcept{return seeds_;}
++#endif
+     bool shutdown() noexcept {
+         closed_=true;
+         if(fault_)return false;
+@@ -107,6 +136,45 @@ public:
+         initialized_=false;return true;
+     }
+ private:
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++    static bool reduced_requested() noexcept {
++        static const bool enabled=[] {const char* p=std::getenv("ALLYFG_COMPOSITE_REDUCED");return p&&p[0]=='1'&&!p[1];}();
++        return enabled;
++    }
++    void revoke_anchor(CompositeGpuCopyStamp current) noexcept {
++        if(!anchor_)return;
++        if(!closed_&&(current==anchor_->stamp||composite_later(anchor_->stamp,current)))return;
++        auto& old=slots_[anchor_->slot];
++        if(old.state!=State::Ready||old.ticket.serial!=anchor_->serial||old.stamp!=anchor_->stamp){fault_=true;return;}
++        old.state=State::Idle;anchor_.reset();
++    }
++    void poll_reduced(CompositeGpuCopyStamp current) noexcept {
++        revoke_anchor(current);if(fault_)return;
++        for(size_t i=0;i<slots_.size();++i){auto& s=slots_[i];
++            if(s.state==State::Idle||(anchor_&&anchor_->slot==i))continue;
++            if(closed_||!current.valid()||current!=s.stamp)s.discarded=true;
++            if(s.state!=State::Completed)continue;
++            if(s.discarded||closed_){s.state=State::Idle;++discarded_;continue;}
++            // Both buffers are permanently mapped, coherent and private.
++            // Only after actual stock reset/refcount check; preserve A slot
++            // until the exact current B completes. No pointer leaves owner.
++            auto digest=composite_reduced_digest(reduced_.retired(i));if(!digest){fault_=true;return;}
++            if(anchor_){
++                auto& a=slots_[anchor_->slot];
++                if(a.state!=State::Ready||a.ticket.serial!=anchor_->serial||a.stamp!=anchor_->stamp||
++                   !composite_later(anchor_->stamp,s.stamp)||a.image->GetRefCount()!=1){fault_=true;return;}
++                auto old=composite_reduced_digest(reduced_.retired(anchor_->slot));
++                if(!old||*old!=anchor_digest_){fault_=true;return;}
++                ++pairs_;last_pair_digest_=*old^std::rotl(*digest,1);a.state=State::Idle;
++            }else ++seeds_;
++            s.state=State::Ready;++ready_;anchor_=CompositeReducedAnchor{i,s.stamp,s.ticket.serial};anchor_digest_=*digest;
++        }
++    }
++    CompositeReducedCompute reduced_;
++    std::optional<CompositeReducedAnchor> anchor_;
++    bool reduced_attempted_=false;
++    uint64_t pairs_=0,seeds_=0,anchor_digest_=0,last_pair_digest_=0;
++#endif
+     CompositePrivateGpuCopy()=default;
+     ~CompositePrivateGpuCopy()=default; // only destroy_after_reset may delete
+     bool initialize(uint32_t w,uint32_t h) noexcept {
+@@ -139,11 +207,19 @@ private:
+ // destructor; only explicit successful stock-reset shutdown may delete.
+ inline CompositePrivateGpuCopy*& composite_gpu_copy_instance(){static CompositePrivateGpuCopy* p=nullptr;return p;}
+ inline std::optional<CompositeGpuCopyTicket> composite_gpu_copy_record(CVulkanCmdBuffer& cmd,const gamescope::Rc<CVulkanTexture>& output,
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++    const CVulkanTexture* exact_base,CompositeGpuCopyStamp stamp,const uint32_t* code=nullptr,size_t bytes=0) noexcept {
++#else
+     const CVulkanTexture* exact_base,CompositeGpuCopyStamp stamp) noexcept {
++#endif
+     static bool allocation_failed=false;
+     if(allocation_failed||!stamp.valid()||!output||!cmd.AllyPreparedCompositeSource(output.get(),exact_base))return {};
+     auto*& p=composite_gpu_copy_instance();if(!p){p=CompositePrivateGpuCopy::create();if(!p){allocation_failed=true;return {};}}
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++    return p->record(cmd,output,exact_base,stamp,code,bytes);
++#else
+     return p->record(cmd,output,exact_base,stamp);
++#endif
+ }
+ inline void composite_gpu_copy_submitted(CompositeGpuCopyTicket t,uint64_t seq) noexcept {
+     if(auto* p=composite_gpu_copy_instance())(void)p->submitted(t,seq);
+diff --git a/src/AllyFG/composite_reduced_compute.hpp b/src/AllyFG/composite_reduced_compute.hpp
+new file mode 100644
+index 0000000..8c05a7c
+--- /dev/null
++++ b/src/AllyFG/composite_reduced_compute.hpp
+@@ -0,0 +1,128 @@
++#pragma once
++// Private image and buffer ownership is held by the surrounding two-slot
++// stock command owner. No external semaphore, worker, submit or export.
++#include "composite_reduced_pair.hpp"
++#include <array>
++#include <bit>
++namespace allyfg::gamescope_integration {
++class CompositeReducedCompute final {
++    struct Slot { VkBuffer buffer{};VkDeviceMemory memory{};void* mapped=nullptr;VkDescriptorSet set{}; };
++    static constexpr VkDeviceSize allocation_cap=2*1024*1024;
++public:
++    CompositeReducedCompute()=default;
++    CompositeReducedCompute(const CompositeReducedCompute&)=delete;
++    CompositeReducedCompute& operator=(const CompositeReducedCompute&)=delete;
++    bool init(const uint32_t* code,size_t bytes) noexcept {
++        if(attempted_)return false;
++        attempted_=true;
++        if(!code||bytes<20||bytes%4||bytes>1024*1024||code[0]!=0x07230203u||std::endian::native!=std::endian::little)return false;
++        auto& vk=g_device.vk;auto dev=g_device.device();
++        if(!dev||!g_device.physDev()||!g_device.queue()||!vk.GetDeviceProcAddr||!vk.GetPhysicalDeviceProperties||
++           !vk.GetPhysicalDeviceFormatProperties||!vk.GetPhysicalDeviceMemoryProperties||!vk.GetPhysicalDeviceQueueFamilyProperties||
++           !vk.CreateSampler||!vk.DestroySampler||!vk.CreateDescriptorSetLayout||!vk.DestroyDescriptorSetLayout||
++           !vk.CreatePipelineLayout||!vk.DestroyPipelineLayout||!vk.CreateShaderModule||!vk.CreateComputePipelines||!vk.DestroyPipeline||
++           !vk.CreateDescriptorPool||!vk.DestroyDescriptorPool||!vk.AllocateDescriptorSets||!vk.UpdateDescriptorSets||
++           !vk.CreateBuffer||!vk.DestroyBuffer||!vk.GetBufferMemoryRequirements||!vk.AllocateMemory||!vk.FreeMemory||
++           !vk.BindBufferMemory||!vk.MapMemory||!vk.UnmapMemory||!vk.CmdBindPipeline||!vk.CmdBindDescriptorSets||
++           !vk.CmdDispatch||!vk.CmdPipelineBarrier)return false;
++        VkPhysicalDeviceProperties props{};vk.GetPhysicalDeviceProperties(g_device.physDev(),&props);const auto& l=props.limits;
++        VkFormatProperties format{};vk.GetPhysicalDeviceFormatProperties(g_device.physDev(),VK_FORMAT_B8G8R8A8_UNORM,&format);
++        if(!(format.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)||l.maxStorageBufferRange<rife_capture_bytes||
++           l.maxComputeWorkGroupCount[0]<rife_capture_groups_x||l.maxComputeWorkGroupCount[1]<rife_capture_groups_y||
++           l.maxComputeWorkGroupCount[2]<1||l.maxComputeWorkGroupSize[0]<rife_capture_local_size||
++           l.maxComputeWorkGroupSize[1]<rife_capture_local_size||l.maxComputeWorkGroupSize[2]<1||
++           l.maxComputeWorkGroupInvocations<rife_capture_local_size*rife_capture_local_size)return false;
++        uint32_t n=0;vk.GetPhysicalDeviceQueueFamilyProperties(g_device.physDev(),&n,nullptr);
++        std::array<VkQueueFamilyProperties,64> q{};if(!n||n>q.size()||g_device.queueFamily()>=n)return false;
++        vk.GetPhysicalDeviceQueueFamilyProperties(g_device.physDev(),&n,q.data());
++        if(n>q.size()||g_device.queueFamily()>=n||!(q[g_device.queueFamily()].queueFlags&VK_QUEUE_COMPUTE_BIT))return false;
++        destroy_shader_=reinterpret_cast<PFN_vkDestroyShaderModule>(vk.GetDeviceProcAddr(dev,"vkDestroyShaderModule"));
++        if(!destroy_shader_)return false;
++        VkSamplerCreateInfo si{};si.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
++        si.magFilter=si.minFilter=VK_FILTER_NEAREST;si.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
++        si.addressModeU=si.addressModeV=si.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++        if(vk.CreateSampler(dev,&si,nullptr,&sampler_)!=VK_SUCCESS||!sampler_)return false;
++        const std::array<VkDescriptorSetLayoutBinding,2> bindings{{
++            {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr},
++            {1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr}}};
++        VkDescriptorSetLayoutCreateInfo dl{};dl.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
++        dl.bindingCount=bindings.size();dl.pBindings=bindings.data();
++        if(vk.CreateDescriptorSetLayout(dev,&dl,nullptr,&layout_)!=VK_SUCCESS||!layout_)return false;
++        VkPipelineLayoutCreateInfo pl{};pl.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;pl.setLayoutCount=1;pl.pSetLayouts=&layout_;
++        if(vk.CreatePipelineLayout(dev,&pl,nullptr,&pipeline_layout_)!=VK_SUCCESS||!pipeline_layout_)return false;
++        VkShaderModuleCreateInfo sm{};sm.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;sm.codeSize=bytes;sm.pCode=code;
++        VkShaderModule shader{};if(vk.CreateShaderModule(dev,&sm,nullptr,&shader)!=VK_SUCCESS||!shader)return false;
++        VkComputePipelineCreateInfo cp{};cp.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;cp.layout=pipeline_layout_;
++        cp.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;cp.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;cp.stage.module=shader;cp.stage.pName="main";
++        const VkResult res=vk.CreateComputePipelines(dev,VK_NULL_HANDLE,1,&cp,nullptr,&pipeline_);
++        destroy_shader_(dev,shader,nullptr);if(res!=VK_SUCCESS||!pipeline_)return false;
++        const std::array<VkDescriptorPoolSize,2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,2},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2}}};
++        VkDescriptorPoolCreateInfo dp{};dp.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
++        dp.maxSets=2;dp.poolSizeCount=sizes.size();dp.pPoolSizes=sizes.data();
++        if(vk.CreateDescriptorPool(dev,&dp,nullptr,&pool_)!=VK_SUCCESS||!pool_)return false;
++        const std::array<VkDescriptorSetLayout,2> layouts{layout_,layout_};
++        std::array<VkDescriptorSet,2> sets{};
++        VkDescriptorSetAllocateInfo da{};da.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
++        da.descriptorPool=pool_;da.descriptorSetCount=sets.size();da.pSetLayouts=layouts.data();
++        if(vk.AllocateDescriptorSets(dev,&da,sets.data())!=VK_SUCCESS)return false;
++        for(size_t i=0;i<slots_.size();++i){auto& s=slots_[i];s.set=sets[i];
++            if(!s.set||!allocate(s))return false;
++            VkDescriptorBufferInfo b{s.buffer,0,rife_capture_bytes};
++            VkWriteDescriptorSet w{};w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=s.set;w.dstBinding=1;
++            w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&b;vk.UpdateDescriptorSets(dev,1,&w,0,nullptr);
++        }
++        ready_=true;return true;
++    }
++    bool can_record(size_t i,const CVulkanTexture& t) const noexcept {
++        return ready_&&i<slots_.size()&&t.AllyPrivateCompositeCopyTarget()&&t.format()==VK_FORMAT_B8G8R8A8_UNORM;
++    }
++    // Called only after copyImage retained this exact private texture in
++    // the same stock command; slot/descriptor and mapped output are retired.
++    void record_after_copy(size_t i,CVulkanCmdBuffer& cmd,CVulkanTexture& image) noexcept {
++        auto& vk=g_device.vk;auto& slot=slots_[i];VkDescriptorImageInfo info{sampler_,image.srgbView(),VK_IMAGE_LAYOUT_GENERAL};
++        VkWriteDescriptorSet w{};w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=slot.set;w.dstBinding=0;
++        w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;w.pImageInfo=&info;
++        vk.UpdateDescriptorSets(g_device.device(),1,&w,0,nullptr);
++        cmd.prepareSrcImage(&image);cmd.insertBarrier(); // actual stock transfer-write -> shader-read
++        vk.CmdBindPipeline(cmd.rawBuffer(),VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_);
++        vk.CmdBindDescriptorSets(cmd.rawBuffer(),VK_PIPELINE_BIND_POINT_COMPUTE,pipeline_layout_,0,1,&slot.set,0,nullptr);
++        vk.CmdDispatch(cmd.rawBuffer(),rife_capture_groups_x,rife_capture_groups_y,1);
++        VkBufferMemoryBarrier b{};b.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
++        b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
++        b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;b.buffer=slot.buffer;b.size=rife_capture_bytes;
++        vk.CmdPipelineBarrier(cmd.rawBuffer(),VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&b,0,nullptr);
++    }
++    std::span<const uint8_t> retired(size_t i)const noexcept{
++        if(!ready_||i>=slots_.size()||!slots_[i].mapped)return {};
++        return {static_cast<const uint8_t*>(slots_[i].mapped),rife_capture_bytes};
++    }
++    ~CompositeReducedCompute(){ // surrounding owner only deletes after exact command reset
++        auto& vk=g_device.vk;auto dev=g_device.device();
++        if(pool_)vk.DestroyDescriptorPool(dev,pool_,nullptr);
++        for(auto& s:slots_){if(s.mapped)vk.UnmapMemory(dev,s.memory);if(s.buffer)vk.DestroyBuffer(dev,s.buffer,nullptr);if(s.memory)vk.FreeMemory(dev,s.memory,nullptr);}
++        if(pipeline_)vk.DestroyPipeline(dev,pipeline_,nullptr);
++        if(pipeline_layout_)vk.DestroyPipelineLayout(dev,pipeline_layout_,nullptr);
++        if(layout_)vk.DestroyDescriptorSetLayout(dev,layout_,nullptr);
++        if(sampler_)vk.DestroySampler(dev,sampler_,nullptr);
++    }
++private:
++    bool allocate(Slot& s) noexcept {
++        auto& vk=g_device.vk;auto dev=g_device.device();
++        VkBufferCreateInfo bi{};bi.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
++        bi.size=rife_capture_bytes;bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
++        if(vk.CreateBuffer(dev,&bi,nullptr,&s.buffer)!=VK_SUCCESS||!s.buffer)return false;
++        VkMemoryRequirements req{};vk.GetBufferMemoryRequirements(dev,s.buffer,&req);
++        if(req.size<rife_capture_bytes||req.size>allocation_cap||!req.alignment)return false;
++        VkPhysicalDeviceMemoryProperties mem{};vk.GetPhysicalDeviceMemoryProperties(g_device.physDev(),&mem);
++        constexpr auto desired=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++        uint32_t n=0;for(;n<mem.memoryTypeCount&&n<32;++n)if((req.memoryTypeBits&(1u<<n))&&(mem.memoryTypes[n].propertyFlags&desired)==desired)break;
++        if(n>=mem.memoryTypeCount||n>=32)return false;
++        VkMemoryAllocateInfo ma{};ma.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;ma.allocationSize=req.size;ma.memoryTypeIndex=n;
++        if(vk.AllocateMemory(dev,&ma,nullptr,&s.memory)!=VK_SUCCESS||!s.memory)return false;
++        return vk.BindBufferMemory(dev,s.buffer,s.memory,0)==VK_SUCCESS&&vk.MapMemory(dev,s.memory,0,VK_WHOLE_SIZE,0,&s.mapped)==VK_SUCCESS&&s.mapped;
++    }
++    bool attempted_=false,ready_=false;
++    std::array<Slot,2> slots_{};VkSampler sampler_{};VkDescriptorSetLayout layout_{};VkPipelineLayout pipeline_layout_{};
++    VkPipeline pipeline_{};VkDescriptorPool pool_{};PFN_vkDestroyShaderModule destroy_shader_{};
++};
++}
+diff --git a/src/AllyFG/composite_reduced_pair.hpp b/src/AllyFG/composite_reduced_pair.hpp
+new file mode 100644
+index 0000000..d0f4c5d
+--- /dev/null
++++ b/src/AllyFG/composite_reduced_pair.hpp
+@@ -0,0 +1,33 @@
++#pragma once
++#include "composite_gpu_copy_stamp.hpp"
++#include "rife_capture_profile.hpp"
++#include <cstddef>
++#include <cstring>
++#include <optional>
++#include <span>
++namespace allyfg::gamescope_integration {
++// Display-domain diagnostic, not native app pixels, AR/RS01 identity or PTS.
++inline bool composite_same_domain(CompositeGpuCopyStamp a,CompositeGpuCopyStamp b) noexcept {
++    return a.valid()&&b.valid()&&a.app==b.app&&a.window==b.window&&a.focus==b.focus&&
++        a.connector_id==b.connector_id&&a.width==b.width&&a.height==b.height&&a.refresh==b.refresh;
++}
++// Diagnostic temporal gap only, not a real display deadline or model PTS.
++inline constexpr uint64_t composite_reduced_max_gap_ns=100000000;
++inline bool composite_later(CompositeGpuCopyStamp a,CompositeGpuCopyStamp b) noexcept {
++    return composite_same_domain(a,b)&&b.commit>a.commit&&b.ready_ns>a.ready_ns&&
++        b.ready_ns-a.ready_ns<=composite_reduced_max_gap_ns;
++}
++// No pointers retained. Anchor identifies a private slot whose immutable
++// coherent tensor must remain owned until B is retired and checked.
++struct CompositeReducedAnchor { size_t slot=0;CompositeGpuCopyStamp stamp{};uint64_t serial=0; };
++inline std::optional<uint64_t> composite_reduced_digest(std::span<const uint8_t> bytes) noexcept {
++    if(bytes.size()!=rife_capture_bytes)return {};
++    uint64_t digest=14695981039346656037ull;
++    for(size_t i=0;i<bytes.size();i+=4){
++        uint32_t bits=0;std::memcpy(&bits,bytes.data()+i,4);
++        if(!rife_capture_word_valid(bits))return {};
++        for(size_t j=0;j<4;++j)digest=(digest^bytes[i+j])*1099511628211ull;
++    }
++    return digest;
++}
++}
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index ad42a72..7de67f1 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -3989,6 +3989,10 @@ void vulkan_composite_gpu_copy_shutdown()
+ 	if(!p)return;
+ 	std::fprintf(stderr,"AllyFG composite GPU copy (private diagnostic only): recorded=%llu ready=%llu discarded=%llu\n",
+ 		(unsigned long long)p->recorded(),(unsigned long long)p->ready(),(unsigned long long)p->discarded());
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++    std::fprintf(stderr,"AllyFG private composite RGB diagnostic: seeds=%llu pairs=%llu (not model input authority)\n",
++        (unsigned long long)p->reduced_seeds(),(unsigned long long)p->reduced_pairs());
++#endif
+ 	if(!allyfg::gamescope_integration::CompositePrivateGpuCopy::destroy_after_reset(p))
+ 		std::fprintf(stderr,"AllyFG composite GPU copy HOLD: unresolved stock command ownership; retaining bounded images\n");
+ }
+@@ -4889,7 +4893,11 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 			   layer.tex->width()==stamp.width&&layer.tex->height()==stamp.height&&
+ 			   raw_sdr_admitted(layer.tex->format(),layer.colorspace==GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR,tag.color)&&
+ 			   composite_gpu_copy_identity_viewport(tag.viewport,stamp.width,stamp.height))
++#ifdef ALLYFG_EXPERIMENTAL_COMPOSITE_REDUCED
++                allyCompositeCopy=composite_gpu_copy_record(*cmdBuffer,compositeImage,tag.texture,stamp,cs_allyfg_rife_input,sizeof(cs_allyfg_rife_input));
++#else
+ 				allyCompositeCopy=composite_gpu_copy_record(*cmdBuffer,compositeImage,tag.texture,stamp);
++#endif
+ 		}
+ #endif
+ 	}
