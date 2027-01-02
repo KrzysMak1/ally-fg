@@ -85,6 +85,17 @@ ALLYFG_REQUIRE_PATHNAME_TESTS=1 WLR_SOURCE_DIR=/path/to/pinned-wlroots \
   python3 -B -m unittest -v test_neutral_spawn test_plan
 ```
 
+Actual hosted Linux `steam-qam` at ally-fg
+`425d2fc94f561d3fdd55306afb5c2cc05705452a` passed all **19/19** strict
+fixtures (plan 11/11, neutral child 8/8, zero skips) in
+[run 53221784703/job 164813922766](https://github.com/KrzysMak1/ally-fg/actions/runs/53221784703/job/164813922766).
+The runner exercised the actual private pathname plan and fixed neutral
+self-exec child, exact descriptor/receipt checks, failed-exec refusal,
+ignored-SIGCHLD timeout retirement and ordinary pidfd timeout/reap. This
+is neutral child lifecycle evidence only; no Xwayland executable was
+run, no real authorization or private game/client session was verified,
+and production remains HOLD.
+
 The restricted development cloud denies fresh pathname AF_UNIX creation
 with EPERM; the pathname case explicitly skips there, while actual
 formatter-only neutral exec, stale descriptor/argv/env refusal, failed
