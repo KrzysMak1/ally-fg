@@ -164,7 +164,9 @@ def environment(roots,lists):
                 ORT_LOAD_CONFIG_FROM_MODEL="0")
 
 
-def run_bounded(argv,env,seconds=30):
+def run_bounded(argv,env,seconds=30,*,max_output=MAX_OUTPUT,reject_stderr=False):
+    if type(max_output) is not int or not 1<=max_output<=16<<20 or type(reject_stderr) is not bool:
+        raise ValueError("Invalid bounded probe output policy")
     # Trusted local executable only; no shell, model path or external pixels.
     child=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE,env=env,cwd="/",start_new_session=True)
@@ -183,7 +185,7 @@ def run_bounded(argv,env,seconds=30):
                     block=os.read(key.fileobj.fileno(),8192)
                     if block:
                         streams[key.fileobj].extend(block)
-                        if len(streams[key.fileobj])>MAX_OUTPUT:
+                        if len(streams[key.fileobj])>max_output:
                             raise ValueError("probe output exceeds bound")
                     else:
                         selector.unregister(key.fileobj)
@@ -196,6 +198,8 @@ def run_bounded(argv,env,seconds=30):
             raise TimeoutError("probe exit deadline")
         if state.si_code!=os.CLD_EXITED or state.si_status!=0:
             raise ValueError("trusted probe refused")
+        if reject_stderr and streams[child.stderr]:
+            raise ValueError("Unexpected probe diagnostics")
         return bytes(streams[child.stdout])
     finally:
         # Keep the original leader unreaped while signaling its own session

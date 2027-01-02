@@ -60,6 +60,11 @@ recommend unlimited limits.
   compatibility. Do not chmod arbitrary device nodes or run inference as
   root to work around an access issue.
 
+For the reported older Arch XRT/plugin pair with a missing C++ symbol,
+use the [targeted static XRT ABI precheck](XRT-SYMBOL.md) on the exact selected
+files. It does not infer a failure on the newer package rebuild or replace
+actual SDK/device qualification.
+
 After installing/verifying the matching native XRT stack, in a normal user
 shell and only from a trusted vendor/local XRT installation, run:
 
