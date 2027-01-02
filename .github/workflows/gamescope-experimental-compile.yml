@@ -18,6 +18,11 @@ on:
       - 'tools/gamescope-integration/release_binding_observation.hpp'
       - 'tools/gamescope-integration/release_binding_fixture.inc'
       - 'tools/gamescope-integration/verify_release_binding_observation.py'
+      - 'tools/gamescope-integration/gamescope-composite-gpu-copy.patch'
+      - 'tools/gamescope-integration/composite_gpu_copy_stamp.hpp'
+      - 'tools/gamescope-integration/composite_private_gpu_copy.hpp'
+      - 'tools/gamescope-integration/composite_gpu_copy_fixture.inc'
+      - 'tools/gamescope-integration/verify_composite_gpu_copy_source.py'
       - 'tools/gamescope-integration/gamescope-viewport-sample.patch'
       - 'tools/gamescope-integration/gamescope-viewport-logical-placement.patch'
       - 'tools/gamescope-integration/viewport_logical_placement.hpp'
@@ -55,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [viewport-metadata-only, drm-passive-macro-only, early-source-owner, viewport-sample, exact-commit-origin, viewport-logical-overlay, backend-release-observation]
+        profile: [viewport-metadata-only, drm-passive-macro-only, early-source-owner, viewport-sample, exact-commit-origin, viewport-logical-overlay, backend-release-observation, composite-gpu-copy]
     defaults:
       run:
         shell: bash

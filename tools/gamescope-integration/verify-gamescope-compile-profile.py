@@ -38,9 +38,9 @@ commands = json.loads((build / "compile_commands.json").read_text())
 require(isinstance(commands, list), "invalid compiler database")
 units = ["steamcompmgr.cpp", "commit.cpp", "wlserver.cpp", "rendervulkan.cpp",
          "Backends/DRMBackend.cpp"]
-layout_profile = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation")
+layout_profile = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy")
 layout_label = "exact commit" if profile == "exact-commit-origin" else profile
-if profile in ("viewport-logical-overlay", "backend-release-observation"):
+if profile in ("viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy"):
     units.append("Backends/WaylandBackend.cpp")
 if profile == "backend-release-observation":
     units.append("backend.cpp")
@@ -49,7 +49,8 @@ switches = {"ALLYFG_EXPERIMENTAL_DRM_PASSIVE_CONTEXT": ("drm-passive-macro-only"
             "ALLYFG_INSPECT_EARLY_SOURCE": ("early-source-owner",),
             "ALLYFG_EXACT_COMMIT_ORIGIN": ("exact-commit-origin", "backend-release-observation"),
             "ALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT": ("viewport-logical-overlay",),
-            "ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION": ("backend-release-observation",)}
+            "ALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION": ("backend-release-observation",),
+            "ALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY": ("composite-gpu-copy",)}
 objects = {}
 all_cpp = {}
 for entry in commands:
@@ -135,6 +136,9 @@ if layout_profile:
         layouts.append((source / "src/rendervulkan.hpp",
                         {source / "src/AllyFG/viewport_logical_placement.hpp",
                          source / "src/AllyFG/viewport_logical_tile.hpp"}, set(wanted)))
+    if profile == "composite-gpu-copy":
+        layouts.append((source / "src/rendervulkan.hpp",
+                        {source / "src/AllyFG/composite_gpu_copy_stamp.hpp"}, set(wanted)))
     if profile == "backend-release-observation":
         # CBaseBackendFb vtable/member layout AND exact commit origin layout
         # change. Verify every transitive consumer of each independently.
@@ -157,12 +161,17 @@ if layout_profile:
         else:
             print(f"Verified {layout_label} layout Ninja dependencies on {len(consumers)} consumers")
 
+if profile == "composite-gpu-copy":
+    for unit in ("steamcompmgr.cpp", "rendervulkan.cpp"):
+        require(source / "src/AllyFG/composite_private_gpu_copy.hpp" in deps[unit],
+                f"missing actual composite copy owner dependency {unit}")
+
 for name in images[profile]:
     if name.endswith(".hpp") and name.startswith("src/AllyFG/"):
         require(any(source / name in files for files in deps.values()), f"unused header {name}")
 
 shaders = {"cs_allyfg_diagnostic_downscale", "cs_allyfg_rife_input"}
-if profile in ("viewport-sample", "viewport-logical-overlay"):
+if profile in ("viewport-sample", "viewport-logical-overlay", "composite-gpu-copy"):
     shaders.add("cs_allyfg_viewport_sample")
 headers = list(build.rglob("cs_allyfg_*.h"))
 require(sorted(p.stem for p in headers) == sorted(shaders), "unexpected generated shader set")

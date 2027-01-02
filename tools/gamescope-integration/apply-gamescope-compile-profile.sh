@@ -2,7 +2,8 @@
 # Source-only experimental profile overlay, AFTER exact Stage0-9.
 set -euo pipefail
 [[ $# == 2 || ( $# == 3 && ( ( $1 == viewport-logical-overlay && $3 == --verify-logical-fragments ) ||
-    ( $1 == backend-release-observation && $3 == --verify-release-fragments ) ) ) ]] || {
+    ( $1 == backend-release-observation && $3 == --verify-release-fragments ) ||
+    ( $1 == composite-gpu-copy && $3 == --verify-composite-copy-fragments ) ) ) ]] || {
     echo 'HOLD: profile and Stage9 source tree required' >&2; exit 2;
 }
 profile=$1
@@ -32,6 +33,11 @@ case "$profile" in
         patch=gamescope-release-binding-observation.patch
         digest=488cae88dcb6724c9c0fd26a339e4d857042223fb31a9dda4fac2f7320de833f
         headers=(release_binding_observation.hpp)
+        ;;
+    composite-gpu-copy)
+        patch=gamescope-composite-gpu-copy.patch
+        digest=313845e6bc2e965d934b11b2ffee8964a178405269f4b35cbf13af0040c773e2
+        headers=(composite_gpu_copy_stamp.hpp composite_private_gpu_copy.hpp)
         ;;
     viewport-logical-overlay)
         patch=gamescope-viewport-logical-placement.patch
@@ -67,6 +73,12 @@ elif [[ $profile == viewport-logical-overlay ]]; then
         python3 -B "$integration/verify_viewport_duplicate_source.py" "$source_tree"
         python3 -B "$integration/verify_viewport_logical_placement_source.py" "$source_tree"
         python3 -B "$integration/verify_viewport_logical_overlay.py" "$source_tree"
+    fi
+elif [[ $profile == composite-gpu-copy ]]; then
+    bash "$integration/apply-gamescope-compile-profile.sh" viewport-sample "$source_tree"
+    verify_images viewport-sample
+    if [[ $# == 3 ]]; then
+        python3 -B "$integration/verify_composite_gpu_copy_source.py" "$source_tree" "$source_tree"
     fi
 elif [[ $profile == backend-release-observation ]]; then
     # Only the independent exact-origin profile can precede this observer.

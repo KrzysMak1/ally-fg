@@ -25,11 +25,13 @@ def exercise_profile(source, profile, extra, require_ninja=False):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, root / name)
         apply = ["bash", APPLY, profile, root]
-        layout = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation")
+        layout = profile in ("exact-commit-origin", "viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy")
         if profile == "viewport-logical-overlay":
             # The final patch cannot apply directly to Stage9; it must stack
             # on the independently verified metadata + sample images.
             check(["git", "-C", root, "apply", "--check", HERE / "gamescope-viewport-logical-placement.patch"], False)
+        if profile == "composite-gpu-copy":
+            check(["git", "-C", root, "apply", "--check", HERE / "gamescope-composite-gpu-copy.patch"], False)
         if profile == "backend-release-observation":
             check(["git", "-C", root, "apply", "--check", HERE / "gamescope-release-binding-observation.patch"], False)
         steam = root / "src/steamcompmgr.cpp"
@@ -44,7 +46,7 @@ def exercise_profile(source, profile, extra, require_ninja=False):
         commands = []
         units = ["steamcompmgr.cpp", "wlserver.cpp", "commit.cpp", "rendervulkan.cpp",
                  "Backends/DRMBackend.cpp"]
-        if profile in ("viewport-logical-overlay", "backend-release-observation"):
+        if profile in ("viewport-logical-overlay", "backend-release-observation", "composite-gpu-copy"):
             units.append("Backends/WaylandBackend.cpp")
         if profile == "backend-release-observation":
             units.append("backend.cpp")
@@ -76,7 +78,8 @@ def exercise_profile(source, profile, extra, require_ninja=False):
                     "-DALLYFG_EXACT_COMMIT_ORIGIN=0", "-UALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT",
                     "-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT=0",
                     "-UALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION", "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION=0",
-                    "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION", "@args"]:
+                    "-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION", "-UALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY",
+                    "-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY=0", "-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY", "@args"]:
             commands[0]["arguments"].append(bad)
             database.write_text(json.dumps(commands))
             check(verify, False)
@@ -138,6 +141,18 @@ def exercise_profile(source, profile, extra, require_ninja=False):
             check(verify, False, "unexpected overlay")
             release_header.unlink()
             check(verify, True)
+        copy_header = root / "src/AllyFG/composite_gpu_copy_stamp.hpp"
+        if profile == "composite-gpu-copy":
+            raw = copy_header.read_bytes()
+            copy_header.write_bytes(raw + b"\n")
+            check(verify, False, "composite-gpu-copy image mismatch")
+            copy_header.write_bytes(raw)
+            check(verify, True)
+        elif profile == "viewport-sample":
+            copy_header.write_bytes(b"not an ordinary sample overlay")
+            check(verify, False, "unexpected overlay")
+            copy_header.unlink()
+            check(verify, True)
         steam.write_bytes(original)
         if profile == "drm-passive-macro-only":
             (root / "src/Backends/DRMBackend.cpp").write_text("")
@@ -149,6 +164,7 @@ if __name__ == "__main__":
     profiles = [
         ("viewport-metadata-only", []),
         ("viewport-sample", []),
+        ("composite-gpu-copy", ["-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY"]),
         ("viewport-logical-overlay", ["-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT"]),
         ("early-source-owner", ["-DALLYFG_INSPECT_EARLY_SOURCE"]),
         ("exact-commit-origin", ["-DALLYFG_EXACT_COMMIT_ORIGIN"]),

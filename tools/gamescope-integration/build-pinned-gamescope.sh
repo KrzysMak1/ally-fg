@@ -9,7 +9,7 @@ if (( $# != 0 )); then
     profile=$2
 fi
 case "$profile" in
-    stage9|exact-commit-origin|backend-release-observation|early-source-owner|viewport-sample|viewport-logical-overlay|viewport-metadata-only|drm-passive-macro-only) ;;
+    stage9|composite-gpu-copy|exact-commit-origin|backend-release-observation|early-source-owner|viewport-sample|viewport-logical-overlay|viewport-metadata-only|drm-passive-macro-only) ;;
     *) echo 'HOLD: unsupported Gamescope compile profile' >&2; exit 2 ;;
 esac
 profile_meson_args=()
@@ -18,6 +18,8 @@ if [[ $profile == exact-commit-origin ]]; then
 elif [[ $profile == backend-release-observation ]]; then
     # Both layout macros must be uniform on every Gamescope C++ target.
     profile_meson_args+=("-Dcpp_args=['-DALLYFG_EXACT_COMMIT_ORIGIN','-DALLYFG_EXPERIMENTAL_BACKEND_RELEASE_OBSERVATION']")
+elif [[ $profile == composite-gpu-copy ]]; then
+    profile_meson_args+=('-Dcpp_args=-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY')
 elif [[ $profile == viewport-logical-overlay ]]; then
     profile_meson_args+=('-Dcpp_args=-DALLYFG_EXPERIMENTAL_VIEWPORT_LOGICAL_PLACEMENT')
 elif [[ $profile == early-source-owner ]]; then
@@ -157,6 +159,8 @@ if [[ $profile != stage9 ]]; then
         # Run the existing strict source-fragment fixture on the already-applied
         # sampled preimage, before the final logical alternative. No second checkout.
         bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-logical-fragments
+    elif [[ $profile == composite-gpu-copy ]]; then
+        bash "$integration/apply-gamescope-compile-profile.sh" "$profile" "$source_tree" --verify-composite-copy-fragments
     elif [[ $profile == backend-release-observation ]]; then
         # Strict exact pinned lifetime fixture on the existing exact-origin
         # preimage, before the final overlay; no second checkout or device.

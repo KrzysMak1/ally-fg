@@ -385,3 +385,20 @@ so the precise original failure cause is not independently established.
 Hosted neutral tile evidence is now PASS, not stock runtime qualification.
 No runtime source/command lease, stock display behavior, actual generated
 present or physical NPU is qualified.
+
+### Independent composite-gpu-copy candidate
+
+An eighth experimental job checks the exact Stage9 → viewport metadata →
+viewport sample → composite GPU-copy overlay. It passes
+`-DALLYFG_EXPERIMENTAL_COMPOSITE_GPU_COPY` to every Gamescope C++ target,
+verifies the entire Ninja target set and transitive rendervulkan.hpp layout
+dependencies, requires the actual copy owner header in both steamcompmgr.cpp
+and rendervulkan.cpp, and checks all three existing generated shader headers.
+The strict exact-source/mock copy/barrier/cap fixture runs on the sampled
+preimage before applying the final overlay. Source checks detect missing,
+additional or altered profile images, and wrong or omitted layout macros.
+Other profiles (including ordinary Stage9) do not select the new macro.
+See [COMPOSITE-GPU-COPY-HOLD.md](COMPOSITE-GPU-COPY-HOLD.md) for the narrow
+display-domain source seam. Hosted full compile/link and runtime remain HOLD
+until independently observed; local source and synthetic argv/graph fixtures
+do not qualify either.
