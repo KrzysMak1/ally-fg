@@ -1,0 +1,304 @@
+--- a/os/connection.c
++++ b/os/connection.c
+@@ -102,6 +102,13 @@
+ #include "opaque.h"
+ #include "dixstruct.h"
+ #include "xace.h"
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++#ifdef ALLY_XSERVER_PRIVATE_ACCEPT_INSPECTION_ONLY
++#error "Refusal-only and post-auth observation profiles must be distinct"
++#endif
++#include "resource.h"
++#include "ally_post_auth_policy.h"
++#endif
+ 
+ #ifdef HAVE_GETPEERUCRED
+ #include <ucred.h>
+@@ -609,8 +616,50 @@
+     }
+ }
+ 
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++bool
++ally_post_auth_owner_init(int listener_fd, uint64_t dev, uint64_t ino, uint64_t epoch)
++{
++    return ally_post_auth_init(listener_fd, dev, ino, epoch);
++}
++bool
++ally_post_auth_owner_take(struct ally_post_auth_record *out)
++{
++    return ally_post_auth_take(out);
++}
++void
++ally_post_auth_owner_revoke(void)
++{
++    ally_post_auth_revoke();
++}
++void
++ally_post_auth_client_setup(ClientPtr client)
++{
++    if (!client || !client->osPrivate)
++        return;
++    OsCommPtr oc = (OsCommPtr) client->osPrivate;
++    bool stock_gate = client->index > 0 && client->index < currentMaxClients &&
++        clients[client->index] == client && client->clientState == ClientStateRunning &&
++        !client->clientGone && client->noClientException == Success && client->local &&
++        client->sequence == 0 && client->clientAsMask &&
++        CLIENT_BITS(client->clientAsMask) == client->clientAsMask &&
++        CLIENT_ID(client->clientAsMask) == client->index && oc->conn_time == 0 &&
++        oc->trans_conn && !(oc->trans_conn->flags & TRANS_NOXAUTH) &&
++        oc->auth_id != (XID)0 && oc->auth_id != (XID)~0L &&
++        _XSERVTransGetConnectionNumber(oc->trans_conn) == oc->fd;
++    /* Observation gate only: host fallback and NOXAUTH retain their exact
++     * stock outcomes, and no diagnostic can reject or admit a client. */
++    ally_post_auth_sample(&oc->ally_post_auth_stamp, oc->fd,
++                          (uint32_t)client->index, (uint32_t)client->clientAsMask, stock_gate);
++}
++#endif
+ static ClientPtr
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++AllocNewConnection(XtransConnInfo trans_conn, int fd, CARD32 conn_time,
++                   const struct ally_post_auth_stamp *ally_stamp)
++#else
+ AllocNewConnection(XtransConnInfo trans_conn, int fd, CARD32 conn_time)
++#endif
+ {
+     OsCommPtr oc;
+     ClientPtr client;
+@@ -625,6 +674,9 @@
+     oc->auth_id = None;
+     oc->conn_time = conn_time;
+     oc->flags = 0;
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    oc->ally_post_auth_stamp = ally_stamp ? *ally_stamp : (struct ally_post_auth_stamp){0};
++#endif
+     if (!(client = NextAvailableClient((void *) oc))) {
+         free(oc);
+         return NullClient;
+@@ -683,13 +735,21 @@
+         return;
+ 
+     newconn = _XSERVTransGetConnectionNumber(new_trans_conn);
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    struct ally_post_auth_stamp ally_stamp;
++    ally_post_auth_capture(curconn, newconn, &ally_stamp);
++#endif
+ 
+     _XSERVTransSetOption(new_trans_conn, TRANS_NONBLOCKING, 1);
+ 
+     if (trans_conn->flags & TRANS_NOXAUTH)
+         new_trans_conn->flags = new_trans_conn->flags | TRANS_NOXAUTH;
+ 
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    if (!AllocNewConnection(new_trans_conn, newconn, connect_time, &ally_stamp)) {
++#else
+     if (!AllocNewConnection(new_trans_conn, newconn, connect_time)) {
++#endif
+         ErrorConnMax(new_trans_conn);
+     }
+     return;
+@@ -754,6 +814,9 @@
+ void
+ CloseDownFileDescriptor(OsCommPtr oc)
+ {
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    ally_post_auth_close_stamp(&oc->ally_post_auth_stamp);
++#endif
+     if (oc->trans_conn) {
+         int connection = oc->fd;
+ #ifdef XDMCP
+@@ -1070,7 +1133,11 @@
+ 
+     connect_time = GetTimeInMillis();
+ 
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    if (!AllocNewConnection(ciptr, fd, connect_time, NULL)) {
++#else
+     if (!AllocNewConnection(ciptr, fd, connect_time)) {
++#endif
+         ErrorConnMax(ciptr);
+         return FALSE;
+     }
+--- a/os/osdep.h
++++ b/os/osdep.h
+@@ -118,6 +118,9 @@
+ typedef int (*OsFlushFunc) (ClientPtr who, struct _osComm * oc, char *extraBuf,
+                             int extraCount);
+ 
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++#include "ally_post_auth_observation.h"
++#endif
+ typedef struct _osComm {
+     int fd;
+     ConnectionInputPtr input;
+@@ -126,6 +129,9 @@
+     CARD32 conn_time;           /* timestamp if not established, else 0  */
+     struct _XtransConnInfo *trans_conn; /* transport connection object */
+     int flags;
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    struct ally_post_auth_stamp ally_post_auth_stamp;
++#endif
+ } OsCommRec, *OsCommPtr;
+ 
+ #define OS_COMM_GRAB_IMPERVIOUS 1
+--- a/include/os.h
++++ b/include/os.h
+@@ -130,6 +130,10 @@
+                                               unsigned int /*string_n */ ,
+                                               char * /*auth_string */ );
+ 
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++#include "ally_post_auth_observation.h"
++extern void ally_post_auth_client_setup(ClientPtr client);
++#endif
+ typedef void (*NotifyFdProcPtr)(int fd, int ready, void *data);
+ 
+ #define X_NOTIFY_NONE   0x0
+--- a/dix/dispatch.c
++++ b/dix/dispatch.c
+@@ -3763,6 +3763,11 @@
+ 		      lConnectionInfo);
+     }
+     client->clientState = ClientStateRunning;
++#ifdef ALLY_XSERVER_POST_AUTH_OBSERVATION_ONLY
++    /* Stock success branch has queued Setup and established resources.
++     * Local diagnostic cannot change the auth result or control dispatch. */
++    ally_post_auth_client_setup(client);
++#endif
+     if (ClientStateCallback) {
+         NewClientInfoRec clientinfo;
+ 
+--- /dev/null
++++ b/include/ally_post_auth_observation.h
+@@ -0,0 +1,24 @@
++/* Optional local metadata only; not a client, source or authentication grant. */
++#ifndef ALLY_POST_AUTH_OBSERVATION_H
++#define ALLY_POST_AUTH_OBSERVATION_H
++#include <stdbool.h>
++#include <stdint.h>
++struct ally_post_auth_stamp {
++    bool eligible;
++    int listener_fd, accepted_fd;
++    uint64_t listener_dev, listener_ino, accepted_dev, accepted_ino;
++    uint64_t listener_epoch, serial;
++    uint32_t peer_pid, peer_uid, peer_gid;
++};
++struct ally_post_auth_record {
++    uint64_t listener_epoch, serial, accepted_dev, accepted_ino;
++    uint64_t peer_task_dev, peer_task_ino;
++    uint32_t client_index, resource_base, peer_pid, peer_uid, peer_gid;
++};
++/* Trusted explicit same-process/thread startup only, after independently
++ * owned private listener reopen. No startup or external provider here.
++ * No FD is transferred and a record is a historical point observation. */
++bool ally_post_auth_owner_init(int listener_fd, uint64_t dev, uint64_t ino, uint64_t epoch);
++bool ally_post_auth_owner_take(struct ally_post_auth_record *out);
++void ally_post_auth_owner_revoke(void);
++#endif
+--- /dev/null
++++ b/os/ally_post_auth_policy.h
+@@ -0,0 +1,104 @@
++/* Standalone Linux x86-64 metadata policy, used only by the optional OS TU.
++ * No external callbacks, allocations, sends, or accepted-socket duplicates. */
++#ifndef ALLY_POST_AUTH_POLICY_H
++#define ALLY_POST_AUTH_POLICY_H
++#include <stdatomic.h>
++#include "ally_post_auth_observation.h"
++#include "ally_private_accept.h"
++struct ally_post_auth_state {
++    pid_t pid;
++    bool active, pending;
++    struct ally_listener_stamp listener;
++    int listener_flags;
++    uint64_t serial;
++    struct ally_post_auth_record record;
++};
++static atomic_bool ally_post_auth_claimed=ATOMIC_VAR_INIT(false);
++static _Thread_local struct ally_post_auth_state ally_post_auth;
++static inline bool ally_post_auth_normal(void) {
++    return getuid()!=0&&getuid()==geteuid()&&getgid()==getegid();
++}
++static inline bool ally_post_auth_listener_shape(int fd) {
++    struct sockaddr_un a={0};socklen_t n=sizeof(a);
++    if(!ally_stream(fd,true)||getsockname(fd,(struct sockaddr*)&a,&n)||a.sun_family!=AF_UNIX||
++       n<=offsetof(struct sockaddr_un,sun_path)+1||n>sizeof(a)||a.sun_path[0]!='/')return false;
++    size_t size=n - offsetof(struct sockaddr_un,sun_path);
++    return a.sun_path[size-1]=='\0'&&strlen(a.sun_path)==size-1;
++}
++static inline bool ally_post_auth_current(void) {
++    struct ally_post_auth_state *s=&ally_post_auth;
++    if(!s->active||s->pid!=getpid())return false;
++    bool exact=ally_post_auth_normal()&&
++        ally_current(s->listener.fd,s->listener.identity,true)&&ally_post_auth_listener_shape(s->listener.fd)&&
++        fcntl(s->listener.fd,F_GETFD)==FD_CLOEXEC&&s->listener_flags>=0&&
++        (s->listener_flags&O_NONBLOCK)&&fcntl(s->listener.fd,F_GETFL)==s->listener_flags;
++    /* Once an owner mismatch has been observed, never revive an old
++     * mailbox or listener epoch even if the numeric slot/flags return. */
++    if(!exact){s->active=false;s->pending=false;s->record=(struct ally_post_auth_record){0};}
++    return exact;
++}
++static inline bool ally_post_auth_init(int fd,uint64_t dev,uint64_t ino,uint64_t epoch) {
++    if(atomic_exchange(&ally_post_auth_claimed,true))return false;
++    struct ally_post_auth_state *s=&ally_post_auth;
++    s->pid=getpid();s->listener=(struct ally_listener_stamp){fd,{dev,ino},epoch};
++    s->listener_flags=fcntl(fd,F_GETFL);s->active=epoch&&ino;
++    if(!ally_post_auth_current()){s->active=false;return false;}
++    return true;
++}
++static inline void ally_post_auth_capture(int listener,int accepted,struct ally_post_auth_stamp *out) {
++    *out=(struct ally_post_auth_stamp){0};
++    struct ally_post_auth_state *s=&ally_post_auth;
++    struct ally_fd_identity id;struct ally_ucred peer;
++    if(!ally_post_auth_current()||listener!=s->listener.fd||s->serial==UINT64_MAX||
++       !ally_identity(accepted,&id,true)||ally_same(id,s->listener.identity)||
++       !ally_path_match(listener,accepted)||
++       !ally_option(accepted,SO_PEERCRED,&peer,sizeof(peer))||peer.pid<=0||
++       peer.uid!=getuid()||peer.gid!=getgid())return;
++    *out=(struct ally_post_auth_stamp){true,listener,accepted,s->listener.identity.dev,s->listener.identity.ino,
++        id.dev,id.ino,s->listener.owner_epoch,++s->serial,(uint32_t)peer.pid,peer.uid,peer.gid};
++}
++static inline bool ally_post_auth_stamp_current(const struct ally_post_auth_stamp *stamp,int accepted) {
++    struct ally_post_auth_state *s=&ally_post_auth;
++    return stamp->serial&&stamp->listener_epoch==s->listener.owner_epoch&&stamp->listener_fd==s->listener.fd&&
++        stamp->listener_dev==s->listener.identity.dev&&stamp->listener_ino==s->listener.identity.ino&&
++        accepted==stamp->accepted_fd&&ally_current(accepted,(struct ally_fd_identity){stamp->accepted_dev,stamp->accepted_ino},true)&&
++        ally_path_match(s->listener.fd,accepted)&&ally_post_auth_current();
++}
++static inline void ally_post_auth_sample(struct ally_post_auth_stamp *stamp,int accepted,
++                                         uint32_t index,uint32_t resource_base,bool stock_gate) {
++    bool eligible=stamp->eligible;stamp->eligible=false; /* one shot even on failure */
++    struct ally_post_auth_state *s=&ally_post_auth;
++    if(!eligible||!stock_gate||!index||!resource_base||s->pending||
++       !ally_post_auth_stamp_current(stamp,accepted))return;
++    struct ally_peer_candidate peer={.peer_pidfd=-1};
++    if(!ally_peer_open(accepted,&peer))return;
++    bool exact=peer.original_peer.pid==(pid_t)stamp->peer_pid&&peer.original_peer.uid==stamp->peer_uid&&
++        peer.original_peer.gid==stamp->peer_gid&&peer.accepted.dev==stamp->accepted_dev&&peer.accepted.ino==stamp->accepted_ino&&
++        ally_peer_current(&peer);
++    struct ally_post_auth_record record={stamp->listener_epoch,stamp->serial,stamp->accepted_dev,stamp->accepted_ino,
++        peer.pidfs.dev,peer.pidfs.ino,index,resource_base,stamp->peer_pid,stamp->peer_uid,stamp->peer_gid};
++    /* The only new descriptor is a temporary socket-specific original
++     * peer pidfd. Close before publishing local data; no borrowed FD is
++     * transferred, retained, closed, read, repaired or sent anywhere. */
++    bool clean=ally_peer_close(&peer);
++    if(!exact||!clean||!ally_post_auth_stamp_current(stamp,accepted))return;
++    s->record=record;s->pending=true;
++}
++static inline void ally_post_auth_close_stamp(struct ally_post_auth_stamp *stamp) {
++    struct ally_post_auth_state *s=&ally_post_auth;
++    if(s->pid==getpid()&&s->pending&&stamp->serial==s->record.serial&&stamp->listener_epoch==s->record.listener_epoch){
++        s->pending=false;s->record=(struct ally_post_auth_record){0};
++    }
++    *stamp=(struct ally_post_auth_stamp){0};
++}
++static inline bool ally_post_auth_take(struct ally_post_auth_record *out) {
++    struct ally_post_auth_state *s=&ally_post_auth;
++    if(!out||!ally_post_auth_current()||!s->pending)return false;
++    *out=s->record;s->pending=false;s->record=(struct ally_post_auth_record){0};return true;
++}
++static inline void ally_post_auth_revoke(void) {
++    struct ally_post_auth_state *s=&ally_post_auth;
++    if(s->pid!=getpid())return;
++    s->active=false;s->pending=false;s->record=(struct ally_post_auth_record){0};
++}
++#endif
